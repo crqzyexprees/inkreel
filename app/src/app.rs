@@ -16,7 +16,7 @@ use crate::{
     covers::{self, CoverRequest},
     runner_handle::RunnerHandle,
     fx::{Fx, TAB_WIDTH},
-    screens::{browse, extensions, home, library, local, manga, profiles, reader, settings, stats},
+    screens::{browse, extensions, home, library, local, manga, migrate, profiles, reader, settings, stats},
     ui,
     update::{self, UpdateState},
 };
@@ -117,6 +117,7 @@ pub enum Screen {
     Stats(stats::State),
     Settings(settings::State),
     Local(local::State),
+    Migrate(migrate::State),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +186,9 @@ pub enum Message {
     Settings(settings::Msg),
     Local(local::Msg),
     Update(update::Msg),
+    Migrate(migrate::Msg),
+    /// Search-all-sources results: (search generation, source, result).
+    Found(u64, i64, Result<Vec<inkreel_runner::RunnerManga>, String>),
 }
 
 impl App {
@@ -312,6 +316,7 @@ impl App {
             Screen::Stats(_) => (7, 0),
             Screen::Settings(_) => (8, 0),
             Screen::Local(st) => (9, st.series.is_some() as i64),
+            Screen::Migrate(m) => (10, m.from.id),
         }
     }
 
@@ -547,6 +552,11 @@ impl App {
             Message::Manga(msg) => self.update_manga(msg),
             Message::Reader(msg) => self.update_reader(msg),
             Message::Browse(msg) => self.update_browse(msg),
+            Message::Migrate(msg) => self.update_migrate(msg),
+            Message::Found(generation, source, result) => {
+                self.found(generation, source, result);
+                Task::none()
+            }
             Message::Extensions(msg) => self.update_extensions(msg),
             Message::Settings(msg) => self.update_settings(msg),
             Message::Local(msg) => self.update_local(msg),
@@ -680,7 +690,7 @@ impl App {
         Some(match &self.screen {
             Screen::Home(_) => Tab::Home,
             Screen::Reader(r) if r.local.is_some() => Tab::Local,
-            Screen::Library(_) | Screen::Manga(_) | Screen::Reader(_) => Tab::Library,
+            Screen::Library(_) | Screen::Manga(_) | Screen::Reader(_) | Screen::Migrate(_) => Tab::Library,
             Screen::Local(_) => Tab::Local,
             Screen::Browse(_) => Tab::Browse,
             Screen::Extensions(_) => Tab::Extensions,
@@ -722,8 +732,13 @@ impl App {
                 }
             }
             CoverKey::Runner(rid) => {
-                let Screen::Browse(b) = &self.screen else { return Task::none() };
-                let Some(m) = b.results.iter().find(|m| m.id == rid) else { return Task::none() };
+                // A Browse listing, or a search-all (Browse or Migrate).
+                let found = match &self.screen {
+                    Screen::Browse(b) => b.results.iter().find(|m| m.id == rid).or_else(|| b.global.as_ref()?.manga(rid)),
+                    Screen::Migrate(m) => m.search.manga(rid),
+                    _ => None,
+                };
+                let Some(m) = found else { return Task::none() };
                 CoverRequest {
                     cache_file: s.store.covers_dir().join("browse").join(format!("{}-{rid}.jpg", m.source_id)),
                     thumbnail_url: m.thumbnail_url.clone(),
@@ -776,6 +791,7 @@ impl App {
             (Screen::Stats(state), Some(s)) => stats::view(state, s),
             (Screen::Settings(state), Some(s)) => settings::view(state, s, self),
             (Screen::Local(state), Some(s)) => local::view(state, s),
+            (Screen::Migrate(state), Some(s)) => migrate::view(state, s),
         };
         // New screens fade up into place.
         let p = self.fx.screen_progress(Instant::now());

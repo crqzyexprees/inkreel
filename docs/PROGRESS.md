@@ -32,6 +32,13 @@ Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/
 - **Top-bar slider.** Width % (25–100) in the scrolling modes, with Fill = 100%, saved per Profile in `reader_page_width`. Zoom % (50–300) in the paged modes, with Fit = 100%. Ctrl +/−/0 and Ctrl+wheel do the same.
 - **Bug fixed.** The toast overlay and the screen fade changed the widget tree's shape when they ended, which reset the reader's scroll position (for example, it jumped to the top when a toast went away). Both now keep a constant shape.
 
+**Search all sources & Migrate** (2026-12-01, user requests):
+- **Search all sources.** A box at the top of Browse searches every installed Source in the chosen language, 5 at a time (`screens/search.rs`). Each Source is a row of covers that fills in as results arrive, matches first, and you open a manga from there.
+- **Migrate** (a manga's page → Migrate): searches the other Sources for the title, you pick the match, then choose **Migrate** (swap in the Library) or **Copy** (keep both).
+  - `ProfileStore::migrate_manga` matches chapters by number, like Mihon: everything ≤ the highest chapter read is marked read. Bookmarks, the page reached, page bookmarks and history go to the same-numbered chapter; categories, Trackers, reading mode and date added carry over.
+  - The toast counts chapters marked read and read chapters with no match.
+- **Known issue.** Comic Asura's *search* results never get covers: the runner request hangs, though its Popular list loads fine. Cover loads now give up after 45 s.
+
 **Profiles** (2026-12-01, user requests):
 - **Picker.** It only picks: a "+ Add profile" tile asks start fresh / from a phone Backup.
 - **Back.** Clicking your avatar in the top bar opens the picker with your Profile kept open underneath (`App::profiles_return`); "← Back to <name>" or picking yourself returns to where you were.

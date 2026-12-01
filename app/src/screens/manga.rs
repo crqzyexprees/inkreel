@@ -85,6 +85,7 @@ pub enum Msg {
     CancelDownload(i64),
     DeleteDownload(i64),
     Bulk(Bulk),
+    Migrate,
 }
 
 /// The "Download…" menu on a manga's page.
@@ -190,6 +191,11 @@ impl App {
                     Ok(_) => state.reload(&s.store),
                     Err(e) => state.error = Some(e),
                 }
+            }
+            Msg::Migrate => {
+                let from = state.entry.clone();
+                let here = std::mem::replace(&mut self.screen, Screen::Library(Default::default()));
+                return self.open_migrate(from, Box::new(here));
             }
             Msg::Back => {
                 let back = std::mem::replace(&mut state.back, Box::new(Screen::Library(Default::default())));
@@ -333,6 +339,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                 .style(ui::primary),
             lib_btn,
             button("Categories").on_press(Message::Manga(Msg::ShowCategories)).style(ui::secondary),
+            button("Migrate").on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::Migrate))).style(ui::secondary),
             button(if state.loading { "Refreshing…" } else { "Refresh" })
                 .on_press_maybe((!state.loading).then_some(Message::Manga(Msg::Refresh(true))))
                 .style(ui::secondary),

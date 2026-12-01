@@ -27,7 +27,10 @@ pub async fn load(req: CoverRequest, runner: RunnerHandle) -> Result<Handle, Str
     }
     let raw = match direct(&req).await {
         Some(raw) => raw,
-        None => via_runner(&req, &runner).await?,
+        // Some Sources never answer for some covers: give up rather than wait forever.
+        None => tokio::time::timeout(Duration::from_secs(45), via_runner(&req, &runner))
+            .await
+            .map_err(|_| "cover took too long".to_owned())??,
     };
     let small = tokio::task::spawn_blocking(move || shrink(&raw)).await.map_err(|e| e.to_string())??;
     if let Some(dir) = req.cache_file.parent() {

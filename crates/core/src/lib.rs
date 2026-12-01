@@ -12,6 +12,7 @@
 pub mod backup;
 pub mod library;
 pub mod local;
+pub mod migrate;
 pub mod profiles;
 mod schema;
 

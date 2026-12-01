@@ -197,6 +197,27 @@ impl App {
                 };
                 Task::batch(msgs.into_iter().map(|m| Task::done(Message::Profiles(m))))
             }
+            // Browse → search all sources for a title
+            "gsearch" => Task::batch([
+                Task::done(Message::Browse(crate::screens::browse::Msg::GlobalQuery(arg.clone()))),
+                Task::done(Message::Browse(crate::screens::browse::Msg::GlobalSearch)),
+            ]),
+            // On a manga's page: open Migrate
+            "migrate" => Task::done(Message::Manga(crate::screens::manga::Msg::Migrate)),
+            // Migrate: pick the first result from the Source whose name contains <name>
+            "migrate-pick" => {
+                use crate::screens::search::Status;
+                let q = arg.to_lowercase();
+                let pick = match (&self.screen, &self.session) {
+                    (Screen::Migrate(m), Some(s)) => m.search.rows.iter().find_map(|r| match &r.status {
+                        Status::Done(list) if s.source_name(r.source).to_lowercase().contains(&q) => list.first().map(|x| x.id),
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                pick.map_or_else(Task::none, |id| Task::done(Message::Migrate(crate::screens::migrate::Msg::Pick(id))))
+            }
+            "migrate-go" => Task::done(Message::Migrate(crate::screens::migrate::Msg::Go(arg != "copy"))),
             "nav" => {
                 let tab = match arg.as_str() {
                     "home" => Tab::Home,

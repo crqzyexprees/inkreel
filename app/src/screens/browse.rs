@@ -23,6 +23,9 @@ pub struct State {
     pub loading: bool,
     pub error: Option<String>,
     pub filter: String,
+    /// "Search all sources": the box, and the results once searched.
+    pub global_query: String,
+    pub global: Option<crate::screens::search::Global>,
 }
 
 impl Default for State {
@@ -37,6 +40,8 @@ impl Default for State {
             loading: false,
             error: None,
             filter: String::new(),
+            global_query: String::new(),
+            global: None,
         }
     }
 }
@@ -53,6 +58,10 @@ pub enum Msg {
     Open(i64),
     Filter(String),
     Lang(LangChoice),
+    GlobalQuery(String),
+    GlobalSearch,
+    CloseGlobal,
+    OpenFound(i64),
 }
 
 /// Profile setting: the language Browse and Extensions show ("" = all).
@@ -163,7 +172,28 @@ impl App {
     pub fn update_browse(&mut self, msg: Msg) -> Task<Message> {
         let (Screen::Browse(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
         match msg {
-            Msg::Sources => *state = State::default(),
+            Msg::Sources => {
+                // Back from a Source to the list, keeping any search-all results.
+                let (gq, g) = (std::mem::take(&mut state.global_query), state.global.take());
+                *state = State { global_query: gq, global: g, ..State::default() };
+            }
+            Msg::GlobalQuery(q) => state.global_query = q,
+            Msg::GlobalSearch => {
+                if state.global_query.trim().is_empty() {
+                    state.global = None;
+                    return Task::none();
+                }
+                let g = state.global.get_or_insert_with(Default::default);
+                return g.start(s, &state.global_query, None);
+            }
+            Msg::CloseGlobal => {
+                state.global = None;
+                state.global_query.clear();
+            }
+            Msg::OpenFound(runner_id) => {
+                let Some(m) = state.global.as_ref().and_then(|g| g.manga(runner_id)).cloned() else { return Task::none() };
+                return self.open_found(m);
+            }
             Msg::Filter(f) => state.filter = f,
             Msg::Lang(LangChoice(l)) => {
                 let _ = s.store.set_setting(LANG_KEY, &l);
@@ -208,34 +238,40 @@ impl App {
                 }
             }
             Msg::Open(runner_id) => {
-                let Some(m) = state.results.iter().find(|m| m.id == runner_id) else { return Task::none() };
-                let details = MangaDetails {
-                    source: m.source_id,
-                    url: m.url.clone(),
-                    title: m.title.clone(),
-                    artist: m.artist.clone(),
-                    author: m.author.clone(),
-                    description: m.description.clone(),
-                    genre: m.genre.clone(),
-                    status: m.status,
-                    thumbnail_url: m.thumbnail_url.clone(),
-                };
-                let id = match s.store.upsert_manga(&details) {
-                    Ok(id) => id,
-                    Err(e) => {
-                        self.error(e.to_string());
-                        return Task::none();
-                    }
-                };
-                // Reuse the Browse cover for the manga page.
-                if let Some(c) = s.covers.get(&CoverKey::Runner(runner_id)).cloned() {
-                    s.covers.entry(CoverKey::Manga(id)).or_insert(c);
-                }
-                let back = std::mem::replace(&mut self.screen, Screen::Browse(State::default()));
-                return self.open_manga(id, Some(Box::new(back)));
+                let Some(m) = state.results.iter().find(|m| m.id == runner_id).cloned() else { return Task::none() };
+                return self.open_found(m);
             }
         }
         Task::none()
+    }
+
+    /// Open a manga from Browse results on its page (stored, not yet in the Library).
+    fn open_found(&mut self, m: RunnerManga) -> Task<Message> {
+        let Some(s) = &mut self.session else { return Task::none() };
+        let details = MangaDetails {
+            source: m.source_id,
+            url: m.url.clone(),
+            title: m.title.clone(),
+            artist: m.artist.clone(),
+            author: m.author.clone(),
+            description: m.description.clone(),
+            genre: m.genre.clone(),
+            status: m.status,
+            thumbnail_url: m.thumbnail_url.clone(),
+        };
+        let id = match s.store.upsert_manga(&details) {
+            Ok(id) => id,
+            Err(e) => {
+                self.error(e.to_string());
+                return Task::none();
+            }
+        };
+        // Reuse the Browse cover for the manga page.
+        if let Some(c) = s.covers.get(&CoverKey::Runner(m.id)).cloned() {
+            s.covers.entry(CoverKey::Manga(id)).or_insert(c);
+        }
+        let back = std::mem::replace(&mut self.screen, Screen::Browse(State::default()));
+        self.open_manga(id, Some(Box::new(back)))
     }
 }
 
@@ -337,10 +373,41 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         list = list.push(ui::muted("No installed Sources in this language. Pick another language, or install one in Extensions."));
     }
     let choices = lang_choices(s.sources.iter().map(|x| x.lang.as_str()));
+    let search_all = row![
+        ui::text_input("Search all sources for a title…", &state.global_query)
+            .on_input(|v| Message::Browse(Msg::GlobalQuery(v)))
+            .on_submit(Message::Browse(Msg::GlobalSearch))
+            .size(16)
+            .padding([9, 14]),
+        button("Search all").on_press(Message::Browse(Msg::GlobalSearch)).style(ui::primary),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let below: Element<'a, Message> = match &state.global {
+        Some(g) => {
+            let waiting = g.waiting();
+            let found = g.rows.iter().filter(|r| matches!(&r.status, crate::screens::search::Status::Done(m) if !m.is_empty())).count();
+            column![
+                row![
+                    text(format!("Results for “{}”", g.query)).size(18),
+                    ui::muted(if waiting > 0 { format!("{found} Sources with matches · {waiting} still searching") } else { format!("{found} of {} Sources have matches", g.rows.len()) }),
+                    space().width(Length::Fill),
+                    button("× Back to Sources").on_press(Message::Browse(Msg::CloseGlobal)).style(ui::ghost),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+                crate::screens::search::view(g, s, |id| Message::Browse(Msg::OpenFound(id)), None),
+            ]
+            .spacing(10)
+            .into()
+        }
+        None => list.into(),
+    };
     column![
+        container(search_all).padding(iced::Padding { top: 14.0, right: 20.0, bottom: 0.0, left: 20.0 }),
         container(
             row![
-                ui::section_title("Sources"),
+                ui::section_title(if state.global.is_some() { "Search" } else { "Sources" }),
                 space().width(Length::Fill),
                 pick_list(choices, Some(LangChoice(s.source_lang.clone())), |l| Message::Browse(Msg::Lang(l)))
                     .style(ui::select)
@@ -351,7 +418,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
             .align_y(Alignment::Center)
         )
         .padding([12, 20]),
-        scrollable(container(list).padding([0, 20])).height(Length::Fill),
+        scrollable(container(below).padding([0, 20])).height(Length::Fill),
     ]
     .into()
 }
