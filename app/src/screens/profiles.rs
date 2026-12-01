@@ -1,5 +1,7 @@
-//! Profile picker: choose who's reading, unlock with a PIN, add a Profile (fresh or from a
-//! phone Backup), and edit one (picture, name, colour, PIN, delete).
+//! Profile picker: choose who's reading, unlock with a PIN, or add a Profile (fresh or from a
+//! phone Backup). Editing a Profile happens inside it (Settings → Profile).
+//!
+//! Hidden Profiles aren't on the picker: Ctrl+Shift+H asks for a name and PIN instead.
 //!
 //! Opened from inside a Profile (the avatar in the top bar), the picker keeps that Profile
 //! open underneath so "Back" returns straight to it.
@@ -8,7 +10,7 @@ use std::path::PathBuf;
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, column, container, row, scrollable, space, text},
+    widget::{button, column, container, row, scrollable, text},
 };
 use inkreel_core::{Profile, Profiles, backup::RestoreReport};
 
@@ -17,54 +19,25 @@ use crate::{
     ui,
 };
 
-/// What a correct PIN unlocks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PinFor {
-    Open,
-    Edit,
-}
-
 pub enum State {
     Pick { profiles: Vec<Profile> },
     /// "+" was pressed: start fresh, or from a phone Backup?
     Add,
-    Pin { profile: Profile, input: String, error: Option<String>, then: PinFor },
+    Pin { profile: Profile, input: String, error: Option<String> },
     Create { name: String, pin: String, backup: Option<PathBuf>, error: Option<String>, busy: bool },
-    Edit(Edit),
-}
-
-pub struct Edit {
-    pub profile: Profile,
-    pub name: String,
-    pub color: i64,
-    /// New PIN (empty = keep the current one).
-    pub new_pin: String,
-    pub error: Option<String>,
-    pub confirm_delete: bool,
-    pub busy: bool,
+    /// Open a hidden Profile by name and PIN.
+    Unlock { name: String, pin: String, error: Option<String> },
 }
 
 impl State {
     pub fn new(profiles: &Profiles) -> Self {
-        let list = profiles.list().unwrap_or_default();
+        let list = profiles.visible().unwrap_or_default();
         if list.is_empty() { fresh() } else { State::Pick { profiles: list } }
     }
 }
 
 fn fresh() -> State {
     State::Create { name: String::new(), pin: String::new(), backup: None, error: None, busy: false }
-}
-
-fn edit_state(profile: Profile) -> State {
-    State::Edit(Edit {
-        name: profile.name.clone(),
-        color: profile.color,
-        profile,
-        new_pin: String::new(),
-        error: None,
-        confirm_delete: false,
-        busy: false,
-    })
 }
 
 #[derive(Clone, Debug)]
@@ -83,18 +56,18 @@ pub enum Msg {
     NewPinInput(String),
     Create,
     Restored(i64, Result<RestoreReport, String>),
-    // ---- editing ----
-    Edit(i64),
-    EditName(String),
-    EditColor(i64),
-    EditPin(String),
-    RemovePin,
-    PickPicture,
-    PicturePicked(Option<PathBuf>),
-    PictureReady(Result<Vec<u8>, String>),
-    RemovePicture,
-    Save,
-    Delete,
+    ShowUnlock,
+    UnlockName(String),
+    UnlockPin(String),
+    UnlockSubmit,
+}
+
+/// A PIN error in words for the picker.
+fn pin_error(e: &inkreel_core::Error) -> String {
+    match e {
+        inkreel_core::Error::TooManyTries(s) => format!("Too many wrong tries. Try again in {}.", ui::duration_words(*s)),
+        _ => "That didn't match".into(),
+    }
 }
 
 impl App {
@@ -108,20 +81,11 @@ impl App {
                     return self.update_profiles(Msg::Return);
                 }
                 if p.has_pin {
-                    *state = State::Pin { profile: p, input: String::new(), error: None, then: PinFor::Open };
+                    *state = State::Pin { profile: p, input: String::new(), error: None };
                     Task::none()
                 } else {
                     self.enter_profile(p)
                 }
-            }
-            Msg::Edit(id) => {
-                let Ok(p) = self.profiles.get(id) else { return Task::none() };
-                *state = if p.has_pin {
-                    State::Pin { profile: p, input: String::new(), error: None, then: PinFor::Edit }
-                } else {
-                    edit_state(p)
-                };
-                Task::none()
             }
             Msg::PinInput(v) => {
                 if let State::Pin { input, error, .. } = state {
@@ -131,21 +95,44 @@ impl App {
                 Task::none()
             }
             Msg::PinSubmit => {
-                let State::Pin { profile, input, error, then } = state else { return Task::none() };
+                let State::Pin { profile, input, error } = state else { return Task::none() };
                 match self.profiles.verify_pin(profile.id, input) {
                     Ok(()) => {
                         let p = profile.clone();
-                        match then {
-                            PinFor::Open => self.enter_profile(p),
-                            PinFor::Edit => {
-                                *state = edit_state(p);
-                                Task::none()
-                            }
-                        }
+                        self.enter_profile(p)
                     }
-                    Err(_) => {
-                        *error = Some("Wrong PIN".into());
+                    Err(e) => {
+                        *error = Some(pin_error(&e));
                         input.clear();
+                        Task::none()
+                    }
+                }
+            }
+            Msg::ShowUnlock => {
+                *state = State::Unlock { name: String::new(), pin: String::new(), error: None };
+                Task::none()
+            }
+            Msg::UnlockName(v) => {
+                if let State::Unlock { name, error, .. } = state {
+                    *name = v;
+                    *error = None;
+                }
+                Task::none()
+            }
+            Msg::UnlockPin(v) => {
+                if let State::Unlock { pin, error, .. } = state {
+                    *pin = v.chars().filter(char::is_ascii_digit).take(6).collect();
+                    *error = None;
+                }
+                Task::none()
+            }
+            Msg::UnlockSubmit => {
+                let State::Unlock { name, pin, error } = state else { return Task::none() };
+                match self.profiles.unlock_hidden(name, pin) {
+                    Ok(p) => self.enter_profile(p),
+                    Err(e) => {
+                        *error = Some(pin_error(&e));
+                        pin.clear();
                         Task::none()
                     }
                 }
@@ -251,124 +238,6 @@ impl App {
                     }
                 }
             }
-
-            // ---- editing ----------------------------------------------------------------------
-            Msg::EditName(v) => {
-                if let State::Edit(e) = state {
-                    e.name = v;
-                    e.error = None;
-                }
-                Task::none()
-            }
-            Msg::EditColor(c) => {
-                if let State::Edit(e) = state {
-                    e.color = c;
-                }
-                Task::none()
-            }
-            Msg::EditPin(v) => {
-                if let State::Edit(e) = state {
-                    e.new_pin = v.chars().filter(char::is_ascii_digit).take(6).collect();
-                    e.error = None;
-                }
-                Task::none()
-            }
-            Msg::RemovePin => {
-                let State::Edit(e) = state else { return Task::none() };
-                match self.profiles.set_pin(e.profile.id, None) {
-                    Ok(()) => {
-                        e.profile.has_pin = false;
-                        e.new_pin.clear();
-                        self.sync_open_profile();
-                        self.toast("PIN removed");
-                    }
-                    Err(err) => e.error = Some(err.to_string()),
-                }
-                Task::none()
-            }
-            Msg::PickPicture => Task::perform(
-                async {
-                    rfd::AsyncFileDialog::new()
-                        .set_title("Choose a picture")
-                        .add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
-                        .pick_file()
-                        .await
-                        .map(|f| f.path().to_path_buf())
-                },
-                |p| Message::Profiles(Msg::PicturePicked(p)),
-            ),
-            Msg::PicturePicked(path) => {
-                let Some(path) = path else { return Task::none() };
-                if let State::Edit(e) = state {
-                    e.busy = true;
-                }
-                Task::perform(
-                    async move { tokio::task::spawn_blocking(move || square_png(&path)).await.map_err(|e| e.to_string())? },
-                    |r| Message::Profiles(Msg::PictureReady(r)),
-                )
-            }
-            Msg::PictureReady(result) => {
-                let State::Edit(e) = state else { return Task::none() };
-                e.busy = false;
-                match result.and_then(|png| self.profiles.set_avatar(e.profile.id, Some(&png)).map_err(|x| x.to_string())) {
-                    Ok(()) => self.refresh_avatars(),
-                    Err(err) => e.error = Some(format!("Couldn't use that picture: {err}")),
-                }
-                Task::none()
-            }
-            Msg::RemovePicture => {
-                let State::Edit(e) = state else { return Task::none() };
-                let _ = self.profiles.set_avatar(e.profile.id, None);
-                self.refresh_avatars();
-                Task::none()
-            }
-            Msg::Save => {
-                let State::Edit(e) = state else { return Task::none() };
-                let id = e.profile.id;
-                if e.name.trim() != e.profile.name {
-                    if let Err(err) = self.profiles.rename(id, &e.name) {
-                        e.error = Some(err.to_string());
-                        return Task::none();
-                    }
-                }
-                if e.color != e.profile.color {
-                    let _ = self.profiles.set_color(id, e.color);
-                }
-                if !e.new_pin.is_empty() {
-                    if let Err(err) = self.profiles.set_pin(id, Some(&e.new_pin)) {
-                        e.error = Some(err.to_string());
-                        return Task::none();
-                    }
-                }
-                let changed_pin = !e.new_pin.is_empty();
-                self.sync_open_profile();
-                self.toast(if changed_pin { "Profile saved, PIN changed" } else { "Profile saved" });
-                if let Screen::Profiles(state) = &mut self.screen {
-                    *state = State::new(&self.profiles);
-                }
-                Task::none()
-            }
-            Msg::Delete => {
-                let State::Edit(e) = state else { return Task::none() };
-                if !e.confirm_delete {
-                    e.confirm_delete = true;
-                    return Task::none();
-                }
-                let id = e.profile.id;
-                // The open Profile: stop its runner before removing its folder.
-                if let Some(s) = self.session.take_if(|s| s.profile.id == id) {
-                    self.profiles_return = None;
-                    let runner = s.runner.clone();
-                    return Task::perform(
-                        async move {
-                            runner.stop().await;
-                            id
-                        },
-                        Message::DeleteProfile,
-                    );
-                }
-                Task::done(Message::DeleteProfile(id))
-            }
         }
     }
 
@@ -391,19 +260,10 @@ impl App {
         };
         Task::batch([stop, self.open_profile(p)])
     }
-
-    /// Pick up name / colour / PIN changes for the Profile that's open.
-    fn sync_open_profile(&mut self) {
-        if let Some(s) = &mut self.session {
-            if let Ok(p) = self.profiles.get(s.profile.id) {
-                s.profile = p;
-            }
-        }
-    }
 }
 
 /// A picture cropped to a centred square and scaled to 256 px, as PNG.
-fn square_png(path: &std::path::Path) -> Result<Vec<u8>, String> {
+pub fn square_png(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let img = image::open(path).map_err(|e| e.to_string())?;
     let side = img.width().min(img.height());
     let x = (img.width() - side) / 2;
@@ -444,7 +304,7 @@ fn capitalize(s: &str) -> String {
 /// The picker needs the App for pictures and for "Back to …".
 pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
     let profiles = &app.profiles;
-    let has_profiles = profiles.list().map(|l| !l.is_empty()).unwrap_or(false);
+    let has_profiles = profiles.visible().map(|l| !l.is_empty()).unwrap_or(false);
     let open = app.session.as_ref().map(|s| &s.profile);
     let content: Element<'a, Message> = match state {
         State::Pick { profiles } => {
@@ -453,16 +313,11 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
                 if p.has_pin {
                     label = label.push(ui::muted("· PIN").size(13));
                 }
-                column![
-                    button(column![app.avatar(p, 112.0), label].spacing(10).align_x(Alignment::Center))
-                        .on_press(Message::Profiles(Msg::Select(p.id)))
-                        .padding(12)
-                        .style(ui::ghost),
-                    button(text("Edit").size(13)).on_press(Message::Profiles(Msg::Edit(p.id))).padding([3, 12]).style(ui::ghost),
-                ]
-                .spacing(2)
-                .align_x(Alignment::Center)
-                .into()
+                button(column![app.avatar(p, 112.0), label].spacing(10).align_x(Alignment::Center))
+                    .on_press(Message::Profiles(Msg::Select(p.id)))
+                    .padding(12)
+                    .style(ui::ghost)
+                    .into()
             };
             let plus = column![
                 button(
@@ -485,7 +340,6 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
                 .on_press(Message::Profiles(Msg::Add))
                 .padding(12)
                 .style(ui::ghost),
-                space().height(25),
             ]
             .align_x(Alignment::Center);
             let mut col = column![
@@ -521,13 +375,9 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
             .align_x(Alignment::Center)
             .into()
         }
-        State::Pin { profile, input, error, then } => column![
+        State::Pin { profile, input, error } => column![
             app.avatar(profile, 96.0),
-            text(match then {
-                PinFor::Open => format!("Enter {}'s PIN", profile.name),
-                PinFor::Edit => format!("Enter {}'s PIN to edit the profile", profile.name),
-            })
-            .size(22),
+            text(format!("Enter {}'s PIN", profile.name)).size(22),
             ui::text_input("PIN", input)
                 .secure(true)
                 .on_input(|v| Message::Profiles(Msg::PinInput(v)))
@@ -537,7 +387,7 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
             error.as_ref().map_or_else(|| ui::muted(" "), |e| text(e).size(14)),
             row![
                 button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
-                button(if *then == PinFor::Open { "Open" } else { "Continue" }).on_press(Message::Profiles(Msg::PinSubmit)).style(ui::primary),
+                button("Open").on_press(Message::Profiles(Msg::PinSubmit)).style(ui::primary),
             ]
             .spacing(10),
         ]
@@ -588,80 +438,33 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
             buttons = buttons.push(if *busy { create } else { create.on_press(Message::Profiles(Msg::Create)) });
             col.push(buttons).into()
         }
-        State::Edit(e) => edit_view(e, app),
+        State::Unlock { name, pin, error } => column![
+            text("Open a hidden profile").size(26),
+            ui::text_input("Name", name)
+                .on_input(|v| Message::Profiles(Msg::UnlockName(v)))
+                .on_submit(Message::Profiles(Msg::UnlockSubmit))
+                .width(260)
+                .size(18),
+            ui::text_input("PIN", pin)
+                .secure(true)
+                .on_input(|v| Message::Profiles(Msg::UnlockPin(v)))
+                .on_submit(Message::Profiles(Msg::UnlockSubmit))
+                .width(260)
+                .size(18),
+            error.as_ref().map_or_else(|| ui::muted(" "), |e| text(e).size(14).color(ui::DANGER)),
+            row![
+                button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
+                button("Open").on_press(Message::Profiles(Msg::UnlockSubmit)).style(ui::primary),
+            ]
+            .spacing(10),
+        ]
+        .spacing(14)
+        .align_x(Alignment::Center)
+        .into(),
     };
     container(scrollable(container(content).width(Length::Fill).align_x(Alignment::Center).padding(40)))
         .width(Length::Fill)
         .height(Length::Fill)
         .align_y(Alignment::Center)
         .into()
-}
-
-fn edit_view<'a>(e: &'a Edit, app: &'a App) -> Element<'a, Message> {
-    let preview = Profile { name: if e.name.trim().is_empty() { e.profile.name.clone() } else { e.name.clone() }, color: e.color, ..e.profile.clone() };
-    let has_picture = app.avatars.contains_key(&e.profile.id);
-    let mut picture = row![
-        button(text(if e.busy { "Loading…" } else if has_picture { "Change picture" } else { "Add picture" }).size(14))
-            .on_press_maybe((!e.busy).then_some(Message::Profiles(Msg::PickPicture)))
-            .style(ui::secondary),
-    ]
-    .spacing(8);
-    if has_picture {
-        picture = picture.push(button(text("Remove picture").size(14)).on_press(Message::Profiles(Msg::RemovePicture)).style(ui::ghost));
-    }
-    let swatches = row((0..ui::AVATAR_COLORS.len() as i64).map(|c| -> Element<'a, Message> {
-        let selected = c == e.color;
-        button(space().width(26).height(26))
-            .on_press(Message::Profiles(Msg::EditColor(c)))
-            .padding(0)
-            .style(move |_, _| button::Style {
-                background: Some(ui::AVATAR_COLORS[c as usize].into()),
-                border: iced::Border { radius: 999.0.into(), width: if selected { 3.0 } else { 0.0 }, color: iced::Color::WHITE },
-                ..Default::default()
-            })
-            .into()
-    }))
-    .spacing(8);
-
-    let mut pin_block = column![
-        text("PIN").size(15).font(ui::SEMIBOLD),
-        ui::text_input(if e.profile.has_pin { "New PIN (leave empty to keep it)" } else { "Add a PIN (4–6 digits, optional)" }, &e.new_pin)
-            .secure(true)
-            .on_input(|v| Message::Profiles(Msg::EditPin(v)))
-            .on_submit(Message::Profiles(Msg::Save))
-            .size(16),
-    ]
-    .spacing(8);
-    if e.profile.has_pin {
-        pin_block = pin_block.push(button(text("Remove PIN").size(13)).on_press(Message::Profiles(Msg::RemovePin)).style(ui::ghost));
-    }
-
-    let delete_label = if e.confirm_delete {
-        format!("Really delete {}? Their Library, progress and Extensions go too", e.profile.name)
-    } else {
-        "Delete profile".into()
-    };
-    column![
-        text("Edit profile").size(28),
-        app.avatar(&preview, 112.0),
-        picture,
-        column![
-            text("Name").size(15).font(ui::SEMIBOLD),
-            ui::text_input("Name", &e.name).on_input(|v| Message::Profiles(Msg::EditName(v))).on_submit(Message::Profiles(Msg::Save)).size(16),
-        ]
-        .spacing(8),
-        column![text("Colour").size(15).font(ui::SEMIBOLD), swatches].spacing(8),
-        pin_block,
-        e.error.as_ref().map_or_else(|| ui::muted(" "), |x| text(x).size(14).color(ui::DANGER)),
-        row![
-            button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
-            button("Save").on_press(Message::Profiles(Msg::Save)).style(ui::primary),
-        ]
-        .spacing(10),
-        button(text(delete_label).size(13)).on_press(Message::Profiles(Msg::Delete)).style(ui::danger),
-    ]
-    .spacing(18)
-    .align_x(Alignment::Center)
-    .width(440)
-    .into()
 }

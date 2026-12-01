@@ -1,6 +1,8 @@
 //! Profiles: separate people sharing one computer, each with an optional PIN.
 //!
 //! A PIN keeps people out of a Profile at the picker; it does not encrypt anything (see GLOSSARY).
+//! A hidden Profile is left off the picker and opened by typing its name and PIN. Wrong PINs
+//! (for any Profile) lock PIN entry for a while, doubling each time.
 use std::path::PathBuf;
 
 use argon2::{
@@ -19,7 +21,14 @@ pub struct Profile {
     pub has_pin: bool,
     /// Index into the UI's avatar palette.
     pub color: i64,
+    /// Left off the picker; always has a PIN.
+    pub hidden: bool,
 }
+
+/// Wrong PINs allowed before PIN entry locks.
+const FREE_TRIES: i64 = 3;
+const FIRST_LOCK_MS: i64 = 30_000;
+const MAX_LOCK_MS: i64 = 3_600_000;
 
 pub struct Profiles {
     data: DataDir,
@@ -31,6 +40,11 @@ impl Profiles {
         std::fs::create_dir_all(data.path())?;
         let db = Connection::open(data.path().join("app.db"))?;
         db.execute_batch(schema::APP)?;
+        let has_hidden: bool =
+            db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('profile') WHERE name = 'hidden')", [], |r| r.get(0))?;
+        if !has_hidden {
+            db.execute_batch("ALTER TABLE profile ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")?;
+        }
         Ok(Self { data, db })
     }
 
@@ -41,11 +55,83 @@ impl Profiles {
     pub fn list(&self) -> Result<Vec<Profile>> {
         let mut stmt = self
             .db
-            .prepare("SELECT id, name, pin_hash IS NOT NULL, color FROM profile ORDER BY created_at, id")?;
+            .prepare("SELECT id, name, pin_hash IS NOT NULL, color, hidden FROM profile ORDER BY created_at, id")?;
         let rows = stmt.query_map([], |r| {
-            Ok(Profile { id: r.get(0)?, name: r.get(1)?, has_pin: r.get(2)?, color: r.get(3)? })
+            Ok(Profile { id: r.get(0)?, name: r.get(1)?, has_pin: r.get(2)?, color: r.get(3)?, hidden: r.get(4)? })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The Profiles shown on the picker (everything but hidden ones).
+    pub fn visible(&self) -> Result<Vec<Profile>> {
+        Ok(self.list()?.into_iter().filter(|p| !p.hidden).collect())
+    }
+
+    /// Hide a Profile from the picker, or show it again. Hiding needs a PIN.
+    pub fn set_hidden(&self, id: i64, hidden: bool) -> Result<()> {
+        if hidden && !self.get(id)?.has_pin {
+            return Err(Error::HiddenNeedsPin);
+        }
+        self.db.execute("UPDATE profile SET hidden = ?1 WHERE id = ?2", params![hidden, id])?;
+        Ok(())
+    }
+
+    /// Open a hidden Profile by name and PIN. Every failure looks the same ("wrong PIN"), so
+    /// this doesn't reveal whether a hidden Profile by that name exists.
+    pub fn unlock_hidden(&self, name: &str, pin: &str) -> Result<Profile> {
+        self.check_lock()?;
+        let found = self.list()?.into_iter().find(|p| p.hidden && p.name.eq_ignore_ascii_case(name.trim()));
+        let ok = match &found {
+            Some(p) => self.pin_matches(p.id, pin)?,
+            None => {
+                // Spend the same time as a real check.
+                let _ = hash_pin("000000");
+                false
+            }
+        };
+        self.record_try(ok)?;
+        match found {
+            Some(p) if ok => Ok(p),
+            _ => Err(Error::WrongPin),
+        }
+    }
+
+    /// Seconds left before PIN entry unlocks again, if it's locked.
+    pub fn locked_for(&self) -> Result<Option<u64>> {
+        let until: i64 = self
+            .db
+            .query_row("SELECT locked_until FROM pin_guard WHERE id = 1", [], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0);
+        let left = until - now_millis();
+        Ok((left > 0).then(|| (left as u64).div_ceil(1000)))
+    }
+
+    fn check_lock(&self) -> Result<()> {
+        match self.locked_for()? {
+            Some(s) => Err(Error::TooManyTries(s)),
+            None => Ok(()),
+        }
+    }
+
+    fn record_try(&self, ok: bool) -> Result<()> {
+        if ok {
+            self.db.execute("DELETE FROM pin_guard", [])?;
+            return Ok(());
+        }
+        let failures: i64 =
+            self.db.query_row("SELECT failures FROM pin_guard WHERE id = 1", [], |r| r.get(0)).optional()?.unwrap_or(0) + 1;
+        let until = if failures >= FREE_TRIES {
+            let lock = (FIRST_LOCK_MS << (failures - FREE_TRIES).min(10)).min(MAX_LOCK_MS);
+            now_millis() + lock
+        } else {
+            0
+        };
+        self.db.execute(
+            "INSERT OR REPLACE INTO pin_guard (id, failures, locked_until) VALUES (1, ?1, ?2)",
+            params![failures, until],
+        )?;
+        Ok(())
     }
 
     pub fn get(&self, id: i64) -> Result<Profile> {
@@ -125,21 +211,31 @@ impl Profiles {
 
     /// Set or clear (`None`) a Profile's PIN.
     pub fn set_pin(&self, id: i64, pin: Option<&str>) -> Result<()> {
+        if pin.is_none() && self.get(id)?.hidden {
+            return Err(Error::HiddenNeedsPin);
+        }
         let hash = pin.map(hash_pin).transpose()?;
         self.db.execute("UPDATE profile SET pin_hash = ?1 WHERE id = ?2", params![hash, id])?;
         Ok(())
     }
 
-    /// Check a PIN. Profiles without a PIN accept anything.
+    /// Check a PIN. Profiles without a PIN accept anything. Wrong PINs count towards the lock.
     pub fn verify_pin(&self, id: i64, pin: &str) -> Result<()> {
+        self.check_lock()?;
+        let ok = self.pin_matches(id, pin)?;
+        self.record_try(ok)?;
+        if ok { Ok(()) } else { Err(Error::WrongPin) }
+    }
+
+    fn pin_matches(&self, id: i64, pin: &str) -> Result<bool> {
         let hash: Option<String> = self
             .db
             .query_row("SELECT pin_hash FROM profile WHERE id = ?1", [id], |r| r.get(0))
             .optional()?
             .ok_or(Error::NoSuchProfile)?;
-        let Some(hash) = hash else { return Ok(()) };
-        let parsed = PasswordHash::new(&hash).map_err(|_| Error::WrongPin)?;
-        Argon2::default().verify_password(pin.as_bytes(), &parsed).map_err(|_| Error::WrongPin)
+        let Some(hash) = hash else { return Ok(true) };
+        let Ok(parsed) = PasswordHash::new(&hash) else { return Ok(false) };
+        Ok(Argon2::default().verify_password(pin.as_bytes(), &parsed).is_ok())
     }
 
     /// Delete a Profile and everything it owns. Files in its Local Library are not touched:
@@ -197,6 +293,25 @@ mod tests {
         assert!(p.avatar(me.id).is_none());
         p.set_color(me.id, 5).unwrap();
         assert_eq!(p.get(me.id).unwrap().color, 5);
+    }
+
+    #[test]
+    fn hidden_profiles_and_lockout() {
+        let (_d, p) = profiles();
+        let me = p.create("Secret", None).unwrap();
+        p.create("Open", None).unwrap();
+        assert!(matches!(p.set_hidden(me.id, true), Err(Error::HiddenNeedsPin)));
+        p.set_pin(me.id, Some("482913")).unwrap();
+        p.set_hidden(me.id, true).unwrap();
+        assert!(matches!(p.set_pin(me.id, None), Err(Error::HiddenNeedsPin)));
+        assert_eq!(p.visible().unwrap().iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Open"]);
+        assert_eq!(p.unlock_hidden("secret", "482913").unwrap().id, me.id);
+        // Unknown names and wrong PINs look alike, and three of them lock PIN entry.
+        assert!(matches!(p.unlock_hidden("Nobody", "482913"), Err(Error::WrongPin)));
+        assert!(matches!(p.unlock_hidden("Secret", "111111"), Err(Error::WrongPin)));
+        assert!(matches!(p.verify_pin(me.id, "222222"), Err(Error::WrongPin)));
+        assert!(matches!(p.unlock_hidden("Secret", "482913"), Err(Error::TooManyTries(s)) if s > 20));
+        assert!(p.locked_for().unwrap().is_some());
     }
 
     #[test]

@@ -38,6 +38,10 @@ pub enum Error {
     WrongPin,
     #[error("no such Profile")]
     NoSuchProfile,
+    #[error("a hidden Profile needs a PIN")]
+    HiddenNeedsPin,
+    #[error("too many wrong tries; try again in {0} s")]
+    TooManyTries(u64),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

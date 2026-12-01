@@ -32,10 +32,15 @@ Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/
 - **Top-bar slider.** Width % (25–100) in the scrolling modes, with Fill = 100%, saved per Profile in `reader_page_width`. Zoom % (50–300) in the paged modes, with Fit = 100%. Ctrl +/−/0 and Ctrl+wheel do the same.
 - **Bug fixed.** The toast overlay and the screen fade changed the widget tree's shape when they ended, which reset the reader's scroll position (for example, it jumped to the top when a toast went away). Both now keep a constant shape.
 
-**Profiles screen** (2026-12-01, user requests):
-- **Add.** A "+ Add profile" tile opens a choice: start fresh, or from a phone Backup.
-- **Edit.** Each tile has an Edit button: picture (cropped square, 256 px PNG at `profiles/<id>/avatar-<ms>.png`), name, colour, change or remove the PIN, and delete. A Profile with a PIN asks for it before editing.
-- **Back.** Clicking your avatar in the top bar opens the picker but keeps your Profile open underneath (`App::profiles_return`). "← Back to <name>", or picking yourself, returns to exactly where you were; picking someone else stops your runner first.
+**Profiles** (2026-12-01, user requests):
+- **Picker.** It only picks: a "+ Add profile" tile asks start fresh / from a phone Backup.
+- **Back.** Clicking your avatar in the top bar opens the picker with your Profile kept open underneath (`App::profiles_return`); "← Back to <name>" or picking yourself returns to where you were.
+- **Editing** lives inside the Profile: Settings → Your profile has picture (square 256 px PNG at `profiles/<id>/avatar-<ms>.png`), name, colour, PIN, hidden, and delete.
+- **Hidden Profiles** (`profile.hidden`, which needs a PIN) are left off the picker.
+  - Ctrl+Shift+H on the picker asks for name + PIN (`Profiles::unlock_hidden`). Unknown name and wrong PIN give the same error, with a dummy Argon2 hash for equal timing.
+  - Leaving a hidden Profile closes it: there is no Back button for the next person.
+- **PIN lock.** Every PIN check is behind `pin_guard`: after 3 wrong tries, PIN entry locks for 30 s, doubling up to 1 h, and a success resets it.
+- **Limit.** This is hidden, not encrypted.
 
 **Reader, round 3** (2026-12-01, user requests):
 - **Chapter rail.** A blue rail on the left, captioned CHAPTERS; the page rail on the right is captioned PAGES. Drag it to a chapter and let go to open it; a bubble shows "Chapter 5 (6 / 202) · let go to open". The Prev/Next buttons are gone (← / → and the end-of-strip button remain).

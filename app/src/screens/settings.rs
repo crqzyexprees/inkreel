@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, checkbox, column, pick_list, row, scrollable, text},
+    widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text},
 };
 use inkreel_core::{ProfileStore, backup::RestoreReport};
 
@@ -85,6 +85,12 @@ pub enum Msg {
     RemovePin,
     Rename(String),
     SaveName,
+    Color(i64),
+    Hidden(bool),
+    PickPicture,
+    PicturePicked(Option<PathBuf>),
+    PictureReady(Result<Vec<u8>, String>),
+    RemovePicture,
     AskDelete,
     DeleteConfirm(String),
     DeletePin(String),
@@ -222,10 +228,64 @@ impl App {
                 }
                 Err(e) => self.error(e.to_string()),
             },
-            Msg::RemovePin => {
-                let _ = self.profiles.set_pin(s.profile.id, None);
-                s.profile.has_pin = false;
-                self.toast("PIN removed");
+            Msg::RemovePin => match self.profiles.set_pin(s.profile.id, None) {
+                Ok(()) => {
+                    s.profile.has_pin = false;
+                    self.toast("PIN removed");
+                }
+                Err(e) => self.error(format!("Couldn't remove the PIN: {e}. Show the profile on the picker first.")),
+            },
+            Msg::Color(c) => {
+                if self.profiles.set_color(s.profile.id, c).is_ok() {
+                    s.profile.color = c;
+                }
+            }
+            Msg::Hidden(on) => match self.profiles.set_hidden(s.profile.id, on) {
+                Ok(()) => {
+                    s.profile.hidden = on;
+                    self.toast(if on {
+                        "Hidden. To open it: Ctrl+Shift+H on the profile picker, then your name and PIN"
+                    } else {
+                        "Shown on the profile picker again"
+                    });
+                }
+                Err(e) => self.error(e.to_string()),
+            },
+            Msg::PickPicture => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("Choose a picture")
+                            .add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    |p| Message::Settings(Msg::PicturePicked(p)),
+                );
+            }
+            Msg::PicturePicked(path) => {
+                let Some(path) = path else { return Task::none() };
+                state.busy = Some("Loading picture…");
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || crate::screens::profiles::square_png(&path))
+                            .await
+                            .map_err(|e| e.to_string())?
+                    },
+                    |r| Message::Settings(Msg::PictureReady(r)),
+                );
+            }
+            Msg::PictureReady(result) => {
+                state.busy = None;
+                match result.and_then(|png| self.profiles.set_avatar(s.profile.id, Some(&png)).map_err(|e| e.to_string())) {
+                    Ok(()) => self.refresh_avatars(),
+                    Err(e) => self.error(format!("Couldn't use that picture: {e}")),
+                }
+            }
+            Msg::RemovePicture => {
+                let _ = self.profiles.set_avatar(s.profile.id, None);
+                self.refresh_avatars();
             }
             Msg::Rename(v) => state.rename = v,
             Msg::SaveName => match self.profiles.rename(s.profile.id, &state.rename) {
@@ -284,7 +344,7 @@ fn today() -> String {
     crate::screens::manga::format_date(ms)
 }
 
-pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Message> {
+pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> Element<'a, Message> {
     let reading = ui::card(
         column![
             text("Reading").size(16),
@@ -381,17 +441,64 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             button("Set PIN").on_press(Message::Settings(Msg::SetPin)).style(ui::secondary),
         ]
     };
-    let mut profile = column![
-        text("Profile").size(16),
-        row![
-            ui::text_input(&s.profile.name, &state.rename).on_input(|v| Message::Settings(Msg::Rename(v))).width(240),
-            button("Rename").on_press(Message::Settings(Msg::SaveName)).style(ui::secondary),
-        ]
-        .spacing(8),
-        pin_row.spacing(8).align_y(Alignment::Center),
-        ui::muted("A PIN keeps other people at this computer out of your Profile. It doesn't encrypt anything."),
+    let has_picture = app.avatars.contains_key(&s.profile.id);
+    let mut picture = column![
+        button(text(if has_picture { "Change picture" } else { "Add picture" }).size(13))
+            .on_press_maybe(state.busy.is_none().then_some(Message::Settings(Msg::PickPicture)))
+            .style(ui::secondary),
     ]
-    .spacing(10);
+    .spacing(4)
+    .align_x(Alignment::Center);
+    if has_picture {
+        picture = picture.push(button(text("Remove").size(13)).on_press(Message::Settings(Msg::RemovePicture)).style(ui::ghost));
+    }
+    let swatches = row((0..ui::AVATAR_COLORS.len() as i64).map(|c| -> Element<'a, Message> {
+        let selected = c == s.profile.color;
+        button(space().width(22).height(22))
+            .on_press(Message::Settings(Msg::Color(c)))
+            .padding(0)
+            .style(move |_, _| button::Style {
+                background: Some(ui::AVATAR_COLORS[c as usize].into()),
+                border: iced::Border { radius: 999.0.into(), width: if selected { 3.0 } else { 0.0 }, color: iced::Color::WHITE },
+                ..Default::default()
+            })
+            .into()
+    }))
+    .spacing(8);
+    let hidden = column![
+        checkbox(s.profile.hidden)
+            .label("Hide this profile from the profile picker")
+            .on_toggle_maybe(s.profile.has_pin.then_some(|on| Message::Settings(Msg::Hidden(on)))),
+        ui::muted(if s.profile.has_pin {
+            "To open a hidden profile, press Ctrl+Shift+H on the profile picker and type its name and PIN. \
+             Wrong PINs lock PIN entry for a while. It's hidden, not encrypted: someone with access to your \
+             computer account can still find its files."
+        } else {
+            "Set a PIN first: a hidden profile always needs one."
+        }),
+    ]
+    .spacing(6);
+    let mut profile = column![
+        text("Your profile").size(16),
+        row![
+            column![app.avatar(&s.profile, 88.0), picture].spacing(8).align_x(Alignment::Center),
+            column![
+                row![
+                    ui::text_input(&s.profile.name, &state.rename).on_input(|v| Message::Settings(Msg::Rename(v))).on_submit(Message::Settings(Msg::SaveName)).width(240),
+                    button("Rename").on_press(Message::Settings(Msg::SaveName)).style(ui::secondary),
+                ]
+                .spacing(8),
+                row![ui::muted("Colour").width(60), swatches].align_y(Alignment::Center),
+                pin_row.spacing(8).align_y(Alignment::Center),
+                ui::muted("A PIN keeps other people at this computer out of your Profile. It doesn't encrypt anything."),
+            ]
+            .spacing(12),
+        ]
+        .spacing(24),
+        container(space()).height(1).width(Length::Fill).style(|_| container::Style { background: Some(ui::BORDER.into()), ..Default::default() }),
+        hidden,
+    ]
+    .spacing(14);
     if state.confirming_delete {
         let mut confirm = column![
             text(format!(
@@ -423,12 +530,12 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
 
     scrollable(
         column![
+            ui::card(profile),
             reading,
             downloads,
             library,
             ui::card(cats),
             backup,
-            ui::card(profile),
             ui::card(
                 column![
                     text("App updates").size(16),

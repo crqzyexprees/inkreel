@@ -273,3 +273,9 @@ pub fn card_title_owned<'a, M: 'a>(title: String) -> Element<'a, M> {
         .clip(true)
         .into()
 }
+
+/// "45 seconds", "2 minutes", "1 hour".
+pub fn duration_words(secs: u64) -> String {
+    let (n, unit) = if secs < 90 { (secs, "second") } else if secs < 5400 { (secs.div_ceil(60), "minute") } else { (secs.div_ceil(3600), "hour") };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}

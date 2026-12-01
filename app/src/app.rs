@@ -423,8 +423,15 @@ impl App {
                 if self.fullscreen {
                     let _ = self.set_fullscreen(false);
                 }
-                // Keep this Profile open underneath, so "Back" returns to exactly where it was.
                 let picker = Screen::Profiles(profiles::State::new(&self.profiles));
+                // A hidden Profile locks when you leave it: no "Back" for the next person to press.
+                if let Some(s) = self.session.take_if(|s| s.profile.hidden) {
+                    self.screen = picker;
+                    self.profiles_return = None;
+                    let runner = s.runner.clone();
+                    return Task::perform(async move { runner.stop().await }, |_| Message::RunnerStopped);
+                }
+                // Keep this Profile open underneath, so "Back" returns to exactly where it was.
                 self.profiles_return = Some(Box::new(std::mem::replace(&mut self.screen, picker)));
                 self.refresh_avatars();
                 Task::none()
@@ -581,6 +588,12 @@ impl App {
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 if let Screen::Reader(_) = self.screen {
                     return self.update_reader(reader::Msg::Key(key, modifiers));
+                }
+                // The way in to hidden Profiles: deliberately not shown anywhere.
+                if let Screen::Profiles(_) = self.screen {
+                    if modifiers.command() && modifiers.shift() && key.as_ref() == keyboard::Key::Character("h") {
+                        return self.update_profiles(profiles::Msg::ShowUnlock);
+                    }
                 }
                 Task::none()
             }
@@ -761,7 +774,7 @@ impl App {
             (Screen::Browse(state), Some(s)) => browse::view(state, s),
             (Screen::Extensions(state), Some(s)) => extensions::view(state, s),
             (Screen::Stats(state), Some(s)) => stats::view(state, s),
-            (Screen::Settings(state), Some(s)) => settings::view(state, s),
+            (Screen::Settings(state), Some(s)) => settings::view(state, s, self),
             (Screen::Local(state), Some(s)) => local::view(state, s),
         };
         // New screens fade up into place.

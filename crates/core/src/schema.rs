@@ -7,6 +7,13 @@ CREATE TABLE IF NOT EXISTS profile (
     created_at  INTEGER NOT NULL
 );
 
+-- Wrong-PIN counter for the whole app (see Profiles::verify_pin).
+CREATE TABLE IF NOT EXISTS pin_guard (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    failures     INTEGER NOT NULL,
+    locked_until INTEGER NOT NULL
+);
+
 "#;
 
 pub const PROFILE: &str = r#"

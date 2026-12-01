@@ -176,28 +176,26 @@ impl App {
                 }
             }
             "switch" => Task::done(Message::SwitchProfile),
-            // Profile picker steps: add | new | back | return | edit <name> | name <v> | pin <v>
-            // | color <n> | picture <path> | save | delete | select <name>
+            // Profile picker steps: add | new | back | return | select <name> | hidden
+            // | unlock <name>/<pin>
             "picker" => {
                 use crate::screens::profiles::Msg as P;
                 let (verb, rest) = arg.split_once(' ').unwrap_or((arg.as_str(), ""));
                 let id_of = |n: &str| self.profiles.list().unwrap_or_default().into_iter().find(|p| p.name == n).map(|p| p.id);
-                let m = match verb {
-                    "add" => Some(P::Add),
-                    "new" => Some(P::New),
-                    "back" => Some(P::Back),
-                    "return" => Some(P::Return),
-                    "edit" => id_of(rest).map(P::Edit),
-                    "select" => id_of(rest).map(P::Select),
-                    "name" => Some(P::EditName(rest.into())),
-                    "pin" => Some(P::EditPin(rest.into())),
-                    "color" => rest.parse().ok().map(P::EditColor),
-                    "picture" => Some(P::PicturePicked(Some(PathBuf::from(rest)))),
-                    "save" => Some(P::Save),
-                    "delete" => Some(P::Delete),
-                    _ => None,
+                let msgs: Vec<P> = match verb {
+                    "add" => vec![P::Add],
+                    "new" => vec![P::New],
+                    "back" => vec![P::Back],
+                    "return" => vec![P::Return],
+                    "select" => id_of(rest).map(P::Select).into_iter().collect(),
+                    "hidden" => vec![P::ShowUnlock],
+                    "unlock" => {
+                        let (n, pin) = rest.split_once('/').unwrap_or((rest, ""));
+                        vec![P::UnlockName(n.into()), P::UnlockPin(pin.into()), P::UnlockSubmit]
+                    }
+                    _ => vec![],
                 };
-                m.map_or_else(Task::none, |m| Task::done(Message::Profiles(m)))
+                Task::batch(msgs.into_iter().map(|m| Task::done(Message::Profiles(m))))
             }
             "nav" => {
                 let tab = match arg.as_str() {
@@ -297,6 +295,15 @@ impl App {
                     _ => manga::Bulk::NextUnread5,
                 };
                 self.update_manga(manga::Msg::Bulk(b))
+            }
+            // hide: hide the open Profile (it must have a PIN)
+            "hide" => {
+                if let Some(s) = &mut self.session {
+                    if self.profiles.set_hidden(s.profile.id, true).is_ok() {
+                        s.profile.hidden = true;
+                    }
+                }
+                Task::none()
             }
             "set" => {
                 if let (Some((k, v)), Some(s)) = (arg.split_once('='), &self.session) {
