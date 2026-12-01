@@ -30,7 +30,7 @@ Waiting on the user for:
 Can build without input: EPUB novels (foliate-js + wry pop-out), AppImage packaging (jlink runtime; bundle `libpdfium.so` + its licence next to the binary).
 
 Known quirks seen in e2e:
-- Twice, screenshots came out stale (an earlier frame, header text missing); not reproducible on rerun. The app itself wasn't hung (all threads idle).
+- Twice, screenshots came out stale (an earlier frame, header text missing); not reproducible on rerun. The app itself wasn't hung (all threads idle). 2026-12-01: reproduced once with *all* text missing in a shot taken right after `create <name> <backup>` — so it likely happens while the UI thread is busy (the Backup restore seems to run on it). Next lead: move the restore off the UI thread, then recheck.
 - Autopilot: `create <name>` fails if that Profile already exists, so later steps go nowhere — use a fresh `INKREEL_DATA_DIR` per run. Long waits now log what they're waiting on every 5 s.
 
 ## Left to build (agreed v1 scope)
