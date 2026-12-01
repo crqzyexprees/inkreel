@@ -1,0 +1,321 @@
+//! Developer autopilot: drive the app from a script and take screenshots, for end-to-end checks
+//! without touching the real mouse/keyboard. Enabled only with `INKREEL_AUTOPILOT=<script>`.
+//!
+//! Script lines (blank lines and `#` comments ignored):
+//!   create <name> [backup-path]   create a Profile (optionally restoring a Backup)
+//!   profile <name>                open a Profile
+//!   wait <seconds>
+//!   waitfor runner|update|chapter|pages
+//!   nav library|browse|extensions|stats|settings
+//!   open <title substring>        open a Library manga
+//!   read                          Continue reading
+//!   key <name>                    send a key to the reader (right, left, down, space, f, escape…)
+//!   mode <ltr|rtl|vertical|webtoon|continuous>   switch the reader's Reading Mode
+//!   download next5|unread|all|delete             bulk Downloads on the open manga
+//!   set <key>=<value>             write a Profile setting
+//!   accept-repo                   accept the first pending Extension Repo prompt
+//!   update                        run a Library Update and wait for it
+//!   add-repo <url>
+//!   install <extension name>
+//!   source <name>                 open a Source in Browse
+//!   search <query>
+//!   open-result <n>
+//!   shot <path.png>
+//!   quit
+
+use std::{collections::VecDeque, path::PathBuf, time::Instant};
+
+use iced::{Task, keyboard, window};
+
+use crate::{
+    app::{App, Message, RunnerState, Screen, Tab},
+    screens::{browse, extensions, library, manga, profiles, reader},
+};
+
+pub struct Autopilot {
+    steps: VecDeque<String>,
+    waiting: Option<(Wait, Instant)>,
+}
+
+enum Wait {
+    Until(Instant),
+    Runner,
+    Update,
+    Chapter,
+    Pages,
+    Downloads,
+    Screenshot,
+}
+
+impl Autopilot {
+    pub fn from_env() -> Option<Self> {
+        let path = std::env::var_os("INKREEL_AUTOPILOT")?;
+        let text = std::fs::read_to_string(path).ok()?;
+        let steps = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
+        Some(Self { steps, waiting: None })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    Step,
+    Shot(PathBuf, window::Screenshot),
+}
+
+impl App {
+    pub fn update_autopilot(&mut self, msg: Msg) -> Task<Message> {
+        match msg {
+            Msg::Shot(path, shot) => {
+                let _ = image::save_buffer(&path, &shot.rgba, shot.size.width, shot.size.height, image::ColorType::Rgba8);
+                tracing::info!("autopilot: saved {}", path.display());
+                if let Some(ap) = &mut self.autopilot {
+                    ap.waiting = None;
+                }
+                Task::none()
+            }
+            Msg::Step => self.autopilot_step(),
+        }
+    }
+
+    fn autopilot_step(&mut self) -> Task<Message> {
+        let Some(ap) = &mut self.autopilot else { return Task::none() };
+        if let Some((wait, since)) = &ap.waiting {
+            let timed_out = since.elapsed().as_secs() > 240;
+            let done = match wait {
+                Wait::Until(t) => Instant::now() >= *t,
+                Wait::Runner => self.session.as_ref().is_some_and(|s| !matches!(s.runner_state, RunnerState::Starting)),
+                Wait::Update => self.session.as_ref().is_some_and(|s| s.update.progress.is_none() && s.update.ran_this_launch),
+                Wait::Chapter => matches!(&self.screen, Screen::Manga(m) if !m.loading),
+                Wait::Pages => matches!(&self.screen, Screen::Reader(r) if !r.loading
+                    && (r.error.is_some() || r.slots.get(r.current).is_some_and(|s| !matches!(s, reader::Slot::Pending | reader::Slot::Loading)))),
+                Wait::Downloads => self.session.as_ref().is_some_and(|s| !s.downloads.is_busy()),
+                Wait::Screenshot => false,
+            };
+            if !done && !timed_out {
+                let secs = since.elapsed().as_secs();
+                if secs > 0 && secs % 5 == 0 && since.elapsed().subsec_millis() < 300 {
+                    let screen = match &self.screen {
+                        Screen::Reader(r) => format!(
+                            "reader loading={} error={:?} current={} slot={:?}",
+                            r.loading,
+                            r.error,
+                            r.current,
+                            r.slots.get(r.current).map(|s| match s {
+                                reader::Slot::Pending => "pending",
+                                reader::Slot::Loading => "loading",
+                                reader::Slot::Ready(_) => "ready",
+                                reader::Slot::Evicted { .. } => "evicted",
+                                reader::Slot::Failed(_) => "failed",
+                            })
+                        ),
+                        _ => "not in the reader".into(),
+                    };
+                    tracing::info!("autopilot: still waiting ({secs}s): {screen}");
+                }
+                return Task::none();
+            }
+            if timed_out {
+                tracing::warn!("autopilot: wait timed out");
+            }
+            ap.waiting = None;
+        }
+        let Some(line) = ap.steps.pop_front() else { return Task::none() };
+        tracing::info!("autopilot: {line}");
+        let (cmd, arg) = line.split_once(' ').map(|(c, a)| (c, a.trim().to_owned())).unwrap_or((line.as_str(), String::new()));
+        let wait = |w: Wait| Some((w, Instant::now()));
+        match cmd {
+            "wait" => {
+                let secs: f32 = arg.parse().unwrap_or(1.0);
+                ap.waiting = wait(Wait::Until(Instant::now() + std::time::Duration::from_secs_f32(secs)));
+                Task::none()
+            }
+            "waitfor" => {
+                ap.waiting = wait(match arg.as_str() {
+                    "runner" => Wait::Runner,
+                    "update" => Wait::Update,
+                    "chapter" => Wait::Chapter,
+                    "downloads" => Wait::Downloads,
+                    _ => Wait::Pages,
+                });
+                Task::none()
+            }
+            "shot" => {
+                ap.waiting = wait(Wait::Screenshot);
+                let Some(id) = self.window_id else { return Task::none() };
+                let path = PathBuf::from(arg);
+                window::screenshot(id).map(move |s| Message::Autopilot(Msg::Shot(path.clone(), s)))
+            }
+            "quit" => {
+                let Some(id) = self.window_id else { return iced::exit() };
+                Task::done(Message::CloseRequested(id))
+            }
+            "create" => {
+                let (name, backup) = match arg.split_once(' ') {
+                    Some((n, b)) => (n.to_owned(), Some(PathBuf::from(b.trim()))),
+                    None => (arg.clone(), None),
+                };
+                self.screen = Screen::Profiles(profiles::State::Create {
+                    name,
+                    pin: String::new(),
+                    backup,
+                    error: None,
+                    busy: false,
+                });
+                self.update_profiles(profiles::Msg::Create)
+            }
+            "profile" => {
+                let found = self.profiles.list().unwrap_or_default().into_iter().find(|p| p.name == arg);
+                match found {
+                    Some(p) => self.open_profile(p),
+                    None => Task::none(),
+                }
+            }
+            "nav" => {
+                let tab = match arg.as_str() {
+                    "browse" => Tab::Browse,
+                    "extensions" => Tab::Extensions,
+                    "stats" => Tab::Stats,
+                    "local" => Tab::Local,
+                    "settings" => Tab::Settings,
+                    _ => Tab::Library,
+                };
+                self.navigate(tab)
+            }
+            "open" => {
+                let q = arg.to_lowercase();
+                let id = self.session.as_ref().and_then(|s| s.library.iter().find(|m| m.title.to_lowercase().contains(&q)).map(|m| m.id));
+                match id {
+                    Some(id) => {
+                        ap_wait(self, Wait::Chapter);
+                        self.update_library(library::Msg::Open(id))
+                    }
+                    None => Task::none(),
+                }
+            }
+            "read" => {
+                ap_wait(self, Wait::Pages);
+                self.update_manga(manga::Msg::Continue)
+            }
+            "key" => {
+                use keyboard::key::Named;
+                let key = match arg.as_str() {
+                    "right" => keyboard::Key::Named(Named::ArrowRight),
+                    "left" => keyboard::Key::Named(Named::ArrowLeft),
+                    "down" => keyboard::Key::Named(Named::ArrowDown),
+                    "up" => keyboard::Key::Named(Named::ArrowUp),
+                    "space" => keyboard::Key::Named(Named::Space),
+                    "pagedown" => keyboard::Key::Named(Named::PageDown),
+                    "escape" => keyboard::Key::Named(Named::Escape),
+                    "end" => keyboard::Key::Named(Named::End),
+                    other => keyboard::Key::Character(other.into()),
+                };
+                self.update_reader(reader::Msg::Key(key, keyboard::Modifiers::default()))
+            }
+            "mode" => match crate::mode::ReadingMode::from_key(&arg) {
+                Some(m) => {
+                    ap_wait(self, Wait::Pages);
+                    self.update_reader(reader::Msg::Mode(m))
+                }
+                None => Task::none(),
+            },
+            "download" => {
+                let b = match arg.as_str() {
+                    "all" => manga::Bulk::All,
+                    "unread" => manga::Bulk::AllUnread,
+                    "delete" => manga::Bulk::DeleteAll,
+                    _ => manga::Bulk::NextUnread5,
+                };
+                self.update_manga(manga::Msg::Bulk(b))
+            }
+            "set" => {
+                if let (Some((k, v)), Some(s)) = (arg.split_once('='), &self.session) {
+                    let _ = s.store.set_setting(k.trim(), v.trim());
+                }
+                Task::none()
+            }
+            "local-add" => {
+                if !matches!(self.screen, Screen::Local(_)) {
+                    let _ = self.navigate(Tab::Local);
+                }
+                self.update_local(crate::screens::local::Msg::Picked(vec![PathBuf::from(arg)]))
+            }
+            "local-series" => self.update_local(crate::screens::local::Msg::Series(Some(arg))),
+            "local-read" => {
+                let q = arg.to_lowercase();
+                let id = match &self.screen {
+                    Screen::Local(st) => st.items.iter().find(|i| i.title.to_lowercase().contains(&q)).map(|i| i.id),
+                    _ => None,
+                };
+                match id {
+                    Some(id) => {
+                        ap_wait(self, Wait::Pages);
+                        self.update_local(crate::screens::local::Msg::Read(id))
+                    }
+                    None => Task::none(),
+                }
+            }
+            "accept-repo" => Task::done(Message::AcceptRepo(true)),
+            "update" => {
+                ap_wait(self, Wait::Update);
+                if let Some(s) = &mut self.session {
+                    s.update.ran_this_launch = true;
+                }
+                self.start_library_update()
+            }
+            "add-repo" => {
+                if let Screen::Extensions(state) = &mut self.screen {
+                    state.repo_input = arg;
+                }
+                self.update_extensions(extensions::Msg::AddRepo)
+            }
+            "install" => {
+                let pkg = match &self.screen {
+                    Screen::Extensions(state) => state.extensions.iter().find(|e| e.name == arg).map(|e| e.pkg_name.clone()),
+                    _ => None,
+                };
+                match pkg {
+                    Some(p) => self.update_extensions(extensions::Msg::Install(p)),
+                    None => {
+                        tracing::warn!("autopilot: extension {arg} not listed");
+                        Task::none()
+                    }
+                }
+            }
+            "source" => {
+                let id = self.session.as_ref().and_then(|s| s.sources.iter().find(|x| x.display_name == arg || x.name == arg).map(|x| x.id));
+                match id {
+                    Some(id) => self.update_browse(browse::Msg::PickSource(id)),
+                    None => Task::none(),
+                }
+            }
+            "search" => {
+                let t = self.update_browse(browse::Msg::Query(arg));
+                Task::batch([t, self.update_browse(browse::Msg::Search)])
+            }
+            "open-result" => {
+                let n: usize = arg.parse().unwrap_or(0);
+                let id = match &self.screen {
+                    Screen::Browse(b) => b.results.get(n).map(|m| m.id),
+                    _ => None,
+                };
+                match id {
+                    Some(id) => {
+                        ap_wait(self, Wait::Chapter);
+                        self.update_browse(browse::Msg::Open(id))
+                    }
+                    None => Task::none(),
+                }
+            }
+            other => {
+                tracing::warn!("autopilot: unknown command {other}");
+                Task::none()
+            }
+        }
+    }
+}
+
+fn ap_wait(app: &mut App, w: Wait) {
+    if let Some(ap) = &mut app.autopilot {
+        ap.waiting = Some((w, Instant::now()));
+    }
+}

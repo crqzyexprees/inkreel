@@ -1,0 +1,11 @@
+[package]
+name = "tachibk"
+description = "Read and write Mihon (.tachibk) backups"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+prost.workspace = true
+flate2.workspace = true
+thiserror.workspace = true

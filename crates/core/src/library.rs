@@ -1,0 +1,509 @@
+//! One Profile's storage: Library, chapters, categories, history, settings.
+
+use std::path::PathBuf;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::{DataDir, Result, now_millis, schema};
+
+pub struct ProfileStore {
+    pub(crate) db: Connection,
+    dir: PathBuf,
+    profile_id: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Category {
+    pub id: i64,
+    pub name: String,
+    pub sort: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryEntry {
+    pub id: i64,
+    pub source: i64,
+    pub source_name: Option<String>,
+    pub url: String,
+    pub title: String,
+    pub author: Option<String>,
+    pub description: Option<String>,
+    pub genre: Vec<String>,
+    pub status: i32,
+    pub thumbnail_url: Option<String>,
+    pub favorite: bool,
+    pub viewer_flags: Option<i32>,
+    pub total_chapters: i64,
+    pub unread_chapters: i64,
+    pub categories: Vec<i64>,
+    /// Last time any chapter was read (epoch millis), 0 if never.
+    pub last_read: i64,
+    pub date_added: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChapterInfo {
+    pub id: i64,
+    pub manga_id: i64,
+    pub url: String,
+    pub name: String,
+    pub scanlator: Option<String>,
+    pub read: bool,
+    pub bookmark: bool,
+    pub last_page_read: i64,
+    pub date_upload: i64,
+    pub chapter_number: f64,
+    pub source_order: i64,
+}
+
+/// Manga details as reported by a Source (used when adding/updating from the runner).
+#[derive(Clone, Debug, Default)]
+pub struct MangaDetails {
+    pub source: i64,
+    pub url: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub author: Option<String>,
+    pub description: Option<String>,
+    pub genre: Vec<String>,
+    pub status: i32,
+    pub thumbnail_url: Option<String>,
+}
+
+/// A chapter as reported by a Source.
+#[derive(Clone, Debug, Default)]
+pub struct SourceChapter {
+    pub url: String,
+    pub name: String,
+    pub scanlator: Option<String>,
+    pub date_upload: i64,
+    pub chapter_number: f64,
+    /// Position in the Source's list (0 = newest), as Mihon stores it.
+    pub source_order: i64,
+}
+
+const LIBRARY_SELECT: &str = r#"
+SELECT m.id, m.source, s.name, m.url, m.title, m.author, m.description, m.genre, m.status,
+       m.thumbnail_url, m.favorite, m.viewer_flags,
+       (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id),
+       (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND c.read = 0),
+       (SELECT group_concat(category_id) FROM manga_category mc WHERE mc.manga_id = m.id),
+       (SELECT COALESCE(MAX(last_read), 0) FROM history h WHERE h.manga_id = m.id),
+       m.date_added
+FROM manga m LEFT JOIN source s ON s.id = m.source
+"#;
+
+fn entry_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryEntry> {
+    let genre: String = r.get(7)?;
+    let cats: Option<String> = r.get(14)?;
+    Ok(LibraryEntry {
+        id: r.get(0)?,
+        source: r.get(1)?,
+        source_name: r.get(2)?,
+        url: r.get(3)?,
+        title: r.get(4)?,
+        author: r.get(5)?,
+        description: r.get(6)?,
+        genre: serde_json::from_str(&genre).unwrap_or_default(),
+        status: r.get(8)?,
+        thumbnail_url: r.get(9)?,
+        favorite: r.get(10)?,
+        viewer_flags: r.get(11)?,
+        total_chapters: r.get(12)?,
+        unread_chapters: r.get(13)?,
+        categories: cats
+            .map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect())
+            .unwrap_or_default(),
+        last_read: r.get(15)?,
+        date_added: r.get(16)?,
+    })
+}
+
+fn chapter_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChapterInfo> {
+    Ok(ChapterInfo {
+        id: r.get(0)?,
+        manga_id: r.get(1)?,
+        url: r.get(2)?,
+        name: r.get(3)?,
+        scanlator: r.get(4)?,
+        read: r.get(5)?,
+        bookmark: r.get(6)?,
+        last_page_read: r.get(7)?,
+        date_upload: r.get(8)?,
+        chapter_number: r.get(9)?,
+        source_order: r.get(10)?,
+    })
+}
+
+const CHAPTER_SELECT: &str = "SELECT id, manga_id, url, name, scanlator, read, bookmark, last_page_read, \
+     date_upload, chapter_number, source_order FROM chapter";
+
+impl ProfileStore {
+    pub fn open(data: &DataDir, profile_id: i64) -> Result<Self> {
+        let dir = data.profile_dir(profile_id);
+        std::fs::create_dir_all(&dir)?;
+        let db = Connection::open(dir.join("profile.db"))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.execute_batch(schema::PROFILE)?;
+        Ok(Self { db, dir, profile_id })
+    }
+
+    pub fn profile_id(&self) -> i64 {
+        self.profile_id
+    }
+
+    pub fn covers_dir(&self) -> PathBuf {
+        self.dir.join("covers")
+    }
+
+    /// Where this Profile's extension runner keeps its Extensions and Source settings (ADR 0003).
+    pub fn runner_dir(&self) -> PathBuf {
+        self.dir.join("runner")
+    }
+
+    pub fn downloads_dir(&self) -> PathBuf {
+        self.dir.join("downloads")
+    }
+
+    /// Where a chapter's CBZ goes: `downloads/<Source>/<Manga>/<Chapter>.cbz` (like Mihon).
+    pub fn download_target(&self, source_name: &str, manga_title: &str, chapter: &ChapterInfo) -> PathBuf {
+        let mut file = String::new();
+        if let Some(s) = chapter.scanlator.as_deref().filter(|s| !s.is_empty()) {
+            file.push_str(s);
+            file.push('_');
+        }
+        file.push_str(&chapter.name);
+        self.downloads_dir()
+            .join(safe_name(source_name))
+            .join(safe_name(manga_title))
+            .join(format!("{}_{}.cbz", safe_name(&file), chapter.id))
+    }
+
+    pub fn record_download(&self, chapter_id: i64, path: &std::path::Path, pages: i64, bytes: i64) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO download (chapter_id, path, pages, bytes, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![chapter_id, path.to_string_lossy(), pages, bytes, crate::now_millis()],
+        )?;
+        Ok(())
+    }
+
+    /// The chapter's CBZ, if it's downloaded and the file is still there.
+    pub fn download_path(&self, chapter_id: i64) -> Result<Option<PathBuf>> {
+        let p: Option<String> =
+            self.db.query_row("SELECT path FROM download WHERE chapter_id = ?1", [chapter_id], |r| r.get(0)).optional()?;
+        Ok(p.map(PathBuf::from).filter(|p| p.is_file()))
+    }
+
+    /// Chapter ids of this manga that are downloaded.
+    pub fn downloaded_chapters(&self, manga_id: i64) -> Result<std::collections::HashSet<i64>> {
+        let mut stmt = self.db.prepare(
+            "SELECT d.chapter_id FROM download d JOIN chapter c ON c.id = d.chapter_id WHERE c.manga_id = ?1",
+        )?;
+        let ids = stmt.query_map([manga_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// Forget a download and delete its file (only files inside this Profile's downloads folder).
+    pub fn delete_download(&self, chapter_id: i64) -> Result<()> {
+        let p: Option<String> =
+            self.db.query_row("SELECT path FROM download WHERE chapter_id = ?1", [chapter_id], |r| r.get(0)).optional()?;
+        if let Some(p) = p.map(PathBuf::from) {
+            if p.starts_with(self.downloads_dir()) {
+                let _ = std::fs::remove_file(&p);
+                // Tidy empty manga/source folders.
+                let mut dir = p.parent();
+                while let Some(d) = dir.filter(|d| *d != self.downloads_dir()) {
+                    if std::fs::remove_dir(d).is_err() {
+                        break;
+                    }
+                    dir = d.parent();
+                }
+            }
+        }
+        self.db.execute("DELETE FROM download WHERE chapter_id = ?1", [chapter_id])?;
+        Ok(())
+    }
+
+    /// (downloaded chapters, total bytes).
+    pub fn download_totals(&self) -> Result<(i64, i64)> {
+        Ok(self.db.query_row("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM download", [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+    }
+
+    // ---- categories -------------------------------------------------------------------------
+
+    pub fn categories(&self) -> Result<Vec<Category>> {
+        let mut stmt = self.db.prepare("SELECT id, name, sort FROM category ORDER BY sort, id")?;
+        let rows = stmt.query_map([], |r| Ok(Category { id: r.get(0)?, name: r.get(1)?, sort: r.get(2)? }))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn create_category(&self, name: &str) -> Result<i64> {
+        if let Some(id) = self
+            .db
+            .query_row("SELECT id FROM category WHERE name = ?1", [name], |r| r.get(0))
+            .optional()?
+        {
+            return Ok(id);
+        }
+        let sort: i64 =
+            self.db.query_row("SELECT COALESCE(MAX(sort) + 1, 0) FROM category", [], |r| r.get(0))?;
+        self.db.execute("INSERT INTO category (name, sort) VALUES (?1, ?2)", params![name, sort])?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    pub fn delete_category(&self, id: i64) -> Result<()> {
+        self.db.execute("DELETE FROM category WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn set_manga_categories(&self, manga_id: i64, categories: &[i64]) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("DELETE FROM manga_category WHERE manga_id = ?1", [manga_id])?;
+        for c in categories {
+            tx.execute(
+                "INSERT OR IGNORE INTO manga_category (manga_id, category_id) VALUES (?1, ?2)",
+                params![manga_id, c],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ---- library ----------------------------------------------------------------------------
+
+    /// Manga in the Library (favorites), newest first within the UI's chosen sort.
+    pub fn library(&self) -> Result<Vec<LibraryEntry>> {
+        let sql = format!("{LIBRARY_SELECT} WHERE m.favorite = 1 ORDER BY m.title COLLATE NOCASE");
+        let mut stmt = self.db.prepare(&sql)?;
+        let rows = stmt.query_map([], entry_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn manga(&self, id: i64) -> Result<Option<LibraryEntry>> {
+        let sql = format!("{LIBRARY_SELECT} WHERE m.id = ?1");
+        Ok(self.db.query_row(&sql, [id], entry_from_row).optional()?)
+    }
+
+    pub fn find_manga(&self, source: i64, url: &str) -> Result<Option<i64>> {
+        Ok(self
+            .db
+            .query_row("SELECT id FROM manga WHERE source = ?1 AND url = ?2", params![source, url], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Insert or refresh a manga's details from its Source. Returns the manga id.
+    /// Existing Library membership, categories and progress are kept.
+    pub fn upsert_manga(&self, d: &MangaDetails) -> Result<i64> {
+        let genre = serde_json::to_string(&d.genre).unwrap_or_else(|_| "[]".into());
+        self.db.execute(
+            r#"INSERT INTO manga (source, url, title, artist, author, description, genre, status, thumbnail_url, initialized)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)
+               ON CONFLICT (source, url) DO UPDATE SET
+                 title = CASE WHEN excluded.title != '' THEN excluded.title ELSE title END,
+                 artist = COALESCE(excluded.artist, artist),
+                 author = COALESCE(excluded.author, author),
+                 description = COALESCE(excluded.description, description),
+                 genre = CASE WHEN excluded.genre != '[]' THEN excluded.genre ELSE genre END,
+                 status = excluded.status,
+                 thumbnail_url = COALESCE(excluded.thumbnail_url, thumbnail_url),
+                 initialized = 1"#,
+            params![d.source, d.url, d.title, d.artist, d.author, d.description, genre, d.status, d.thumbnail_url],
+        )?;
+        Ok(self.find_manga(d.source, &d.url)?.expect("just inserted"))
+    }
+
+    pub fn set_favorite(&self, manga_id: i64, favorite: bool) -> Result<()> {
+        let now = now_millis();
+        self.db.execute(
+            "UPDATE manga SET favorite = ?1, favorite_modified_at = ?2,
+               date_added = CASE WHEN ?1 = 1 AND date_added = 0 THEN ?2 ELSE date_added END
+             WHERE id = ?3",
+            params![favorite, now, manga_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_viewer_flags(&self, manga_id: i64, flags: Option<i32>) -> Result<()> {
+        self.db.execute("UPDATE manga SET viewer_flags = ?1 WHERE id = ?2", params![flags, manga_id])?;
+        Ok(())
+    }
+
+    pub fn set_source_name(&self, source: i64, name: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO source (id, name) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET name = excluded.name",
+            params![source, name],
+        )?;
+        Ok(())
+    }
+
+    pub fn source_name(&self, source: i64) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT name FROM source WHERE id = ?1", [source], |r| r.get(0)).optional()?)
+    }
+
+    // ---- chapters ---------------------------------------------------------------------------
+
+    /// Chapters newest-first (Source order).
+    pub fn chapters(&self, manga_id: i64) -> Result<Vec<ChapterInfo>> {
+        let sql = format!("{CHAPTER_SELECT} WHERE manga_id = ?1 ORDER BY source_order ASC, chapter_number DESC");
+        let mut stmt = self.db.prepare(&sql)?;
+        let rows = stmt.query_map([manga_id], chapter_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn chapter(&self, id: i64) -> Result<Option<ChapterInfo>> {
+        let sql = format!("{CHAPTER_SELECT} WHERE id = ?1");
+        Ok(self.db.query_row(&sql, [id], chapter_from_row).optional()?)
+    }
+
+    /// Merge a Source's chapter list into the stored one. Returns how many chapters are new.
+    /// Chapters the Source no longer lists are kept (with their progress).
+    pub fn sync_chapters(&self, manga_id: i64, chapters: &[SourceChapter]) -> Result<usize> {
+        let tx = self.db.unchecked_transaction()?;
+        let now = now_millis();
+        let mut new = 0;
+        for c in chapters {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chapter WHERE manga_id = ?1 AND url = ?2)",
+                params![manga_id, c.url],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                r#"INSERT INTO chapter (manga_id, url, name, scanlator, date_fetch, date_upload, chapter_number, source_order)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                   ON CONFLICT (manga_id, url) DO UPDATE SET
+                     name = excluded.name, scanlator = excluded.scanlator,
+                     date_upload = CASE WHEN excluded.date_upload > 0 THEN excluded.date_upload ELSE date_upload END,
+                     chapter_number = excluded.chapter_number, source_order = excluded.source_order"#,
+                params![manga_id, c.url, c.name, c.scanlator, now, c.date_upload, c.chapter_number, c.source_order],
+            )?;
+            if !exists {
+                new += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(new)
+    }
+
+    pub fn set_chapters_read(&self, chapter_ids: &[i64], read: bool) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for id in chapter_ids {
+            tx.execute(
+                "UPDATE chapter SET read = ?1, last_page_read = CASE WHEN ?1 THEN 0 ELSE last_page_read END WHERE id = ?2",
+                params![read, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_bookmark(&self, chapter_id: i64, bookmark: bool) -> Result<()> {
+        self.db.execute("UPDATE chapter SET bookmark = ?1 WHERE id = ?2", params![bookmark, chapter_id])?;
+        Ok(())
+    }
+
+    /// Record reading progress: the page reached, whether the chapter is finished,
+    /// and time spent (added to the chapter's Reading Time).
+    pub fn record_progress(&self, chapter_id: i64, page: i64, finished: bool, spent_ms: i64) -> Result<()> {
+        let Some(ch) = self.chapter(chapter_id)? else { return Ok(()) };
+        let tx = self.db.unchecked_transaction()?;
+        if finished {
+            tx.execute("UPDATE chapter SET read = 1, last_page_read = 0 WHERE id = ?1", [chapter_id])?;
+        } else if !ch.read {
+            tx.execute("UPDATE chapter SET last_page_read = ?1 WHERE id = ?2", params![page, chapter_id])?;
+        }
+        tx.execute(
+            r#"INSERT INTO history (manga_id, chapter_url, last_read, read_duration) VALUES (?1, ?2, ?3, ?4)
+               ON CONFLICT (manga_id, chapter_url) DO UPDATE SET
+                 last_read = excluded.last_read, read_duration = read_duration + excluded.read_duration"#,
+            params![ch.manga_id, ch.url, now_millis(), spent_ms.max(0)],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Total Reading Time per manga (millis), most-read first. Includes manga no longer in the Library.
+    pub fn reading_time_by_manga(&self) -> Result<Vec<(i64, String, i64)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT m.id, m.title, SUM(h.read_duration) AS t FROM history h JOIN manga m ON m.id = h.manga_id
+             GROUP BY m.id HAVING t > 0 ORDER BY t DESC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// (titles tracked, mean score of scored entries, distinct Trackers in use).
+    pub fn tracking_summary(&self) -> Result<(i64, f64, i64)> {
+        Ok(self.db.query_row(
+            "SELECT COUNT(DISTINCT manga_id), COALESCE(AVG(NULLIF(score, 0)), 0), COUNT(DISTINCT sync_id) FROM tracking",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)
+    }
+
+    /// Recently read manga (history), newest first.
+    pub fn recent(&self, limit: i64) -> Result<Vec<(LibraryEntry, i64)>> {
+        let sql = format!(
+            "{LIBRARY_SELECT} WHERE EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id)
+             ORDER BY (SELECT MAX(last_read) FROM history h WHERE h.manga_id = m.id) DESC LIMIT ?1"
+        );
+        let mut stmt = self.db.prepare(&sql)?;
+        let rows = stmt.query_map([limit], |r| {
+            let e = entry_from_row(r)?;
+            let t = e.last_read;
+            Ok((e, t))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // ---- extension repos & settings -----------------------------------------------------------
+
+    pub fn extension_repos(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.db.prepare("SELECT index_url, name FROM extension_repo ORDER BY name")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn add_extension_repo(&self, repo: &tachibk::BackupExtensionRepo) -> Result<()> {
+        use prost::Message;
+        let url = repo.index_url.clone().unwrap_or_default();
+        let name = repo.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| url.clone());
+        self.db.execute(
+            "INSERT INTO extension_repo (index_url, name, raw) VALUES (?1, ?2, ?3)
+             ON CONFLICT(index_url) DO UPDATE SET name = excluded.name, raw = excluded.raw",
+            params![url, name, repo.encode_to_vec()],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_extension_repo(&self, index_url: &str) -> Result<()> {
+        self.db.execute("DELETE FROM extension_repo WHERE index_url = ?1", [index_url])?;
+        Ok(())
+    }
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+}
+
+/// A file/folder name that works on Linux and Windows.
+pub fn safe_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches('.').trim();
+    let mut out: String = trimmed.chars().take(120).collect();
+    if out.is_empty() {
+        out.push('_');
+    }
+    out
+}

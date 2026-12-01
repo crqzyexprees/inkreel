@@ -1,0 +1,450 @@
+//! Settings for the open Profile: reading, Library Update timer, categories, Backups,
+//! PIN, and the Profile itself.
+
+use std::path::PathBuf;
+
+use iced::{
+    Alignment, Element, Length, Task,
+    widget::{button, checkbox, column, pick_list, row, scrollable, text, text_input},
+};
+use inkreel_core::{ProfileStore, backup::RestoreReport};
+
+use crate::{
+    app::{App, Message, Screen},
+    mode::ReadingMode,
+    downloads::DELETE_AFTER_READ_KEY,
+    screens::{profiles::restore_summary, reader::DEFAULT_MODE_KEY},
+    ui,
+    update::{INTERVAL_CHOICES, INTERVAL_KEY, UpdateState},
+};
+
+pub struct State {
+    pub mode: ReadingMode,
+    pub interval: Interval,
+    pub new_category: String,
+    pub new_pin: String,
+    pub rename: String,
+    pub delete_confirm: String,
+    pub delete_pin: String,
+    pub confirming_delete: bool,
+    pub busy: Option<&'static str>,
+    pub delete_after_read: bool,
+    pub check_updates: bool,
+    pub downloads: (i64, i64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interval(pub u32);
+
+impl std::fmt::Display for Interval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            0 => f.write_str("Off (only when the app opens)"),
+            1 => f.write_str("Every hour"),
+            h => write!(f, "Every {h} hours"),
+        }
+    }
+}
+
+impl State {
+    pub fn load(store: &ProfileStore) -> Self {
+        Self {
+            mode: crate::screens::reader::effective_mode(store, None),
+            interval: Interval(UpdateState::interval_hours(store)),
+            new_category: String::new(),
+            new_pin: String::new(),
+            rename: String::new(),
+            delete_confirm: String::new(),
+            delete_pin: String::new(),
+            confirming_delete: false,
+            busy: None,
+            check_updates: store.setting(crate::app_update::CHECK_KEY).ok().flatten().as_deref() != Some("0"),
+            delete_after_read: store.setting(DELETE_AFTER_READ_KEY).ok().flatten().as_deref() == Some("1"),
+            downloads: store.download_totals().unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    Mode(ReadingMode),
+    DeleteAfterRead(bool),
+    CheckUpdates(bool),
+    OpenDownloads,
+    Interval(Interval),
+    NewCategory(String),
+    AddCategory,
+    DeleteCategory(i64),
+    CreateBackup,
+    BackupSaved(Result<Option<PathBuf>, String>),
+    RestoreBackup,
+    RestorePicked(Option<PathBuf>),
+    Restored(Result<RestoreReport, String>),
+    NewPin(String),
+    SetPin,
+    RemovePin,
+    Rename(String),
+    SaveName,
+    AskDelete,
+    DeleteConfirm(String),
+    DeletePin(String),
+    Delete,
+    CancelDelete,
+}
+
+impl App {
+    pub fn update_settings(&mut self, msg: Msg) -> Task<Message> {
+        let (Screen::Settings(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
+        match msg {
+            Msg::Mode(m) => {
+                state.mode = m;
+                let _ = s.store.set_setting(DEFAULT_MODE_KEY, m.key());
+            }
+            Msg::DeleteAfterRead(on) => {
+                state.delete_after_read = on;
+                let _ = s.store.set_setting(DELETE_AFTER_READ_KEY, if on { "1" } else { "0" });
+            }
+            Msg::CheckUpdates(on) => {
+                state.check_updates = on;
+                let _ = s.store.set_setting(crate::app_update::CHECK_KEY, if on { "1" } else { "0" });
+            }
+            Msg::OpenDownloads => {
+                let dir = s.store.downloads_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = open::that_detached(dir);
+            }
+            Msg::Interval(i) => {
+                state.interval = i;
+                let _ = s.store.set_setting(INTERVAL_KEY, &i.0.to_string());
+                s.update.last_run = Some(std::time::Instant::now());
+            }
+            Msg::NewCategory(v) => state.new_category = v,
+            Msg::AddCategory => {
+                let name = state.new_category.trim().to_owned();
+                if !name.is_empty() {
+                    let _ = s.store.create_category(&name);
+                    state.new_category.clear();
+                    s.reload_library();
+                }
+            }
+            Msg::DeleteCategory(id) => {
+                let _ = s.store.delete_category(id);
+                s.reload_library();
+            }
+            Msg::CreateBackup => {
+                state.busy = Some("Creating Backup…");
+                let data = self.data.clone();
+                let profile = s.profile.id;
+                let name = format!("inkreel_{}_{}.tachibk", s.profile.name.replace(' ', "_"), today());
+                return Task::perform(
+                    async move {
+                        let bytes = tokio::task::spawn_blocking(move || {
+                            let store = ProfileStore::open(&data, profile).map_err(|e| e.to_string())?;
+                            let backup = inkreel_core::backup::create(&store).map_err(|e| e.to_string())?;
+                            backup.encode_gzip().map_err(|e| e.to_string())
+                        })
+                        .await
+                        .map_err(|e| e.to_string())??;
+                        let Some(file) = rfd::AsyncFileDialog::new()
+                            .set_title("Save Backup")
+                            .set_file_name(&name)
+                            .add_filter("Mihon backup", &["tachibk"])
+                            .save_file()
+                            .await
+                        else {
+                            return Ok(None);
+                        };
+                        tokio::fs::write(file.path(), bytes).await.map_err(|e| e.to_string())?;
+                        Ok(Some(file.path().to_path_buf()))
+                    },
+                    |r| Message::Settings(Msg::BackupSaved(r)),
+                );
+            }
+            Msg::BackupSaved(r) => {
+                state.busy = None;
+                match r {
+                    Ok(Some(p)) => self.toast(format!(
+                        "Backup saved to {} — restore it in Mihon on your phone",
+                        p.display()
+                    )),
+                    Ok(None) => {}
+                    Err(e) => self.error(format!("Couldn't create the Backup: {e}")),
+                }
+            }
+            Msg::RestoreBackup => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("Choose a Mihon backup")
+                            .add_filter("Mihon backup", &["tachibk", "proto.gz"])
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    |p| Message::Settings(Msg::RestorePicked(p)),
+                );
+            }
+            Msg::RestorePicked(Some(path)) => {
+                state.busy = Some("Restoring…");
+                let data = self.data.clone();
+                let profile = s.profile.id;
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let backup = tachibk::Backup::read_file(&path).map_err(|e| e.to_string())?;
+                            let store = ProfileStore::open(&data, profile).map_err(|e| e.to_string())?;
+                            inkreel_core::backup::restore(&store, &backup).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    |r| Message::Settings(Msg::Restored(r)),
+                );
+            }
+            Msg::RestorePicked(None) => {}
+            Msg::Restored(r) => {
+                state.busy = None;
+                match r {
+                    Ok(report) => {
+                        s.pending_repos.extend(report.new_repos.clone());
+                        s.reload_library();
+                        self.toast(restore_summary(&report));
+                    }
+                    Err(e) => self.error(format!("Couldn't restore that Backup: {e}")),
+                }
+            }
+            Msg::NewPin(v) => state.new_pin = v.chars().filter(char::is_ascii_digit).take(6).collect(),
+            Msg::SetPin => match self.profiles.set_pin(s.profile.id, Some(&state.new_pin)) {
+                Ok(()) => {
+                    state.new_pin.clear();
+                    s.profile.has_pin = true;
+                    self.toast("PIN set");
+                }
+                Err(e) => self.error(e.to_string()),
+            },
+            Msg::RemovePin => {
+                let _ = self.profiles.set_pin(s.profile.id, None);
+                s.profile.has_pin = false;
+                self.toast("PIN removed");
+            }
+            Msg::Rename(v) => state.rename = v,
+            Msg::SaveName => match self.profiles.rename(s.profile.id, &state.rename) {
+                Ok(()) => {
+                    s.profile.name = state.rename.trim().to_owned();
+                    state.rename.clear();
+                }
+                Err(e) => self.error(e.to_string()),
+            },
+            Msg::AskDelete => state.confirming_delete = true,
+            Msg::CancelDelete => {
+                state.confirming_delete = false;
+                state.delete_confirm.clear();
+                state.delete_pin.clear();
+            }
+            Msg::DeleteConfirm(v) => state.delete_confirm = v,
+            Msg::DeletePin(v) => state.delete_pin = v.chars().filter(char::is_ascii_digit).take(6).collect(),
+            Msg::Delete => {
+                if state.delete_confirm.trim() != s.profile.name {
+                    self.error("Type the Profile's name exactly to delete it");
+                    return Task::none();
+                }
+                if s.profile.has_pin && self.profiles.verify_pin(s.profile.id, &state.delete_pin).is_err() {
+                    self.error("Wrong PIN");
+                    return Task::none();
+                }
+                let id = s.profile.id;
+                let runner = s.runner.clone();
+                self.session = None;
+                self.screen = Screen::Profiles(crate::screens::profiles::State::new(&self.profiles));
+                // Stop this Profile's runner before removing its folder.
+                return Task::perform(
+                    async move {
+                        runner.stop().await;
+                        id
+                    },
+                    Message::DeleteProfile,
+                );
+            }
+        }
+        Task::none()
+    }
+}
+
+fn human_bytes(b: i64) -> String {
+    let b = b as f64;
+    if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9)
+    } else {
+        format!("{:.0} MB", b / 1e6)
+    }
+}
+
+fn today() -> String {
+    let ms = inkreel_core::now_millis();
+    crate::screens::manga::format_date(ms)
+}
+
+pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Message> {
+    let reading = ui::card(
+        column![
+            text("Reading").size(16),
+            row![
+                ui::muted("Default Reading Mode").width(220),
+                pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Settings(Msg::Mode(m))).text_size(14),
+            ]
+            .align_y(Alignment::Center),
+            ui::muted("Each manga can override this from its page or inside the reader."),
+        ]
+        .spacing(10),
+    );
+
+    let downloads = ui::card(
+        column![
+            text("Downloads").size(16),
+            ui::muted(
+                "Chapters stream while you read. Download them from a manga's page to read offline. Downloads belong to this Profile only."
+            ),
+            checkbox(state.delete_after_read)
+                .label("Delete a downloaded chapter after reading it")
+                .on_toggle(|on| Message::Settings(Msg::DeleteAfterRead(on))),
+            row![
+                ui::muted(format!("{} chapters · {}", state.downloads.0, human_bytes(state.downloads.1))),
+                button(text("Open folder").size(13)).on_press(Message::Settings(Msg::OpenDownloads)).style(button::text),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10),
+    );
+
+    let intervals: Vec<Interval> = INTERVAL_CHOICES.iter().map(|h| Interval(*h)).collect();
+    let library = ui::card(
+        column![
+            text("Library Update").size(16),
+            ui::muted("New chapters are checked when the app opens and when you ask. Nothing runs while Inkreel is closed."),
+            row![
+                ui::muted("Also check").width(220),
+                pick_list(intervals, Some(state.interval), |i| Message::Settings(Msg::Interval(i))).text_size(14),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10),
+    );
+
+    let mut cats = column![text("Categories").size(16)].spacing(8);
+    for c in &s.categories {
+        cats = cats.push(
+            row![
+                text(c.name.trim()).size(14).width(Length::Fill),
+                button(text("Delete").size(13)).on_press(Message::Settings(Msg::DeleteCategory(c.id))).style(button::text),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    cats = cats.push(
+        row![
+            text_input("New category", &state.new_category)
+                .on_input(|v| Message::Settings(Msg::NewCategory(v)))
+                .on_submit(Message::Settings(Msg::AddCategory)),
+            button("Add").on_press(Message::Settings(Msg::AddCategory)).style(button::secondary),
+        ]
+        .spacing(8),
+    );
+
+    let busy = state.busy.is_some();
+    let backup = ui::card(
+        column![
+            text("Backups").size(16),
+            ui::muted(
+                "Backups use Mihon's format and contain only this Profile's data. Restoring adds what's missing and never removes anything."
+            ),
+            row![
+                button("Create Backup…").on_press_maybe((!busy).then_some(Message::Settings(Msg::CreateBackup))).style(button::primary),
+                button("Restore a Backup…").on_press_maybe((!busy).then_some(Message::Settings(Msg::RestoreBackup))).style(button::secondary),
+                ui::muted(state.busy.unwrap_or("")),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10),
+    );
+
+    let pin_row = if s.profile.has_pin {
+        row![
+            text_input("New PIN", &state.new_pin).secure(true).on_input(|v| Message::Settings(Msg::NewPin(v))).width(160),
+            button("Change PIN").on_press(Message::Settings(Msg::SetPin)).style(button::secondary),
+            button("Remove PIN").on_press(Message::Settings(Msg::RemovePin)).style(button::text),
+        ]
+    } else {
+        row![
+            text_input("PIN (4–6 digits)", &state.new_pin).secure(true).on_input(|v| Message::Settings(Msg::NewPin(v))).width(160),
+            button("Set PIN").on_press(Message::Settings(Msg::SetPin)).style(button::secondary),
+        ]
+    };
+    let mut profile = column![
+        text("Profile").size(16),
+        row![
+            text_input(&s.profile.name, &state.rename).on_input(|v| Message::Settings(Msg::Rename(v))).width(240),
+            button("Rename").on_press(Message::Settings(Msg::SaveName)).style(button::secondary),
+        ]
+        .spacing(8),
+        pin_row.spacing(8).align_y(Alignment::Center),
+        ui::muted("A PIN keeps other people at this computer out of your Profile. It doesn't encrypt anything."),
+    ]
+    .spacing(10);
+    if state.confirming_delete {
+        let mut confirm = column![
+            text(format!(
+                "Delete \"{}\"? This removes its Library, progress, history, Extensions and settings. Files in its Local Library are not touched.",
+                s.profile.name
+            ))
+            .size(14),
+            button("Create a Backup first…").on_press(Message::Settings(Msg::CreateBackup)).style(button::secondary),
+            text_input("Type the Profile's name to confirm", &state.delete_confirm)
+                .on_input(|v| Message::Settings(Msg::DeleteConfirm(v))),
+        ]
+        .spacing(8);
+        if s.profile.has_pin {
+            confirm = confirm.push(
+                text_input("PIN", &state.delete_pin).secure(true).on_input(|v| Message::Settings(Msg::DeletePin(v))),
+            );
+        }
+        confirm = confirm.push(
+            row![
+                button("Delete Profile").on_press(Message::Settings(Msg::Delete)).style(button::danger),
+                button("Cancel").on_press(Message::Settings(Msg::CancelDelete)).style(button::text),
+            ]
+            .spacing(8),
+        );
+        profile = profile.push(confirm);
+    } else {
+        profile = profile.push(button("Delete this Profile…").on_press(Message::Settings(Msg::AskDelete)).style(button::text));
+    }
+
+    scrollable(
+        column![
+            reading,
+            downloads,
+            library,
+            ui::card(cats),
+            backup,
+            ui::card(profile),
+            ui::card(
+                column![
+                    text("App updates").size(16),
+                    checkbox(state.check_updates)
+                        .label("Check for a new Inkreel version when the app opens")
+                        .on_toggle(|on| Message::Settings(Msg::CheckUpdates(on))),
+                    ui::muted("Only shows a notice with a download link. Nothing is installed automatically."),
+                ]
+                .spacing(10)
+            ),
+            ui::muted(format!("Inkreel {} · Data folder: {}", env!("CARGO_PKG_VERSION"), s.store.covers_dir().parent().and_then(|p| p.parent()).and_then(|p| p.parent()).map(|p| p.display().to_string()).unwrap_or_default())),
+        ]
+        .spacing(14)
+        .padding(20)
+        .max_width(860),
+    )
+    .height(Length::Fill)
+    .into()
+}

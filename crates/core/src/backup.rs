@@ -1,0 +1,549 @@
+//! Restore a Mihon Backup into a Profile, and create a Backup from one Profile.
+//!
+//! Restore follows the glossary: it only *adds*. Nothing is ever removed, a manga in the
+//! Library on either side stays in the Library, and a chapter read on either side counts as read.
+
+use std::collections::{HashMap, HashSet};
+
+use prost::Message;
+use rusqlite::{OptionalExtension, params};
+use tachibk::{
+    Backup, BackupCategory, BackupChapter, BackupExtensionRepo, BackupHistory, BackupManga, BackupSource,
+    BackupTracking,
+};
+
+use crate::{Result, library::ProfileStore};
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RestoreReport {
+    pub manga_added: usize,
+    pub manga_merged: usize,
+    pub chapters_added: usize,
+    /// Chapters that were unread here and read in the Backup.
+    pub chapters_newly_read: usize,
+    pub categories_added: usize,
+    /// Extension Repos in the Backup that this Profile doesn't have yet. They are *not* added:
+    /// Repos are code from the internet, so the person confirms each one (see `ProfileStore::add_extension_repo`).
+    pub new_repos: Vec<BackupExtensionRepo>,
+}
+
+/// Just the key of a raw `BackupPreference` / `BackupSourcePreferences` message.
+#[derive(Clone, PartialEq, Message)]
+struct PrefKey {
+    #[prost(string, tag = "1")]
+    key: String,
+}
+
+pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
+    let db = &store.db;
+    let tx = db.unchecked_transaction()?;
+    let mut report = RestoreReport::default();
+
+    // Categories: Backup manga refer to categories by `order`. Like Mihon, a later category
+    // with the same order wins.
+    let mut by_order: HashMap<i64, i64> = HashMap::new();
+    let mut cats: Vec<&BackupCategory> = backup.categories.iter().collect();
+    cats.sort_by_key(|c| c.order);
+    for c in cats {
+        let name = c.name();
+        if name.is_empty() {
+            continue;
+        }
+        let existing: Option<i64> =
+            tx.query_row("SELECT id FROM category WHERE name = ?1", [name], |r| r.get(0)).optional()?;
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                let sort: i64 =
+                    tx.query_row("SELECT COALESCE(MAX(sort) + 1, 0) FROM category", [], |r| r.get(0))?;
+                tx.execute(
+                    "INSERT INTO category (name, sort, flags) VALUES (?1, ?2, ?3)",
+                    params![name, sort, c.flags],
+                )?;
+                report.categories_added += 1;
+                tx.last_insert_rowid()
+            }
+        };
+        by_order.insert(c.order, id);
+    }
+
+    for s in &backup.sources {
+        tx.execute(
+            "INSERT OR IGNORE INTO source (id, name) VALUES (?1, ?2)",
+            params![s.source_id.unwrap_or_default(), s.name],
+        )?;
+    }
+
+    for m in &backup.manga {
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM manga WHERE source = ?1 AND url = ?2",
+                params![m.source_id(), m.url()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let genre = serde_json::to_string(&m.genre).unwrap_or_else(|_| "[]".into());
+        let excluded = serde_json::to_string(&m.excluded_scanlators).unwrap_or_else(|_| "[]".into());
+        let manga_id = match existing {
+            None => {
+                tx.execute(
+                    r#"INSERT INTO manga (source, url, title, artist, author, description, genre, status,
+                         thumbnail_url, date_added, favorite, favorite_modified_at, viewer_flags, chapter_flags,
+                         update_strategy, excluded_scanlators, notes, initialized, memo, next_update)
+                       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"#,
+                    params![
+                        m.source_id(),
+                        m.url(),
+                        m.title,
+                        m.artist,
+                        m.author,
+                        m.description,
+                        genre,
+                        m.status,
+                        m.thumbnail_url,
+                        m.date_added,
+                        m.is_favorite(),
+                        m.favorite_modified_at,
+                        m.viewer_flags,
+                        m.chapter_flags,
+                        m.update_strategy,
+                        excluded,
+                        m.notes,
+                        m.initialized,
+                        m.memo,
+                        m.next_update,
+                    ],
+                )?;
+                report.manga_added += 1;
+                tx.last_insert_rowid()
+            }
+            Some(id) => {
+                tx.execute(
+                    r#"UPDATE manga SET
+                         favorite = MAX(favorite, ?2),
+                         date_added = CASE WHEN date_added = 0 THEN ?3 ELSE date_added END,
+                         title = CASE WHEN title = '' THEN ?4 ELSE title END,
+                         artist = COALESCE(artist, ?5), author = COALESCE(author, ?6),
+                         description = COALESCE(description, ?7),
+                         thumbnail_url = COALESCE(thumbnail_url, ?8),
+                         viewer_flags = COALESCE(viewer_flags, ?9),
+                         notes = CASE WHEN notes = '' THEN ?10 ELSE notes END
+                       WHERE id = ?1"#,
+                    params![
+                        id,
+                        m.is_favorite(),
+                        m.date_added,
+                        m.title,
+                        m.artist,
+                        m.author,
+                        m.description,
+                        m.thumbnail_url,
+                        m.viewer_flags,
+                        m.notes
+                    ],
+                )?;
+                report.manga_merged += 1;
+                id
+            }
+        };
+
+        for order in &m.categories {
+            if let Some(cat) = by_order.get(order) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO manga_category (manga_id, category_id) VALUES (?1, ?2)",
+                    params![manga_id, cat],
+                )?;
+            }
+        }
+
+        for c in &m.chapters {
+            let row: Option<(i64, bool)> = tx
+                .query_row(
+                    "SELECT id, read FROM chapter WHERE manga_id = ?1 AND url = ?2",
+                    params![manga_id, c.url()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match row {
+                None => {
+                    tx.execute(
+                        r#"INSERT INTO chapter (manga_id, url, name, scanlator, read, bookmark, last_page_read,
+                             date_fetch, date_upload, chapter_number, source_order, memo)
+                           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"#,
+                        params![
+                            manga_id,
+                            c.url(),
+                            c.name(),
+                            c.scanlator,
+                            c.read,
+                            c.bookmark,
+                            c.last_page_read,
+                            c.date_fetch,
+                            c.date_upload,
+                            c.chapter_number as f64,
+                            c.source_order,
+                            c.memo
+                        ],
+                    )?;
+                    report.chapters_added += 1;
+                }
+                Some((id, was_read)) => {
+                    if c.read && !was_read {
+                        report.chapters_newly_read += 1;
+                    }
+                    tx.execute(
+                        r#"UPDATE chapter SET
+                             read = MAX(read, ?2), bookmark = MAX(bookmark, ?3),
+                             last_page_read = CASE WHEN MAX(read, ?2) = 1 THEN 0 ELSE MAX(last_page_read, ?4) END
+                           WHERE id = ?1"#,
+                        params![id, c.read, c.bookmark, c.last_page_read],
+                    )?;
+                }
+            }
+        }
+
+        for h in &m.history {
+            // MAX (not sum) so restoring the same Backup twice doesn't double the Reading Time.
+            tx.execute(
+                r#"INSERT INTO history (manga_id, chapter_url, last_read, read_duration) VALUES (?1, ?2, ?3, ?4)
+                   ON CONFLICT (manga_id, chapter_url) DO UPDATE SET
+                     last_read = MAX(last_read, excluded.last_read),
+                     read_duration = MAX(read_duration, excluded.read_duration)"#,
+                params![manga_id, h.url(), h.last_read.unwrap_or_default(), h.read_duration],
+            )?;
+        }
+
+        for t in &m.tracking {
+            tx.execute(
+                r#"INSERT INTO tracking (manga_id, sync_id, library_id, media_id, tracking_url, title,
+                     last_chapter_read, total_chapters, score, status, started_reading_date,
+                     finished_reading_date, private)
+                   VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+                   ON CONFLICT (manga_id, sync_id) DO UPDATE SET
+                     last_chapter_read = MAX(last_chapter_read, excluded.last_chapter_read),
+                     total_chapters = MAX(total_chapters, excluded.total_chapters)"#,
+                params![
+                    manga_id,
+                    t.sync_id.unwrap_or_default(),
+                    t.library_id.unwrap_or_default(),
+                    if t.media_id != 0 { t.media_id } else { t.media_id_int as i64 },
+                    t.tracking_url,
+                    t.title,
+                    t.last_chapter_read as f64,
+                    t.total_chapters,
+                    t.score as f64,
+                    t.status,
+                    t.started_reading_date,
+                    t.finished_reading_date,
+                    t.private
+                ],
+            )?;
+        }
+    }
+
+    // Mihon preferences: kept for the next Backup, never overwriting ones already here.
+    for (kind, list) in [("app", &backup.preferences), ("source", &backup.source_preferences)] {
+        for raw in list {
+            let key = PrefKey::decode(raw.as_slice()).map(|k| k.key).unwrap_or_default();
+            tx.execute(
+                "INSERT OR IGNORE INTO mihon_pref (kind, key, raw) VALUES (?1, ?2, ?3)",
+                params![kind, key, raw],
+            )?;
+        }
+    }
+
+    for repo in &backup.extension_repos {
+        let url = repo.index_url.clone().unwrap_or_default();
+        let known: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM extension_repo WHERE index_url = ?1)", [&url], |r| r.get(0))?;
+        if !known && !url.is_empty() {
+            report.new_repos.push(repo.clone());
+        }
+    }
+
+    tx.commit()?;
+    Ok(report)
+}
+
+/// Build a Backup of exactly this Profile's data.
+pub fn create(store: &ProfileStore) -> Result<Backup> {
+    let db = &store.db;
+    let mut backup = Backup::default();
+
+    // Categories get dense orders 0..n so every manga's category reference is unambiguous.
+    let mut order_of: HashMap<i64, i64> = HashMap::new();
+    {
+        let mut stmt = db.prepare("SELECT id, name, flags FROM category ORDER BY sort, id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+        for (i, row) in rows.enumerate() {
+            let (id, name, flags) = row?;
+            order_of.insert(id, i as i64);
+            backup.categories.push(BackupCategory { name: Some(name), order: i as i64, id, flags });
+        }
+    }
+
+    // Library manga, plus manga outside the Library that have reading history or tracking
+    // (Mihon keeps those too; dropping them would lose Reading Time).
+    let mut stmt = db.prepare(
+        r#"SELECT id, source, url, title, artist, author, description, genre, status, thumbnail_url, date_added,
+                  favorite, favorite_modified_at, viewer_flags, chapter_flags, update_strategy,
+                  excluded_scanlators, notes, initialized, memo, next_update
+           FROM manga m
+           WHERE favorite = 1
+              OR EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id)
+              OR EXISTS (SELECT 1 FROM tracking t WHERE t.manga_id = m.id)
+           ORDER BY id"#,
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut used_sources = HashSet::new();
+    while let Some(r) = rows.next()? {
+        let id: i64 = r.get(0)?;
+        let genre: String = r.get(7)?;
+        let excluded: String = r.get(16)?;
+        let source: i64 = r.get(1)?;
+        used_sources.insert(source);
+        let mut m = BackupManga {
+            source: Some(source),
+            url: Some(r.get(2)?),
+            title: r.get(3)?,
+            artist: r.get(4)?,
+            author: r.get(5)?,
+            description: r.get(6)?,
+            genre: serde_json::from_str(&genre).unwrap_or_default(),
+            status: r.get(8)?,
+            thumbnail_url: r.get(9)?,
+            date_added: r.get(10)?,
+            favorite: Some(r.get(11)?),
+            favorite_modified_at: r.get(12)?,
+            viewer_flags: r.get(13)?,
+            chapter_flags: r.get(14)?,
+            update_strategy: r.get(15)?,
+            excluded_scanlators: serde_json::from_str(&excluded).unwrap_or_default(),
+            notes: r.get(17)?,
+            initialized: r.get(18)?,
+            memo: r.get(19)?,
+            next_update: r.get(20)?,
+            ..Default::default()
+        };
+
+        let mut cs = db.prepare_cached("SELECT category_id FROM manga_category WHERE manga_id = ?1")?;
+        m.categories = cs
+            .query_map([id], |r| r.get::<_, i64>(0))?
+            .filter_map(|c| c.ok().and_then(|c| order_of.get(&c).copied()))
+            .collect();
+
+        let mut cs = db.prepare_cached(
+            "SELECT url, name, scanlator, read, bookmark, last_page_read, date_fetch, date_upload, chapter_number,
+                    source_order, memo FROM chapter WHERE manga_id = ?1 ORDER BY source_order",
+        )?;
+        m.chapters = cs
+            .query_map([id], |r| {
+                Ok(BackupChapter {
+                    url: Some(r.get(0)?),
+                    name: Some(r.get(1)?),
+                    scanlator: r.get(2)?,
+                    read: r.get(3)?,
+                    bookmark: r.get(4)?,
+                    last_page_read: r.get(5)?,
+                    date_fetch: r.get(6)?,
+                    date_upload: r.get(7)?,
+                    chapter_number: r.get::<_, f64>(8)? as f32,
+                    source_order: r.get(9)?,
+                    memo: r.get(10)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+
+        let mut hs = db.prepare_cached(
+            "SELECT chapter_url, last_read, read_duration FROM history WHERE manga_id = ?1 ORDER BY last_read",
+        )?;
+        m.history = hs
+            .query_map([id], |r| {
+                Ok(BackupHistory { url: Some(r.get(0)?), last_read: Some(r.get(1)?), read_duration: r.get(2)? })
+            })?
+            .collect::<Result<_, _>>()?;
+
+        let mut ts = db.prepare_cached(
+            "SELECT sync_id, library_id, media_id, tracking_url, title, last_chapter_read, total_chapters, score,
+                    status, started_reading_date, finished_reading_date, private FROM tracking WHERE manga_id = ?1",
+        )?;
+        m.tracking = ts
+            .query_map([id], |r| {
+                Ok(BackupTracking {
+                    sync_id: Some(r.get(0)?),
+                    library_id: Some(r.get(1)?),
+                    media_id: r.get(2)?,
+                    tracking_url: r.get(3)?,
+                    title: r.get(4)?,
+                    last_chapter_read: r.get::<_, f64>(5)? as f32,
+                    total_chapters: r.get(6)?,
+                    score: r.get::<_, f64>(7)? as f32,
+                    status: r.get(8)?,
+                    started_reading_date: r.get(9)?,
+                    finished_reading_date: r.get(10)?,
+                    private: r.get(11)?,
+                    ..Default::default()
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+
+        backup.manga.push(m);
+    }
+
+    for source in used_sources {
+        let name: Option<String> =
+            db.query_row("SELECT name FROM source WHERE id = ?1", [source], |r| r.get(0)).optional()?;
+        backup.sources.push(BackupSource { name: name.unwrap_or_default(), source_id: Some(source) });
+    }
+    backup.sources.sort_by_key(|s| s.source_id);
+
+    let mut ps = db.prepare("SELECT kind, raw FROM mihon_pref ORDER BY kind, key")?;
+    for row in ps.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))? {
+        let (kind, raw) = row?;
+        if kind == "app" { backup.preferences.push(raw) } else { backup.source_preferences.push(raw) }
+    }
+
+    let mut rs = db.prepare("SELECT raw FROM extension_repo ORDER BY name")?;
+    for raw in rs.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
+        if let Ok(repo) = BackupExtensionRepo::decode(raw?.as_slice()) {
+            backup.extension_repos.push(repo);
+        }
+    }
+
+    Ok(backup)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DataDir, Profiles};
+
+    fn store() -> (tempfile::TempDir, Profiles, ProfileStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = Profiles::open(DataDir::new(dir.path())).unwrap();
+        let p = profiles.create("Test", None).unwrap();
+        let s = profiles.open_store(p.id).unwrap();
+        (dir, profiles, s)
+    }
+
+    fn manga(url: &str, chapters: &[(&str, bool)], favorite: bool) -> BackupManga {
+        BackupManga {
+            source: Some(42),
+            url: Some(url.into()),
+            title: url.into(),
+            favorite: Some(favorite),
+            categories: vec![0],
+            chapters: chapters
+                .iter()
+                .map(|(u, read)| BackupChapter {
+                    url: Some((*u).into()),
+                    name: Some((*u).into()),
+                    read: *read,
+                    ..Default::default()
+                })
+                .collect(),
+            history: vec![BackupHistory { url: Some(chapters[0].0.into()), last_read: Some(10), read_duration: 500 }],
+            ..Default::default()
+        }
+    }
+
+    fn cat(name: &str, order: i64) -> BackupCategory {
+        BackupCategory { name: Some(name.into()), order, ..Default::default() }
+    }
+
+    #[test]
+    fn restore_only_adds_and_read_wins() {
+        let (_d, _p, s) = store();
+        let first = Backup {
+            manga: vec![manga("/a", &[("/a/1", true), ("/a/2", false)], true)],
+            categories: vec![cat("reading", 0)],
+            ..Default::default()
+        };
+        restore(&s, &first).unwrap();
+
+        // Second backup: /a/2 now read, /a/1 unread (must stay read), plus a new manga.
+        let second = Backup {
+            manga: vec![
+                manga("/a", &[("/a/1", false), ("/a/2", true), ("/a/3", false)], false),
+                manga("/b", &[("/b/1", false)], true),
+            ],
+            categories: vec![cat("reading", 0)],
+            ..Default::default()
+        };
+        let report = restore(&s, &second).unwrap();
+        assert_eq!(report.manga_added, 1);
+        assert_eq!(report.chapters_added, 2);
+        assert_eq!(report.chapters_newly_read, 1);
+
+        let lib = s.library().unwrap();
+        assert_eq!(lib.len(), 2, "/a stays in the Library even though the 2nd backup says not favorite");
+        let a = lib.iter().find(|m| m.url == "/a").unwrap();
+        let ch = s.chapters(a.id).unwrap();
+        assert!(ch.iter().find(|c| c.url == "/a/1").unwrap().read);
+        assert!(ch.iter().find(|c| c.url == "/a/2").unwrap().read);
+        assert_eq!(a.categories.len(), 1);
+        // Same history restored twice: Reading Time not doubled.
+        assert_eq!(s.reading_time_by_manga().unwrap().iter().find(|r| r.1 == "/a").unwrap().2, 500);
+    }
+
+    #[test]
+    fn backup_contains_only_this_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = Profiles::open(DataDir::new(dir.path())).unwrap();
+        let me = profiles.open_store(profiles.create("Me", None).unwrap().id).unwrap();
+        let sib = profiles.open_store(profiles.create("Sibling", None).unwrap().id).unwrap();
+        restore(&me, &Backup { manga: vec![manga("/mine", &[("/mine/1", true)], true)], ..Default::default() })
+            .unwrap();
+        restore(&sib, &Backup { manga: vec![manga("/theirs", &[("/t/1", true)], true)], ..Default::default() })
+            .unwrap();
+        let mine = create(&me).unwrap();
+        assert_eq!(mine.manga.len(), 1);
+        assert_eq!(mine.manga[0].url(), "/mine");
+    }
+
+    /// Full fidelity check against a real Mihon backup (set `INKREEL_TEST_BACKUP`).
+    #[test]
+    fn real_backup_restore_then_create_keeps_everything() {
+        let Ok(path) = std::env::var("INKREEL_TEST_BACKUP") else { return };
+        let original = Backup::read_file(path).unwrap();
+        let (_d, _p, s) = store();
+        let report = restore(&s, &original).unwrap();
+        assert_eq!(report.manga_added, original.manga.len());
+        let out = create(&s).unwrap();
+
+        let key = |m: &BackupManga| (m.source_id(), m.url().to_owned());
+        let out_by: HashMap<_, _> = out.manga.iter().map(|m| (key(m), m)).collect();
+        // Every manga with library membership, history or tracking survives (Suwayomi dropped 13 of these).
+        for m in &original.manga {
+            if !(m.is_favorite() || !m.history.is_empty() || !m.tracking.is_empty()) {
+                continue;
+            }
+            let o = out_by.get(&key(m)).unwrap_or_else(|| panic!("lost {}", m.title));
+            assert_eq!(o.is_favorite(), m.is_favorite(), "{}", m.title);
+            assert_eq!(o.chapters.len(), m.chapters.len(), "{}", m.title);
+            let read = |x: &BackupManga| x.chapters.iter().filter(|c| c.read).count();
+            assert_eq!(read(o), read(m), "{}", m.title);
+            let dur = |x: &BackupManga| x.history.iter().map(|h| h.read_duration).sum::<i64>();
+            assert_eq!(dur(o), dur(m), "reading time for {}", m.title);
+            assert_eq!(o.viewer_flags, m.viewer_flags, "{}", m.title);
+            let cat_names = |b: &Backup, x: &BackupManga| {
+                let mut v: Vec<String> = x
+                    .categories
+                    .iter()
+                    .filter_map(|o| b.categories.iter().rev().find(|c| c.order == *o).map(|c| c.name().to_owned()))
+                    .collect();
+                v.sort();
+                v
+            };
+            assert_eq!(cat_names(&out, o), cat_names(&original, m), "{}", m.title);
+        }
+        assert_eq!(out.categories.len(), original.categories.len(), "no extra 'Default' category");
+        assert_eq!(out.preferences.len(), original.preferences.len());
+        assert_eq!(out.source_preferences.len(), original.source_preferences.len());
+        // Repos are offered, not silently added.
+        assert_eq!(report.new_repos.len(), original.extension_repos.len());
+        assert!(out.extension_repos.is_empty());
+        // The output must itself be a valid backup.
+        Backup::decode_bytes(&out.encode_gzip().unwrap()).unwrap();
+    }
+}

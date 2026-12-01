@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/tachibk", "crates/core", "crates/runner", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/crqzyexprees/inkreel"
+
+[workspace.dependencies]
+tachibk = { path = "crates/tachibk" }
+inkreel-core = { path = "crates/core" }
+inkreel-runner = { path = "crates/runner" }
+prost = "0.14"
+flate2 = "1"
+thiserror = "2"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+directories = "6"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2

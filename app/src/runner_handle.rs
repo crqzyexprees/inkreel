@@ -1,0 +1,75 @@
+//! Lazily-started extension runner for the open Profile (ADR 0001/0003).
+//!
+//! The runner starts in the background when a Profile opens (so the first chapter doesn't wait),
+//! is started again on demand if it was stopped, and is stopped after a stretch of not being used.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use inkreel_runner::{Client, Runner, RunnerConfig};
+
+#[derive(Clone)]
+pub struct RunnerHandle {
+    cfg: RunnerConfig,
+    inner: Arc<tokio::sync::Mutex<Option<Runner>>>,
+    last_used: Arc<std::sync::Mutex<Instant>>,
+    /// First-launch download progress of the runner (bytes done, bytes total).
+    pub download: Arc<(AtomicU64, AtomicU64)>,
+}
+
+impl RunnerHandle {
+    pub fn new(cfg: RunnerConfig) -> Self {
+        Self {
+            cfg,
+            inner: Arc::default(),
+            last_used: Arc::new(std::sync::Mutex::new(Instant::now())),
+            download: Arc::default(),
+        }
+    }
+
+    fn touch(&self) {
+        *self.last_used.lock().unwrap() = Instant::now();
+    }
+
+    pub fn idle_for(&self) -> Duration {
+        self.last_used.lock().unwrap().elapsed()
+    }
+
+    /// A client for the running runner, starting it (and downloading it on first launch) if needed.
+    pub async fn client(&self) -> Result<Client, String> {
+        self.touch();
+        let mut guard = self.inner.lock().await;
+        if let Some(runner) = guard.as_mut() {
+            if runner.is_alive() {
+                return Ok(runner.client().clone());
+            }
+        }
+        if !self.cfg.runtime.jar_present() {
+            let progress = self.download.clone();
+            self.cfg
+                .runtime
+                .download_jar(move |done, total| {
+                    progress.0.store(done, Ordering::Relaxed);
+                    progress.1.store(total, Ordering::Relaxed);
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        let runner = Runner::start(&self.cfg).await.map_err(|e| e.to_string())?;
+        let client = runner.client().clone();
+        *guard = Some(runner);
+        self.touch();
+        Ok(client)
+    }
+
+    pub async fn stop(&self) {
+        if let Some(runner) = self.inner.lock().await.take() {
+            runner.stop().await;
+        }
+    }
+}

@@ -1,0 +1,458 @@
+//! A manga's page: details, Library membership, categories, Reading Mode, chapters.
+
+use iced::{
+    Alignment, Element, Length, Task, Theme,
+    widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text},
+};
+use inkreel_core::{ChapterInfo, LibraryEntry, ProfileStore, library::{MangaDetails, SourceChapter}};
+
+use crate::{
+    app::{App, CoverKey, Message, Screen},
+    mode::ReadingMode,
+    screens::{library::cover_view, reader},
+    ui,
+};
+
+pub struct State {
+    pub entry: LibraryEntry,
+    pub chapters: Vec<ChapterInfo>,
+    pub back: Box<Screen>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub show_categories: bool,
+    pub newest_first: bool,
+    pub downloaded: std::collections::HashSet<i64>,
+}
+
+impl State {
+    pub fn new(entry: LibraryEntry, back: Box<Screen>, store: &ProfileStore) -> Self {
+        let chapters = store.chapters(entry.id).unwrap_or_default();
+        let downloaded = store.downloaded_chapters(entry.id).unwrap_or_default();
+        Self { entry, chapters, back, loading: false, error: None, show_categories: false, newest_first: true, downloaded }
+    }
+
+    fn reload(&mut self, store: &ProfileStore) {
+        if let Ok(Some(e)) = store.manga(self.entry.id) {
+            self.entry = e;
+        }
+        self.chapters = store.chapters(self.entry.id).unwrap_or_default();
+        self.downloaded = store.downloaded_chapters(self.entry.id).unwrap_or_default();
+    }
+
+    /// The chapter "Continue" / "Start" should open: the oldest unread one.
+    pub fn next_to_read(&self) -> Option<&ChapterInfo> {
+        self.chapters.iter().rev().find(|c| !c.read).or(self.chapters.last())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    Refresh(bool),
+    Refreshed(Result<usize, String>),
+    Back,
+    ToggleLibrary,
+    ShowCategories,
+    ToggleCategory(i64, bool),
+    Mode(ModeChoice),
+    Read(i64),
+    Continue,
+    MarkRead(i64, bool),
+    MarkAllRead,
+    ToggleOrder,
+    Download(i64),
+    CancelDownload(i64),
+    DeleteDownload(i64),
+    Bulk(Bulk),
+}
+
+/// The "Download…" menu on a manga's page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bulk {
+    NextUnread5,
+    AllUnread,
+    All,
+    Cancel,
+    DeleteAll,
+}
+
+impl Bulk {
+    const ALL: [Bulk; 5] = [Bulk::NextUnread5, Bulk::AllUnread, Bulk::All, Bulk::Cancel, Bulk::DeleteAll];
+}
+
+impl std::fmt::Display for Bulk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Bulk::NextUnread5 => "Next 5 unread",
+            Bulk::AllUnread => "All unread",
+            Bulk::All => "All chapters",
+            Bulk::Cancel => "Cancel queued",
+            Bulk::DeleteAll => "Delete downloads",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeChoice {
+    Default,
+    Mode(ReadingMode),
+}
+
+impl std::fmt::Display for ModeChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ModeChoice::Default => f.write_str("Profile default"),
+            ModeChoice::Mode(m) => m.fmt(f),
+        }
+    }
+}
+
+impl App {
+    pub fn update_manga(&mut self, msg: Msg) -> Task<Message> {
+        let (Screen::Manga(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
+        match msg {
+            Msg::Refresh(force) => {
+                if state.loading {
+                    return Task::none();
+                }
+                state.loading = true;
+                state.error = None;
+                let runner = s.runner.clone();
+                let data = self.data.clone();
+                let profile = s.profile.id;
+                let (id, source, url, title) =
+                    (state.entry.id, state.entry.source, state.entry.url.clone(), state.entry.title.clone());
+                let details = force || state.entry.description.is_none();
+                return Task::perform(
+                    async move {
+                        let c = runner.client().await?;
+                        let m = c.resolve_manga(source, &url, &title).await.map_err(|e| e.to_string())?;
+                        let (m, chapters) = c.fetch_manga(m.id, details, true).await.map_err(|e| e.to_string())?;
+                        tokio::task::spawn_blocking(move || {
+                            let store = ProfileStore::open(&data, profile)?;
+                            if details {
+                                store.upsert_manga(&MangaDetails {
+                                    source: m.source_id,
+                                    url: m.url,
+                                    title: m.title,
+                                    artist: m.artist,
+                                    author: m.author,
+                                    description: m.description,
+                                    genre: m.genre,
+                                    status: m.status,
+                                    thumbnail_url: m.thumbnail_url,
+                                })?;
+                            }
+                            let chapters: Vec<SourceChapter> = chapters
+                                .into_iter()
+                                .map(|c| SourceChapter {
+                                    url: c.url,
+                                    name: c.name,
+                                    scanlator: c.scanlator,
+                                    date_upload: c.upload_date,
+                                    chapter_number: c.chapter_number,
+                                    source_order: c.source_order,
+                                })
+                                .collect();
+                            store.sync_chapters(id, &chapters)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())
+                    },
+                    |r| Message::Manga(Msg::Refreshed(r)),
+                );
+            }
+            Msg::Refreshed(result) => {
+                state.loading = false;
+                match result {
+                    Ok(_) => state.reload(&s.store),
+                    Err(e) => state.error = Some(e),
+                }
+            }
+            Msg::Back => {
+                let back = std::mem::replace(&mut state.back, Box::new(Screen::Library(Default::default())));
+                s.reload_library();
+                self.screen = *back;
+            }
+            Msg::ToggleLibrary => {
+                let fav = !state.entry.favorite;
+                if let Err(e) = s.store.set_favorite(state.entry.id, fav) {
+                    self.error(e.to_string());
+                    return Task::none();
+                }
+                state.reload(&s.store);
+                s.reload_library();
+                state.show_categories = fav && !s.categories.is_empty();
+            }
+            Msg::ShowCategories => state.show_categories = !state.show_categories,
+            Msg::ToggleCategory(cat, on) => {
+                let mut cats = state.entry.categories.clone();
+                cats.retain(|c| *c != cat);
+                if on {
+                    cats.push(cat);
+                }
+                let _ = s.store.set_manga_categories(state.entry.id, &cats);
+                state.reload(&s.store);
+                s.reload_library();
+            }
+            Msg::Mode(choice) => {
+                let flags = match choice {
+                    ModeChoice::Default => state.entry.viewer_flags.map(|f| f & !crate::mode::MASK).filter(|f| *f != 0),
+                    ModeChoice::Mode(m) => Some(m.apply(state.entry.viewer_flags)),
+                };
+                let _ = s.store.set_viewer_flags(state.entry.id, flags);
+                state.reload(&s.store);
+            }
+            Msg::Read(chapter) => return self.open_reader(chapter),
+            Msg::Continue => {
+                if let Some(c) = state.next_to_read() {
+                    let id = c.id;
+                    return self.open_reader(id);
+                }
+            }
+            Msg::MarkRead(id, read) => {
+                let _ = s.store.set_chapters_read(&[id], read);
+                state.reload(&s.store);
+            }
+            Msg::MarkAllRead => {
+                let ids: Vec<i64> = state.chapters.iter().map(|c| c.id).collect();
+                let _ = s.store.set_chapters_read(&ids, true);
+                state.reload(&s.store);
+            }
+            Msg::ToggleOrder => state.newest_first = !state.newest_first,
+            Msg::Download(id) => return self.enqueue_downloads(&[id]),
+            Msg::CancelDownload(id) => return self.cancel_download(id),
+            Msg::DeleteDownload(id) => {
+                let _ = s.store.delete_download(id);
+                state.reload(&s.store);
+            }
+            Msg::Bulk(b) => {
+                // Oldest first, so reading order matches download order.
+                let oldest_first = state.chapters.iter().rev();
+                let ids: Vec<i64> = match b {
+                    Bulk::NextUnread5 => oldest_first.filter(|c| !c.read).take(5).map(|c| c.id).collect(),
+                    Bulk::AllUnread => oldest_first.filter(|c| !c.read).map(|c| c.id).collect(),
+                    Bulk::All => oldest_first.map(|c| c.id).collect(),
+                    Bulk::Cancel => {
+                        let mine: Vec<i64> = state.chapters.iter().map(|c| c.id).collect();
+                        let tasks: Vec<_> = mine.into_iter().map(|id| self.cancel_download(id)).collect();
+                        return Task::batch(tasks);
+                    }
+                    Bulk::DeleteAll => {
+                        for id in state.downloaded.clone() {
+                            let _ = s.store.delete_download(id);
+                        }
+                        state.reload(&s.store);
+                        return Task::none();
+                    }
+                };
+                return self.enqueue_downloads(&ids);
+            }
+        }
+        Task::none()
+    }
+
+    pub fn open_reader(&mut self, chapter_id: i64) -> Task<Message> {
+        let Some(s) = &self.session else { return Task::none() };
+        let Screen::Manga(_) = &self.screen else { return Task::none() };
+        let manga_screen = std::mem::replace(&mut self.screen, Screen::Library(Default::default()));
+        let Screen::Manga(m) = manga_screen else { unreachable!() };
+        let mode = reader::effective_mode(&s.store, m.entry.viewer_flags);
+        let (state, task) = reader::State::open(m, chapter_id, mode, s, self.window);
+        self.screen = Screen::Reader(state);
+        task
+    }
+}
+
+pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Message> {
+    let e = &state.entry;
+    let cover = container(cover_view(s.cover(CoverKey::Manga(e.id)), &e.title)).width(210).height(310);
+    let lib_btn = if e.favorite {
+        button("In Library ✓").on_press(Message::Manga(Msg::ToggleLibrary)).style(button::secondary)
+    } else {
+        button("Add to Library").on_press(Message::Manga(Msg::ToggleLibrary)).style(button::primary)
+    };
+    let continue_label = match state.next_to_read() {
+        Some(c) if state.chapters.iter().any(|c| c.read) || c.last_page_read > 0 => format!("Continue: {}", c.name),
+        Some(_) => "Start reading".to_owned(),
+        None => "No chapters yet".to_owned(),
+    };
+    let mode_choices: Vec<ModeChoice> =
+        std::iter::once(ModeChoice::Default).chain(ReadingMode::ALL.into_iter().map(ModeChoice::Mode)).collect();
+    let current_mode = e
+        .viewer_flags
+        .and_then(ReadingMode::from_flags)
+        .map(ModeChoice::Mode)
+        .unwrap_or(ModeChoice::Default);
+
+    let mut meta = column![
+        text(&e.title).size(26),
+        ui::muted(
+            [e.author.clone(), Some(s.source_name(e.source)), Some(ui::status_label(e.status).to_owned())]
+                .into_iter()
+                .flatten()
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join("  ·  ")
+        ),
+        row![
+            button(text(continue_label).size(15))
+                .on_press_maybe(state.next_to_read().map(|_| Message::Manga(Msg::Continue)))
+                .style(button::primary),
+            lib_btn,
+            button("Categories").on_press(Message::Manga(Msg::ShowCategories)).style(button::secondary),
+            button(if state.loading { "Refreshing…" } else { "Refresh" })
+                .on_press_maybe((!state.loading).then_some(Message::Manga(Msg::Refresh(true))))
+                .style(button::secondary),
+        ]
+        .spacing(8)
+        .wrap(),
+        row![
+            ui::muted("Reading Mode"),
+            pick_list(mode_choices, Some(current_mode), |m| Message::Manga(Msg::Mode(m))).text_size(14),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(12);
+    if state.show_categories {
+        let mut cats = column![].spacing(4);
+        if s.categories.is_empty() {
+            cats = cats.push(ui::muted("No categories yet. Create them in Settings."));
+        }
+        for c in &s.categories {
+            let id = c.id;
+            cats = cats.push(
+                checkbox(e.categories.contains(&id))
+                    .label(c.name.trim())
+                    .on_toggle(move |on| Message::Manga(Msg::ToggleCategory(id, on))),
+            );
+        }
+        meta = meta.push(ui::card(cats));
+    }
+    if !e.genre.is_empty() {
+        meta = meta.push(ui::muted(e.genre.join(" · ")));
+    }
+    if let Some(d) = &e.description {
+        meta = meta.push(text(d).size(14));
+    }
+    if let Some(err) = &state.error {
+        meta = meta.push(text(format!("Couldn't refresh from the Source: {err}")).size(14).style(|t: &Theme| text::Style {
+            color: Some(t.extended_palette().danger.base.color),
+        }));
+    }
+
+    let header = row![cover, meta.width(Length::Fill)].spacing(24);
+
+    let unread = state.chapters.iter().filter(|c| !c.read).count();
+    let chapters_header = row![
+        text(format!("{} chapters", state.chapters.len())).size(18),
+        ui::muted(format!("{unread} unread")),
+        space().width(Length::Fill),
+        ui::link_button(if state.newest_first { "Newest first" } else { "Oldest first" }, Message::Manga(Msg::ToggleOrder)),
+        ui::link_button("Mark all read", Message::Manga(Msg::MarkAllRead)),
+        pick_list(&Bulk::ALL[..], None::<Bulk>, |b| Message::Manga(Msg::Bulk(b)))
+            .placeholder(if state.downloaded.is_empty() {
+                "Download…".to_owned()
+            } else {
+                format!("Downloaded {}", state.downloaded.len())
+            })
+            .text_size(14),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+
+    let mut list = column![].spacing(2);
+    let ordered: Box<dyn Iterator<Item = &ChapterInfo>> =
+        if state.newest_first { Box::new(state.chapters.iter()) } else { Box::new(state.chapters.iter().rev()) };
+    for c in ordered {
+        let dl = if state.downloaded.contains(&c.id) {
+            Dl::Done
+        } else {
+            match s.downloads.status(c.id) {
+                Some(crate::downloads::ChapterStatus::Queued) => Dl::Queued,
+                Some(crate::downloads::ChapterStatus::Downloading(d, t)) => Dl::Running(d, t),
+                Some(crate::downloads::ChapterStatus::Failed(_)) => Dl::Failed,
+                None => Dl::None,
+            }
+        };
+        list = list.push(chapter_row(c, dl));
+    }
+    if state.chapters.is_empty() {
+        list = list.push(ui::muted(if state.loading { "Loading chapters…" } else { "No chapters found on this Source." }));
+    }
+
+    column![
+        container(row![button("← Back").on_press(Message::Manga(Msg::Back)).style(button::text)]).padding([8, 12]),
+        scrollable(column![header, chapters_header, list].spacing(18).padding([8, 28])).height(Length::Fill),
+    ]
+    .into()
+}
+
+#[derive(Clone, Copy)]
+enum Dl {
+    None,
+    Queued,
+    Running(usize, usize),
+    Failed,
+    Done,
+}
+
+fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl) -> Element<'a, Message> {
+    let read = c.read;
+    let dim = move |t: &Theme| text::Style {
+        color: Some(t.extended_palette().background.base.text.scale_alpha(if read { 0.45 } else { 1.0 })),
+    };
+    let mut info = column![text(&c.name).size(15).style(dim)].spacing(2);
+    let mut sub = Vec::new();
+    if c.date_upload > 0 {
+        sub.push(format_date(c.date_upload));
+    }
+    if let Some(s) = c.scanlator.as_ref().filter(|s| !s.is_empty()) {
+        sub.push(s.clone());
+    }
+    if !c.read && c.last_page_read > 0 {
+        sub.push(format!("page {}", c.last_page_read + 1));
+    }
+    if !sub.is_empty() {
+        info = info.push(ui::muted(sub.join("  ·  ")));
+    }
+    let id = c.id;
+    let small = |label: String, msg: Msg| button(text(label).size(12)).on_press(Message::Manga(msg)).style(button::text);
+    let download = match dl {
+        Dl::None => small("Download".into(), Msg::Download(id)),
+        Dl::Queued => small("Queued · cancel".into(), Msg::CancelDownload(id)),
+        Dl::Running(d, t) => small(format!("Downloading {d}/{t} · cancel"), Msg::CancelDownload(id)),
+        Dl::Failed => small("Download failed · retry".into(), Msg::Download(id)),
+        Dl::Done => small("Downloaded ✓ · delete".into(), Msg::DeleteDownload(id)),
+    };
+    row![
+        button(info).on_press(Message::Manga(Msg::Read(c.id))).style(button::text).width(Length::Fill),
+        download,
+        button(text(if c.read { "Mark unread" } else { "Mark read" }).size(12))
+            .on_press(Message::Manga(Msg::MarkRead(c.id, !c.read)))
+            .style(button::text),
+    ]
+    .align_y(Alignment::Center)
+    .into()
+}
+
+pub fn format_date(ms: i64) -> String {
+    // Days since epoch → civil date (no timezone dependency needed for a date label).
+    let days = ms.div_euclid(86_400_000);
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}

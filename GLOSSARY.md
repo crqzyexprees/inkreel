@@ -1,0 +1,69 @@
+# Inkreel
+
+A desktop manga reader that uses Mihon's sources and stays compatible with Mihon backups, so a person's reading carries between their phone and a shared computer.
+
+## People
+
+**Profile**:
+One person's separate space on a shared computer, picked at launch like a Netflix profile, holding that person's own Library, categories, reading progress, Downloads, Extensions and Tracker connections. Only one Profile is open at a time.
+_Avoid_: User, account
+
+**PIN**:
+An optional short code a Profile can set so other people at the profile picker can't open it; it keeps people out of the Profile, it does not encrypt its data.
+_Avoid_: Password
+
+## Reading
+
+**Library**:
+The manga a Profile has chosen to follow, organized into that Profile's categories.
+_Avoid_: Favorites, collection
+
+**Library Update**:
+Checking the Sources of every manga in a Profile's Library for new chapters; it runs when the app opens, when the person asks, and optionally on a timer they choose, never while the app is closed.
+_Avoid_: Refresh, sync, check
+
+**Local Library**:
+The files and folders a Profile has added from anywhere on the computer (comics, PDFs, EPUB comics and novels), read where they already live rather than moved; kept separate from the Library and left out of Backups.
+_Avoid_: Files, imports, local source
+
+**Reading Mode**:
+How a manga's pages are laid out while reading: paged left-to-right, paged right-to-left, paged vertical, webtoon, or continuous vertical. A Profile has a default, and each manga can override it.
+_Avoid_: Viewer, layout
+
+**Download**:
+A chapter a Profile chose to save to the computer so it can be read offline; chapters are otherwise read straight from the Source. Downloads belong to one Profile and are never shared.
+_Avoid_: Offline copy, cache
+
+**Reading Time**:
+How long a Profile has spent reading, kept per manga and per Local Library item; it stays in the Profile's stats even after the item is removed.
+_Avoid_: Read duration, screen time
+
+## Sources
+
+**Source**:
+A website Inkreel can search and read manga from, such as MangaDex or MangaKatana.
+_Avoid_: Site, provider
+
+**Extension**:
+A Mihon-compatible plugin that provides one or more Sources.
+_Avoid_: Plugin, addon
+
+**Extension Repo**:
+A URL that lists Extensions available to install, such as Keiyoushi. Each Profile has its own Extension Repos, installed Extensions and Source settings.
+_Avoid_: Store, index
+
+## Tracking
+
+**Tracker**:
+An external list service that a Profile connects to. Manga Trackers (such as AniList or MyAnimeList) hold the person's manga list, mirrored from their reading, and for services that have one, their anime list. Movie Trackers (Simkl, Trakt, TMDB) hold the person's movie lists — watchlist, watched films and ratings — which the person can view and edit from the Tracker tab. Letterboxd is not a Tracker: it offers no open way to connect.
+_Avoid_: Sync service, list site
+
+## Portability
+
+**Backup**:
+A Mihon-format file containing exactly one Profile's data, which can be restored in Mihon on a phone or into a Profile in Inkreel.
+_Avoid_: Export, snapshot
+
+**Restore**:
+Bringing a Backup into a Profile by adding whatever the Profile doesn't have yet; a Restore never removes anything, and a chapter read on either side counts as read.
+_Avoid_: Import, replace, overwrite

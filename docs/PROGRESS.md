@@ -1,0 +1,57 @@
+# Inkreel — build progress
+
+Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/` for the design).
+
+## Done ✅
+
+**Workspace** (`Cargo.toml`, Rust 2024, Apache-2.0)
+
+| Crate | What it does | Status |
+|---|---|---|
+| `crates/tachibk` | Mihon `.tachibk` read/write (prost), Mihon's quirks handled: `favorite` defaults to true and is always written, required zero fields always written, categories unpacked, preferences kept as raw bytes | 4 tests pass, including a byte-identical round trip of the real backup |
+| `crates/core` | Profiles (`app.db`, argon2 PIN, rename/delete), per-Profile SQLite (`profiles/<id>/profile.db`), Library/chapters/categories/history/tracking/repos/settings, **Restore** (add-only merge; read on either side = read; Reading Time uses MAX so a repeat restore doesn't double it; Repos returned for confirmation, never auto-added), **Backup create** (only this Profile; keeps non-library manga with history; dense category orders, so no "Default" category) | 5 tests pass. The real-backup test shows all 13 non-library manga, Reading Time, Reading Modes, categories and prefs survive (Suwayomi lost these) |
+| `crates/runner` | Finds Java and the Suwayomi jar (downloads the pinned **v2.4.2373** with a SHA-256 check), starts it tuned (SerialGC, 320 MB heap, AppCDS, `kcefEnabled=false`, `globalUpdateInterval=0`, auth none, 127.0.0.1, random port), clean SIGTERM stop. Typed GraphQL client: sources, browse (popular/latest/search), find/introduce/resolve manga by (source, url), fetch manga+chapters ("No chapters found" → empty list; Suwayomi's 1=oldest sourceOrder converted to Mihon's 0=newest), chapter pages, thumbnails, repos, extensions install/uninstall/update | `examples/smoke.rs` verified for real: ready in 2.8 s, 1,723 extensions, MangaDex installed, browse, chapters, a 1.5 MB page fetched |
+| `app` (iced 0.14) | Profile picker (PIN, new Profile, new from phone Backup), Library (category tabs, search, sorts, lazy covers, unread badges), manga page, **reader** (5 Mihon modes, laptop controls, zoom, fullscreen, memory window, ≤4096 px slices, 500 MB page cache, offline re-reading, progress + Reading Time), Browse, Extensions (per-Profile repos incl. Keiyoushi `index.pb`, install/uninstall/update/Update all, **"Your Library needs N Extensions" + Install all** from the Repo index), Stats, Settings, Library Update (skips manga whose Source isn't installed), runner idle stop, Repo confirm banner, **Downloads** (per chapter / next 5 unread / all unread / all; CBZ with ComicInfo.xml at `downloads/<Source>/<Manga>/<Chapter>.cbz`; `.part` then rename; queue with cancel; reuses cached pages; reader reads CBZ offline; delete-after-read toggle; counts in Settings + Stats) | **Verified end to end 2026-12-01** with the real backup (screenshots via autopilot) |
+| `app/src/autopilot.rs` | Dev-only scripted driver + in-app screenshots (`INKREEL_AUTOPILOT=<script>`); commands listed at the top of the file | Working |
+
+**Local Library** (verified e2e 2026-12-01): `Local` tab; add files / folders (rfd), series = containing folder, covers from first page, CBZ/ZIP + image folders open in the normal reader (series items act as chapters), progress + per-series Reading Mode, rescans added folders whenever the tab opens, moved/renamed files keep progress (content fingerprint), "File missing — Locate…" (only accepts same content), Remove never touches files and is remembered, local Reading Time kept by fingerprint and shown separately in Stats. **PDF and EPUB comics** (verified e2e 2026-12-01, synthetic fixtures): `app/src/books/` is one `Book` type (CBZ, folder, PDF, EPUB) used by the reader and covers. PDF = PDFium via `pdfium-render` 0.9.6, loaded at runtime from `INKREEL_PDFIUM`, next to the exe, `../lib` (AppImage), else downloaded once (8 MB) from pinned bblanchon/pdfium-binaries **chromium/8125** with a SHA-256 check into `<data>/pdfium/`; rendered straight to the page width (sharp on zoom), password PDFs get a clear message. EPUB comics = spine order, pictures from `<img>`/SVG `<image>`; an EPUB counts as a novel unless ≥70% of spine docs are picture pages (or it's `pre-paginated`), and novels show "novel reader is coming soon". Also fixed: `zip` had no deflate support, so real-world compressed CBZs wouldn't open. CBR still "coming soon".
+
+**App update check**: `app/src/app_update.rs` asks GitHub Releases on launch (banner + "Download page", Settings toggle). Dormant until `RELEASES_REPO` is set.
+
+## Next step (resume here) ▶️
+
+Waiting on the user for:
+1. **GitHub repo name** → set `RELEASES_REPO` in `app/src/app_update.rs`.
+2. **CBR**: `unrar` crate (UnRAR licence: freeware, not OSI, not copyleft) vs libarchive (BSD, system lib on Linux, must bundle on Windows) vs skip CBR.
+4. **First git commit** (nothing committed yet).
+
+Can build without input: EPUB novels (foliate-js + wry pop-out), AppImage packaging (jlink runtime; bundle `libpdfium.so` + its licence next to the binary).
+
+Known quirks seen in e2e:
+- Twice, screenshots came out stale (an earlier frame, header text missing); not reproducible on rerun. The app itself wasn't hung (all threads idle).
+- Autopilot: `create <name>` fails if that Profile already exists, so later steps go nowhere — use a fresh `INKREEL_DATA_DIR` per run. Long waits now log what they're waiting on every 5 s.
+
+## Left to build (agreed v1 scope)
+
+- **Local Library — remaining formats**: CBR (waiting on the licence decision). PDF and EPUB comics done.
+- **EPUB novel reader** (ADR 0005): foliate-js (pinned commit) in the system webview via `wry`; publisher styling by default with user overrides (size/theme/margins; font toggle); vertical text + ruby. Linux: native Wayland pop-out window by default, XWayland embedded as an option. Paged or scroll, table of contents, remembers position.
+- **Packaging**: Linux AppImage (uses the system WebKitGTK), Windows EXE installer (maybe MSI), trimmed Java runtime (jlink), ~250 MB size accepted.
+- **After v1**: a slim extension runner to replace Suwayomi (smaller, faster).
+
+Name: **Inkreel** (chosen 2026-12-01; "ink" = manga/comics, "reel" = anime/film). The working name Mangadesk collided with darylhjd/mangadesk, and "Anidesk" with theDesConnet/AniDesk + AnyDesk. The repo folder was renamed to `~/Documents/projects/Inkreel` on 2026-12-01.
+
+## Parked (the user's "put a pin in it")
+
+**All Trackers — parked 2026-12-01, don't build yet.** When resumed: manga Trackers (all Mihon ones, per Profile, reading auto-updates progress), anime lists, and movie Trackers Simkl + Trakt + TMDB with view and edit of watchlist/watched/ratings. Letterboxd skipped (no open API). Each needs OAuth client ids the user registers.
+
+Sync, Windows/macOS beyond the installer plan, encryption, opening several Profiles at once, Tracker-tab manga sync, Trackers for local files, local items (name+link) in Backups, two-page spread, splitting wide double pages, novel highlights/notes/TTS, 
+
+## Useful dev facts
+
+- Tests against the real backup: `INKREEL_TEST_BACKUP=<your Mihon backup>.tachibk cargo test`
+- Runner smoke: `INKREEL_SUWAYOMI_JAR=<jar> cargo run -p inkreel-runner --example smoke -- <dir> [source url title]`
+- Env overrides: `INKREEL_DATA_DIR`, `INKREEL_JAVA`, `INKREEL_SUWAYOMI_JAR`, `INKREEL_PDFIUM`, `INKREEL_AUTOPILOT`.
+- PDFium network test: `cargo test -p inkreel -- --ignored pdf`. `ICED_PRESENT_MODE` / `ICED_BACKEND` env vars pick iced's renderer settings.
+- `dev/tachibk.py` + `dev/compare.py`: Python backup decoder and diff (`python3 -I dev/compare.py a.tachibk b.tachibk`).
+- Mihon Reading Mode flags: `viewer_flags & 7` → 1 LTR, 2 RTL, 3 vertical, 4 webtoon, 5 continuous.
+- Machine: Fedora 45, KDE Wayland, Java 25, Rust 1.99.1, WebKitGTK 2.54 (4.1 + 6.0) installed.

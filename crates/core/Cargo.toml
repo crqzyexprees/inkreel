@@ -1,0 +1,23 @@
+[package]
+name = "inkreel-core"
+description = "Profiles, Library storage, Restore and Backup for Inkreel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tachibk.workspace = true
+prost.workspace = true
+sha2 = "0.10"
+hex = "0.4"
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+directories.workspace = true
+tracing.workspace = true
+argon2 = "0.5"
+rand_core = { version = "0.6", features = ["getrandom"] }
+
+[dev-dependencies]
+tempfile = "3"

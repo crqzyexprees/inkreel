@@ -1,0 +1,164 @@
+pub const APP: &str = r#"
+CREATE TABLE IF NOT EXISTS profile (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    pin_hash    TEXT,
+    color       INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL
+);
+
+"#;
+
+pub const PROFILE: &str = r#"
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS manga (
+    id                   INTEGER PRIMARY KEY,
+    source               INTEGER NOT NULL,
+    url                  TEXT NOT NULL,
+    title                TEXT NOT NULL,
+    artist               TEXT,
+    author               TEXT,
+    description          TEXT,
+    genre                TEXT NOT NULL DEFAULT '[]',
+    status               INTEGER NOT NULL DEFAULT 0,
+    thumbnail_url        TEXT,
+    date_added           INTEGER NOT NULL DEFAULT 0,
+    favorite             INTEGER NOT NULL DEFAULT 0,
+    favorite_modified_at INTEGER,
+    viewer_flags         INTEGER,
+    chapter_flags        INTEGER NOT NULL DEFAULT 0,
+    update_strategy      INTEGER NOT NULL DEFAULT 0,
+    excluded_scanlators  TEXT NOT NULL DEFAULT '[]',
+    notes                TEXT NOT NULL DEFAULT '',
+    initialized          INTEGER NOT NULL DEFAULT 0,
+    memo                 BLOB,
+    next_update          INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (source, url)
+);
+
+CREATE TABLE IF NOT EXISTS chapter (
+    id              INTEGER PRIMARY KEY,
+    manga_id        INTEGER NOT NULL REFERENCES manga(id) ON DELETE CASCADE,
+    url             TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    scanlator       TEXT,
+    read            INTEGER NOT NULL DEFAULT 0,
+    bookmark        INTEGER NOT NULL DEFAULT 0,
+    last_page_read  INTEGER NOT NULL DEFAULT 0,
+    date_fetch      INTEGER NOT NULL DEFAULT 0,
+    date_upload     INTEGER NOT NULL DEFAULT 0,
+    chapter_number  REAL NOT NULL DEFAULT 0,
+    source_order    INTEGER NOT NULL DEFAULT 0,
+    memo            BLOB,
+    UNIQUE (manga_id, url)
+);
+CREATE INDEX IF NOT EXISTS chapter_manga ON chapter(manga_id);
+
+CREATE TABLE IF NOT EXISTS category (
+    id      INTEGER PRIMARY KEY,
+    name    TEXT NOT NULL UNIQUE,
+    sort    INTEGER NOT NULL,
+    flags   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS manga_category (
+    manga_id    INTEGER NOT NULL REFERENCES manga(id) ON DELETE CASCADE,
+    category_id INTEGER NOT NULL REFERENCES category(id) ON DELETE CASCADE,
+    PRIMARY KEY (manga_id, category_id)
+);
+
+-- Reading history per chapter (Mihon keys history by chapter url).
+CREATE TABLE IF NOT EXISTS history (
+    manga_id       INTEGER NOT NULL REFERENCES manga(id) ON DELETE CASCADE,
+    chapter_url    TEXT NOT NULL,
+    last_read      INTEGER NOT NULL,
+    read_duration  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (manga_id, chapter_url)
+);
+
+CREATE TABLE IF NOT EXISTS tracking (
+    manga_id              INTEGER NOT NULL REFERENCES manga(id) ON DELETE CASCADE,
+    sync_id               INTEGER NOT NULL,
+    library_id            INTEGER NOT NULL DEFAULT 0,
+    media_id              INTEGER NOT NULL DEFAULT 0,
+    tracking_url          TEXT NOT NULL DEFAULT '',
+    title                 TEXT NOT NULL DEFAULT '',
+    last_chapter_read     REAL NOT NULL DEFAULT 0,
+    total_chapters        INTEGER NOT NULL DEFAULT 0,
+    score                 REAL NOT NULL DEFAULT 0,
+    status                INTEGER NOT NULL DEFAULT 0,
+    started_reading_date  INTEGER NOT NULL DEFAULT 0,
+    finished_reading_date INTEGER NOT NULL DEFAULT 0,
+    private               INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (manga_id, sync_id)
+);
+
+CREATE TABLE IF NOT EXISTS source (
+    id    INTEGER PRIMARY KEY,
+    name  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS extension_repo (
+    index_url  TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    raw        BLOB NOT NULL
+);
+
+-- Mihon app / source preferences carried through Backups untouched.
+CREATE TABLE IF NOT EXISTS mihon_pref (
+    kind  TEXT NOT NULL,   -- 'app' or 'source'
+    key   TEXT NOT NULL,
+    raw   BLOB NOT NULL,
+    PRIMARY KEY (kind, key)
+);
+
+CREATE TABLE IF NOT EXISTS setting (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+
+-- Opt-in Downloads: one CBZ per chapter, inside this Profile's folder.
+CREATE TABLE IF NOT EXISTS download (
+    chapter_id  INTEGER PRIMARY KEY REFERENCES chapter(id) ON DELETE CASCADE,
+    path        TEXT NOT NULL,
+    pages       INTEGER NOT NULL,
+    bytes       INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL
+);
+-- Local Library: files/folders added from anywhere, read in place, never in Backups.
+CREATE TABLE IF NOT EXISTS local_root (
+    path      TEXT PRIMARY KEY,
+    added_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_item (
+    id           INTEGER PRIMARY KEY,
+    path         TEXT NOT NULL UNIQUE,
+    root         TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    fingerprint  TEXT NOT NULL,
+    series       TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    pages        INTEGER NOT NULL DEFAULT 0,
+    last_page    INTEGER NOT NULL DEFAULT 0,
+    finished     INTEGER NOT NULL DEFAULT 0,
+    last_read    INTEGER NOT NULL DEFAULT 0,
+    missing      INTEGER NOT NULL DEFAULT 0,
+    added_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS local_item_fp ON local_item (fingerprint);
+
+-- Items the person removed from a watched folder: don't bring them back on rescan.
+CREATE TABLE IF NOT EXISTS local_hidden (
+    path  TEXT PRIMARY KEY
+);
+
+-- Local Reading Time by content, kept after the item is removed (Stats).
+CREATE TABLE IF NOT EXISTS local_reading (
+    fingerprint    TEXT PRIMARY KEY,
+    title          TEXT NOT NULL,
+    read_duration  INTEGER NOT NULL DEFAULT 0,
+    last_read      INTEGER NOT NULL DEFAULT 0
+);
+"#;
