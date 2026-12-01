@@ -644,8 +644,8 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, 
             column![
                 text(format!("Couldn't open this chapter: {e}")).size(16),
                 row![
-                    button("Try again").on_press(Message::Reader(Msg::Retry)).style(button::primary),
-                    button("Back").on_press(Message::Reader(Msg::Back)).style(button::secondary),
+                    button("Try again").on_press(Message::Reader(Msg::Retry)).style(ui::primary),
+                    button("Back").on_press(Message::Reader(Msg::Back)).style(ui::secondary),
                 ]
                 .spacing(10),
             ]
@@ -660,7 +660,7 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, 
 
     let top = container(
         row![
-            button("← Back").on_press(Message::Reader(Msg::Back)).style(button::text),
+            button("← Back").on_press(Message::Reader(Msg::Back)).style(ui::ghost),
             column![text(&state.manga.entry.title).size(14), ui::muted(&state.chapter.name)].spacing(0),
             space().width(Length::Fill),
             ui::muted(if state.slots.is_empty() {
@@ -668,13 +668,13 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, 
             } else {
                 format!("{} / {}", state.current + 1, state.slots.len())
             }),
-            pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Reader(Msg::Mode(m))).text_size(13),
+            pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Reader(Msg::Mode(m))).style(ui::select).text_size(13),
             button(text("Prev chapter").size(13))
                 .on_press_maybe(state.older_chapter().map(|_| Message::Reader(Msg::PrevChapter)))
-                .style(button::text),
+                .style(ui::ghost),
             button(text("Next chapter").size(13))
                 .on_press_maybe(state.newer_chapter().map(|_| Message::Reader(Msg::NextChapter)))
-                .style(button::text),
+                .style(ui::ghost),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
@@ -697,7 +697,7 @@ fn page_status<'a>(slot: &'a Slot) -> Element<'a, Message> {
     match slot {
         Slot::Failed(e) => column![
             text(format!("This page didn't load: {e}")).size(14),
-            button("Retry").on_press(Message::Reader(Msg::Retry)).style(button::secondary)
+            button("Retry").on_press(Message::Reader(Msg::Retry)).style(ui::secondary)
         ]
         .spacing(8)
         .align_x(Alignment::Center)
@@ -760,7 +760,7 @@ fn strip<'a>(state: &'a State, window: Size) -> Element<'a, Message> {
     col = col.push(
         container(
             row![
-                button("Next chapter").on_press_maybe(state.newer_chapter().map(|_| Message::Reader(Msg::NextChapter))).style(button::primary),
+                button("Next chapter").on_press_maybe(state.newer_chapter().map(|_| Message::Reader(Msg::NextChapter))).style(ui::primary),
             ]
             .spacing(10),
         )

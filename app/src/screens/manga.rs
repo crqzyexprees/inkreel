@@ -268,9 +268,9 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let e = &state.entry;
     let cover = container(cover_view(s.cover(CoverKey::Manga(e.id)), &e.title)).width(210).height(310);
     let lib_btn = if e.favorite {
-        button("In Library ✓").on_press(Message::Manga(Msg::ToggleLibrary)).style(button::secondary)
+        button("In Library ✓").on_press(Message::Manga(Msg::ToggleLibrary)).style(ui::secondary)
     } else {
-        button("Add to Library").on_press(Message::Manga(Msg::ToggleLibrary)).style(button::primary)
+        button("Add to Library").on_press(Message::Manga(Msg::ToggleLibrary)).style(ui::primary)
     };
     let continue_label = match state.next_to_read() {
         Some(c) if state.chapters.iter().any(|c| c.read) || c.last_page_read > 0 => format!("Continue: {}", c.name),
@@ -298,18 +298,18 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         row![
             button(text(continue_label).size(15))
                 .on_press_maybe(state.next_to_read().map(|_| Message::Manga(Msg::Continue)))
-                .style(button::primary),
+                .style(ui::primary),
             lib_btn,
-            button("Categories").on_press(Message::Manga(Msg::ShowCategories)).style(button::secondary),
+            button("Categories").on_press(Message::Manga(Msg::ShowCategories)).style(ui::secondary),
             button(if state.loading { "Refreshing…" } else { "Refresh" })
                 .on_press_maybe((!state.loading).then_some(Message::Manga(Msg::Refresh(true))))
-                .style(button::secondary),
+                .style(ui::secondary),
         ]
         .spacing(8)
         .wrap(),
         row![
             ui::muted("Reading Mode"),
-            pick_list(mode_choices, Some(current_mode), |m| Message::Manga(Msg::Mode(m))).text_size(14),
+            pick_list(mode_choices, Some(current_mode), |m| Message::Manga(Msg::Mode(m))).style(ui::select).text_size(14),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -351,7 +351,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         space().width(Length::Fill),
         ui::link_button(if state.newest_first { "Newest first" } else { "Oldest first" }, Message::Manga(Msg::ToggleOrder)),
         ui::link_button("Mark all read", Message::Manga(Msg::MarkAllRead)),
-        pick_list(&Bulk::ALL[..], None::<Bulk>, |b| Message::Manga(Msg::Bulk(b)))
+        pick_list(&Bulk::ALL[..], None::<Bulk>, |b| Message::Manga(Msg::Bulk(b))).style(ui::select)
             .placeholder(if state.downloaded.is_empty() {
                 "Download…".to_owned()
             } else {
@@ -383,7 +383,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     }
 
     column![
-        container(row![button("← Back").on_press(Message::Manga(Msg::Back)).style(button::text)]).padding([8, 12]),
+        container(row![button("← Back").on_press(Message::Manga(Msg::Back)).style(ui::ghost)]).padding([8, 12]),
         scrollable(column![header, chapters_header, list].spacing(18).padding([8, 28])).height(Length::Fill),
     ]
     .into()
@@ -418,7 +418,7 @@ fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl) -> Element<'a, Message> {
         info = info.push(ui::muted(sub.join("  ·  ")));
     }
     let id = c.id;
-    let small = |label: String, msg: Msg| button(text(label).size(12)).on_press(Message::Manga(msg)).style(button::text);
+    let small = |label: String, msg: Msg| button(text(label).size(12)).on_press(Message::Manga(msg)).style(ui::ghost);
     let download = match dl {
         Dl::None => small("Download".into(), Msg::Download(id)),
         Dl::Queued => small("Queued · cancel".into(), Msg::CancelDownload(id)),
@@ -427,11 +427,11 @@ fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl) -> Element<'a, Message> {
         Dl::Done => small("Downloaded ✓ · delete".into(), Msg::DeleteDownload(id)),
     };
     row![
-        button(info).on_press(Message::Manga(Msg::Read(c.id))).style(button::text).width(Length::Fill),
+        button(info).on_press(Message::Manga(Msg::Read(c.id))).style(ui::ghost).width(Length::Fill),
         download,
         button(text(if c.read { "Mark unread" } else { "Mark read" }).size(12))
             .on_press(Message::Manga(Msg::MarkRead(c.id, !c.read)))
-            .style(button::text),
+            .style(ui::ghost),
     ]
     .align_y(Alignment::Center)
     .into()

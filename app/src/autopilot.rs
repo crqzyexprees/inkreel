@@ -6,7 +6,7 @@
 //!   profile <name>                open a Profile
 //!   wait <seconds>
 //!   waitfor runner|update|chapter|pages
-//!   nav library|browse|extensions|stats|settings
+//!   nav home|library|local|browse|extensions|stats|settings
 //!   open <title substring>        open a Library manga
 //!   read                          Continue reading
 //!   key <name>                    send a key to the reader (right, left, down, space, f, escape…)
@@ -172,6 +172,7 @@ impl App {
             }
             "nav" => {
                 let tab = match arg.as_str() {
+                    "home" => Tab::Home,
                     "browse" => Tab::Browse,
                     "extensions" => Tab::Extensions,
                     "stats" => Tab::Stats,

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, checkbox, column, pick_list, row, scrollable, text, text_input},
+    widget::{button, checkbox, column, pick_list, row, scrollable, text},
 };
 use inkreel_core::{ProfileStore, backup::RestoreReport};
 
@@ -290,7 +290,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             text("Reading").size(16),
             row![
                 ui::muted("Default Reading Mode").width(220),
-                pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Settings(Msg::Mode(m))).text_size(14),
+                pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Settings(Msg::Mode(m))).style(ui::select).text_size(14),
             ]
             .align_y(Alignment::Center),
             ui::muted("Each manga can override this from its page or inside the reader."),
@@ -309,7 +309,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                 .on_toggle(|on| Message::Settings(Msg::DeleteAfterRead(on))),
             row![
                 ui::muted(format!("{} chapters · {}", state.downloads.0, human_bytes(state.downloads.1))),
-                button(text("Open folder").size(13)).on_press(Message::Settings(Msg::OpenDownloads)).style(button::text),
+                button(text("Open folder").size(13)).on_press(Message::Settings(Msg::OpenDownloads)).style(ui::ghost),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -324,7 +324,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             ui::muted("New chapters are checked when the app opens and when you ask. Nothing runs while Inkreel is closed."),
             row![
                 ui::muted("Also check").width(220),
-                pick_list(intervals, Some(state.interval), |i| Message::Settings(Msg::Interval(i))).text_size(14),
+                pick_list(intervals, Some(state.interval), |i| Message::Settings(Msg::Interval(i))).style(ui::select).text_size(14),
             ]
             .align_y(Alignment::Center),
         ]
@@ -336,17 +336,17 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         cats = cats.push(
             row![
                 text(c.name.trim()).size(14).width(Length::Fill),
-                button(text("Delete").size(13)).on_press(Message::Settings(Msg::DeleteCategory(c.id))).style(button::text),
+                button(text("Delete").size(13)).on_press(Message::Settings(Msg::DeleteCategory(c.id))).style(ui::ghost),
             ]
             .align_y(Alignment::Center),
         );
     }
     cats = cats.push(
         row![
-            text_input("New category", &state.new_category)
+            ui::text_input("New category", &state.new_category)
                 .on_input(|v| Message::Settings(Msg::NewCategory(v)))
                 .on_submit(Message::Settings(Msg::AddCategory)),
-            button("Add").on_press(Message::Settings(Msg::AddCategory)).style(button::secondary),
+            button("Add").on_press(Message::Settings(Msg::AddCategory)).style(ui::secondary),
         ]
         .spacing(8),
     );
@@ -359,8 +359,8 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                 "Backups use Mihon's format and contain only this Profile's data. Restoring adds what's missing and never removes anything."
             ),
             row![
-                button("Create Backup…").on_press_maybe((!busy).then_some(Message::Settings(Msg::CreateBackup))).style(button::primary),
-                button("Restore a Backup…").on_press_maybe((!busy).then_some(Message::Settings(Msg::RestoreBackup))).style(button::secondary),
+                button("Create Backup…").on_press_maybe((!busy).then_some(Message::Settings(Msg::CreateBackup))).style(ui::primary),
+                button("Restore a Backup…").on_press_maybe((!busy).then_some(Message::Settings(Msg::RestoreBackup))).style(ui::secondary),
                 ui::muted(state.busy.unwrap_or("")),
             ]
             .spacing(10)
@@ -371,21 +371,21 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
 
     let pin_row = if s.profile.has_pin {
         row![
-            text_input("New PIN", &state.new_pin).secure(true).on_input(|v| Message::Settings(Msg::NewPin(v))).width(160),
-            button("Change PIN").on_press(Message::Settings(Msg::SetPin)).style(button::secondary),
-            button("Remove PIN").on_press(Message::Settings(Msg::RemovePin)).style(button::text),
+            ui::text_input("New PIN", &state.new_pin).secure(true).on_input(|v| Message::Settings(Msg::NewPin(v))).width(160),
+            button("Change PIN").on_press(Message::Settings(Msg::SetPin)).style(ui::secondary),
+            button("Remove PIN").on_press(Message::Settings(Msg::RemovePin)).style(ui::ghost),
         ]
     } else {
         row![
-            text_input("PIN (4–6 digits)", &state.new_pin).secure(true).on_input(|v| Message::Settings(Msg::NewPin(v))).width(160),
-            button("Set PIN").on_press(Message::Settings(Msg::SetPin)).style(button::secondary),
+            ui::text_input("PIN (4–6 digits)", &state.new_pin).secure(true).on_input(|v| Message::Settings(Msg::NewPin(v))).width(160),
+            button("Set PIN").on_press(Message::Settings(Msg::SetPin)).style(ui::secondary),
         ]
     };
     let mut profile = column![
         text("Profile").size(16),
         row![
-            text_input(&s.profile.name, &state.rename).on_input(|v| Message::Settings(Msg::Rename(v))).width(240),
-            button("Rename").on_press(Message::Settings(Msg::SaveName)).style(button::secondary),
+            ui::text_input(&s.profile.name, &state.rename).on_input(|v| Message::Settings(Msg::Rename(v))).width(240),
+            button("Rename").on_press(Message::Settings(Msg::SaveName)).style(ui::secondary),
         ]
         .spacing(8),
         pin_row.spacing(8).align_y(Alignment::Center),
@@ -399,26 +399,26 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                 s.profile.name
             ))
             .size(14),
-            button("Create a Backup first…").on_press(Message::Settings(Msg::CreateBackup)).style(button::secondary),
-            text_input("Type the Profile's name to confirm", &state.delete_confirm)
+            button("Create a Backup first…").on_press(Message::Settings(Msg::CreateBackup)).style(ui::secondary),
+            ui::text_input("Type the Profile's name to confirm", &state.delete_confirm)
                 .on_input(|v| Message::Settings(Msg::DeleteConfirm(v))),
         ]
         .spacing(8);
         if s.profile.has_pin {
             confirm = confirm.push(
-                text_input("PIN", &state.delete_pin).secure(true).on_input(|v| Message::Settings(Msg::DeletePin(v))),
+                ui::text_input("PIN", &state.delete_pin).secure(true).on_input(|v| Message::Settings(Msg::DeletePin(v))),
             );
         }
         confirm = confirm.push(
             row![
-                button("Delete Profile").on_press(Message::Settings(Msg::Delete)).style(button::danger),
-                button("Cancel").on_press(Message::Settings(Msg::CancelDelete)).style(button::text),
+                button("Delete Profile").on_press(Message::Settings(Msg::Delete)).style(ui::danger),
+                button("Cancel").on_press(Message::Settings(Msg::CancelDelete)).style(ui::ghost),
             ]
             .spacing(8),
         );
         profile = profile.push(confirm);
     } else {
-        profile = profile.push(button("Delete this Profile…").on_press(Message::Settings(Msg::AskDelete)).style(button::text));
+        profile = profile.push(button("Delete this Profile…").on_press(Message::Settings(Msg::AskDelete)).style(ui::ghost));
     }
 
     scrollable(

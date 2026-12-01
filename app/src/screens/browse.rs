@@ -2,7 +2,7 @@
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, column, container, grid, row, scrollable, sensor, space, text, text_input},
+    widget::{button, column, container, grid, row, scrollable, sensor, space, text},
 };
 use inkreel_core::library::MangaDetails;
 use inkreel_runner::{Listing, MangaPage, RunnerManga};
@@ -167,7 +167,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         };
         return column![
             ui::empty_state("No Sources", msg),
-            container(button("Go to Extensions").on_press(Message::Nav(Tab::Extensions)).style(button::primary))
+            container(button("Go to Extensions").on_press(Message::Nav(Tab::Extensions)).style(ui::primary))
                 .width(Length::Fill)
                 .align_x(Alignment::Center)
                 .padding(20),
@@ -194,7 +194,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
             .align_y(Alignment::Center),
         )
         .on_press(Message::Browse(Msg::PickSource(src.id)))
-        .style(button::text)
+        .style(ui::ghost)
         .width(Length::Fill)
         .into()
     }))
@@ -204,7 +204,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
             row![
                 ui::section_title("Sources"),
                 space().width(Length::Fill),
-                text_input("Filter Sources", &state.filter).on_input(|v| Message::Browse(Msg::Filter(v))).width(260)
+                ui::text_input("Filter Sources", &state.filter).on_input(|v| Message::Browse(Msg::Filter(v))).width(260)
             ]
             .align_y(Alignment::Center)
         )
@@ -219,22 +219,22 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
     let supports_latest = src.is_some_and(|x| x.supports_latest);
     let tab = |label: &'static str, l: Listing| {
         let b = button(text(label).size(14)).on_press(Message::Browse(Msg::Listing(l))).padding([5, 12]);
-        if state.listing == l { b.style(button::primary) } else { b.style(button::text) }
+        if state.listing == l { b.style(ui::primary) } else { b.style(ui::ghost) }
     };
     let mut tabs = row![tab("Popular", Listing::Popular)].spacing(4);
     if supports_latest {
         tabs = tabs.push(tab("Latest", Listing::Latest));
     }
     let toolbar = row![
-        button("← Sources").on_press(Message::Browse(Msg::Sources)).style(button::text),
+        button("← Sources").on_press(Message::Browse(Msg::Sources)).style(ui::ghost),
         text(src.map(|x| x.display_name.as_str()).unwrap_or("Source")).size(18),
         tabs,
         space().width(Length::Fill),
-        text_input("Search this Source", &state.query)
+        ui::text_input("Search this Source", &state.query)
             .on_input(|v| Message::Browse(Msg::Query(v)))
             .on_submit(Message::Browse(Msg::Search))
             .width(280),
-        button("Search").on_press(Message::Browse(Msg::Search)).style(button::secondary),
+        button("Search").on_press(Message::Browse(Msg::Search)).style(ui::secondary),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
@@ -259,7 +259,7 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
             if owned {
                 c = c.push(ui::muted("In Library"));
             }
-            sensor(button(c).on_press(Message::Browse(Msg::Open(m.id))).padding(0).style(button::text))
+            sensor(button(c).on_press(Message::Browse(Msg::Open(m.id))).padding(0).style(ui::ghost))
                 .on_show(move |_| Message::WantCover(key))
                 .anticipate(400)
                 .into()

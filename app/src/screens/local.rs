@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, column, container, grid, row, scrollable, sensor, space, text, text_input},
+    widget::{button, column, container, grid, row, scrollable, sensor, space, text},
 };
 use inkreel_core::{
     ProfileStore,
@@ -280,15 +280,15 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let toolbar = row![
         ui::section_title("Local Library"),
         space().width(Length::Fill),
-        text_input("Search", &state.filter).on_input(|v| Message::Local(Msg::Filter(v))).width(220),
-        button(text("Add files…").size(14)).on_press(Message::Local(Msg::AddFiles)).style(button::primary),
-        button(text("Add folder…").size(14)).on_press(Message::Local(Msg::AddFolder)).style(button::secondary),
+        ui::text_input("Search", &state.filter).on_input(|v| Message::Local(Msg::Filter(v))).width(220),
+        button(text("Add files…").size(14)).on_press(Message::Local(Msg::AddFiles)).style(ui::primary),
+        button(text("Add folder…").size(14)).on_press(Message::Local(Msg::AddFolder)).style(ui::secondary),
         button(text(if state.scanning { "Scanning…" } else { "Rescan" }).size(14))
             .on_press_maybe((!state.scanning && !state.roots.is_empty()).then_some(Message::Local(Msg::Rescan)))
-            .style(button::secondary),
+            .style(ui::secondary),
         button(text(format!("Folders ({})", state.roots.len())).size(14))
             .on_press(Message::Local(Msg::ToggleFolders))
-            .style(button::text),
+            .style(ui::ghost),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -301,7 +301,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                 row![
                     text(r.display().to_string()).size(13).width(Length::Fill),
                     if r.exists() { ui::muted("") } else { ui::muted("not found") },
-                    button(text("Remove").size(12)).on_press(Message::Local(Msg::RemoveRoot(r.clone()))).style(button::text),
+                    button(text("Remove").size(12)).on_press(Message::Local(Msg::RemoveRoot(r.clone()))).style(ui::ghost),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -352,7 +352,7 @@ fn series_grid<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, 
                 ui::muted(sub),
             ]
             .spacing(4);
-            sensor(button(body).on_press(Message::Local(Msg::Series(Some(name)))).padding(0).style(button::text))
+            sensor(button(body).on_press(Message::Local(Msg::Series(Some(name)))).padding(0).style(ui::ghost))
                 .on_show(move |_| Message::WantCover(key))
                 .anticipate(400)
                 .into()
@@ -387,7 +387,7 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
             ui::muted(format!("{} items · {read} finished", items.len())),
             button(text(if items.iter().any(|i| i.last_read > 0) { "Continue" } else { "Start reading" }).size(15))
                 .on_press(Message::Local(Msg::Continue(series.to_owned())))
-                .style(button::primary),
+                .style(ui::primary),
         ]
         .spacing(12),
     ]
@@ -405,7 +405,7 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
         let action: Element<'a, Message> = if it.missing {
             row![
                 ui::muted("File missing"),
-                button(text("Locate…").size(12)).on_press(Message::Local(Msg::Locate(id))).style(button::secondary),
+                button(text("Locate…").size(12)).on_press(Message::Local(Msg::Locate(id))).style(ui::secondary),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
@@ -415,16 +415,16 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
         };
         list = list.push(
             row![
-                button(info).on_press(Message::Local(Msg::Read(id))).style(button::text).width(Length::Fill),
+                button(info).on_press(Message::Local(Msg::Read(id))).style(ui::ghost).width(Length::Fill),
                 action,
-                button(text("Remove").size(12)).on_press(Message::Local(Msg::Remove(id))).style(button::text),
+                button(text("Remove").size(12)).on_press(Message::Local(Msg::Remove(id))).style(ui::ghost),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
         );
     }
     column![
-        container(button("← All series").on_press(Message::Local(Msg::Series(None))).style(button::text)).padding([0, 12]),
+        container(button("← All series").on_press(Message::Local(Msg::Series(None))).style(ui::ghost)).padding([0, 12]),
         scrollable(column![header, list].spacing(18).padding([8, 28])).height(Length::Fill),
     ]
     .into()

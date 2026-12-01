@@ -1,5 +1,6 @@
 pub mod browse;
 pub mod extensions;
+pub mod home;
 pub mod library;
 pub mod local;
 pub mod manga;

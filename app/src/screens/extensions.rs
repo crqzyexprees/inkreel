@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, column, container, pick_list, row, scrollable, space, text, text_input},
+    widget::{button, column, container, pick_list, row, scrollable, space, text},
 };
 use inkreel_runner::Extension;
 
@@ -262,7 +262,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             row![
                 text(name).size(15),
                 ui::muted(url.clone()).width(Length::Fill),
-                button(text("Remove").size(13)).on_press(Message::Extensions(Msg::RemoveRepo(url))).style(button::text),
+                button(text("Remove").size(13)).on_press(Message::Extensions(Msg::RemoveRepo(url))).style(ui::ghost),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -270,10 +270,10 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     }
     repo_col = repo_col.push(
         row![
-            text_input("Repo URL (index.min.json)", &state.repo_input)
+            ui::text_input("Repo URL (index.min.json)", &state.repo_input)
                 .on_input(|v| Message::Extensions(Msg::RepoInput(v)))
                 .on_submit(Message::Extensions(Msg::AddRepo)),
-            button("Add Repo").on_press(Message::Extensions(Msg::AddRepo)).style(button::secondary),
+            button("Add Repo").on_press(Message::Extensions(Msg::AddRepo)).style(ui::secondary),
         ]
         .spacing(8),
     );
@@ -285,14 +285,14 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let toolbar = row![
         ui::section_title("Extensions"),
         space().width(Length::Fill),
-        text_input("Search Extensions", &state.filter).on_input(|v| Message::Extensions(Msg::Filter(v))).width(240),
-        pick_list(langs, state.lang.clone(), |l| Message::Extensions(Msg::Lang(l))).text_size(14),
+        ui::text_input("Search Extensions", &state.filter).on_input(|v| Message::Extensions(Msg::Filter(v))).width(240),
+        pick_list(langs, state.lang.clone(), |l| Message::Extensions(Msg::Lang(l))).style(ui::select).text_size(14),
         button(text(if updates > 0 { format!("Update all ({updates})") } else { "Update all".into() }).size(14))
             .on_press_maybe((updates > 0).then_some(Message::Extensions(Msg::UpdateAll)))
-            .style(button::primary),
+            .style(ui::primary),
         button(text(if state.loading { "Refreshing…" } else { "Refresh" }).size(14))
             .on_press_maybe((!state.loading).then_some(Message::Extensions(Msg::Refresh)))
-            .style(button::secondary),
+            .style(ui::secondary),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
@@ -323,7 +323,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                 space().width(Length::Fill),
                 button(text("Install all").size(14))
                     .on_press_maybe((!need.is_empty()).then_some(Message::Extensions(Msg::InstallNeeded)))
-                    .style(button::primary),
+                    .style(ui::primary),
             ]
             .align_y(Alignment::Center),
             ui::muted(format!("{total} manga in your Library can't be read or updated until their Extension is installed.")),
@@ -338,7 +338,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                     if busy {
                         Element::from(ui::muted("Installing…"))
                     } else {
-                        button(text("Install").size(13)).on_press(Message::Extensions(Msg::Install(pkg))).style(button::secondary).into()
+                        button(text("Install").size(13)).on_press(Message::Extensions(Msg::Install(pkg))).style(ui::secondary).into()
                     },
                 ]
                 .spacing(12)
@@ -363,11 +363,11 @@ fn ext_row<'a>(state: &'a State, e: &'a Extension) -> Element<'a, Message> {
     } else if e.is_installed {
         let mut r = row![].spacing(6);
         if e.has_update {
-            r = r.push(button(text("Update").size(13)).on_press(Message::Extensions(Msg::Update(pkg.clone()))).style(button::primary));
+            r = r.push(button(text("Update").size(13)).on_press(Message::Extensions(Msg::Update(pkg.clone()))).style(ui::primary));
         }
-        r.push(button(text("Uninstall").size(13)).on_press(Message::Extensions(Msg::Uninstall(pkg))).style(button::text)).into()
+        r.push(button(text("Uninstall").size(13)).on_press(Message::Extensions(Msg::Uninstall(pkg))).style(ui::ghost)).into()
     } else {
-        button(text("Install").size(13)).on_press(Message::Extensions(Msg::Install(pkg))).style(button::secondary).into()
+        button(text("Install").size(13)).on_press(Message::Extensions(Msg::Install(pkg))).style(ui::secondary).into()
     };
     let mut tags = vec![e.lang.to_uppercase(), format!("v{}", e.version_name)];
     if e.is_obsolete {

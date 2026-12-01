@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, column, container, row, scrollable, space, text, text_input},
+    widget::{button, column, container, row, scrollable, space, text},
 };
 use inkreel_core::{Profile, Profiles, backup::RestoreReport};
 
@@ -221,17 +221,17 @@ pub fn view<'a>(state: &'a State, profiles: &'a Profiles) -> Element<'a, Message
                 )
                 .on_press(Message::Profiles(Msg::Select(p.id)))
                 .padding(12)
-                .style(button::text)
+                .style(ui::ghost)
                 .into()
             });
             column![
                 text("Who's reading?").size(32),
                 row(cards).spacing(16).wrap(),
                 row![
-                    button("New Profile").on_press(Message::Profiles(Msg::New)).style(button::secondary),
+                    button("New Profile").on_press(Message::Profiles(Msg::New)).style(ui::secondary),
                     button("New Profile from a phone Backup")
                         .on_press(Message::Profiles(Msg::NewFromBackup))
-                        .style(button::secondary),
+                        .style(ui::secondary),
                 ]
                 .spacing(10),
             ]
@@ -242,7 +242,7 @@ pub fn view<'a>(state: &'a State, profiles: &'a Profiles) -> Element<'a, Message
         State::Pin { profile, input, error } => column![
             ui::avatar(&profile.name, profile.color, 96.0),
             text(format!("Enter {}'s PIN", profile.name)).size(22),
-            text_input("PIN", input)
+            ui::text_input("PIN", input)
                 .secure(true)
                 .on_input(|v| Message::Profiles(Msg::PinInput(v)))
                 .on_submit(Message::Profiles(Msg::PinSubmit))
@@ -250,8 +250,8 @@ pub fn view<'a>(state: &'a State, profiles: &'a Profiles) -> Element<'a, Message
                 .size(20),
             error.as_ref().map_or_else(|| ui::muted(" "), |e| text(e).size(14)),
             row![
-                button("Back").on_press(Message::Profiles(Msg::Back)).style(button::secondary),
-                button("Open").on_press(Message::Profiles(Msg::PinSubmit)).style(button::primary),
+                button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
+                button("Open").on_press(Message::Profiles(Msg::PinSubmit)).style(ui::primary),
             ]
             .spacing(10),
         ]
@@ -272,13 +272,13 @@ pub fn view<'a>(state: &'a State, profiles: &'a Profiles) -> Element<'a, Message
             }
             col = col
                 .push(
-                    text_input("Name", name)
+                    ui::text_input("Name", name)
                         .on_input(|v| Message::Profiles(Msg::NameInput(v)))
                         .on_submit(Message::Profiles(Msg::Create))
                         .size(18),
                 )
                 .push(
-                    text_input("PIN (optional, 4–6 digits)", pin)
+                    ui::text_input("PIN (optional, 4–6 digits)", pin)
                         .secure(true)
                         .on_input(|v| Message::Profiles(Msg::NewPinInput(v)))
                         .on_submit(Message::Profiles(Msg::Create))
@@ -290,15 +290,15 @@ pub fn view<'a>(state: &'a State, profiles: &'a Profiles) -> Element<'a, Message
                 .push(error.as_ref().map_or_else(|| ui::muted(" "), |e| text(e).size(14)));
             let mut buttons = row![].spacing(10);
             if has_profiles {
-                buttons = buttons.push(button("Back").on_press(Message::Profiles(Msg::Back)).style(button::secondary));
+                buttons = buttons.push(button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::secondary));
             } else if backup.is_none() {
                 buttons = buttons.push(
                     button("Start from a phone Backup…")
                         .on_press(Message::Profiles(Msg::NewFromBackup))
-                        .style(button::secondary),
+                        .style(ui::secondary),
                 );
             }
-            let create = button(if *busy { "Restoring…" } else { "Create" }).style(button::primary);
+            let create = button(if *busy { "Restoring…" } else { "Create" }).style(ui::primary);
             buttons = buttons.push(if *busy { create } else { create.on_press(Message::Profiles(Msg::Create)) });
             col.push(buttons).into()
         }

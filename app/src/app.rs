@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 use iced::{
     Alignment, Element, Length, Size, Subscription, Task, Theme, event, keyboard,
-    widget::{button, column, container, image::Handle, row, space, text},
+    time::Instant,
+    widget::{button, column, container, image::Handle, row, space, stack, text},
     window,
 };
 use inkreel_core::{Category, DataDir, LibraryEntry, Profile, ProfileStore, Profiles};
@@ -14,7 +15,8 @@ use inkreel_runner::{RunnerConfig, Runtime, SourceInfo};
 use crate::{
     covers::{self, CoverRequest},
     runner_handle::RunnerHandle,
-    screens::{browse, extensions, library, local, manga, profiles, reader, settings, stats},
+    fx::{Fx, TAB_WIDTH},
+    screens::{browse, extensions, home, library, local, manga, profiles, reader, settings, stats},
     ui,
     update::{self, UpdateState},
 };
@@ -37,6 +39,7 @@ pub struct App {
     pub autopilot: Option<crate::autopilot::Autopilot>,
     pub app_update: Option<crate::app_update::Available>,
     app_update_checked: bool,
+    pub fx: Fx,
 }
 
 pub struct Toast {
@@ -78,12 +81,14 @@ pub enum CoverKey {
 #[derive(Clone, Debug)]
 pub enum CoverState {
     Loading,
-    Ready(Handle),
+    /// The cover and when it finished loading (for the fade-in).
+    Ready(Handle, Instant),
     Failed,
 }
 
 pub enum Screen {
     Profiles(profiles::State),
+    Home(home::State),
     Library(library::State),
     Manga(manga::State),
     Reader(reader::State),
@@ -96,6 +101,7 @@ pub enum Screen {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
+    Home,
     Library,
     Local,
     Browse,
@@ -104,8 +110,33 @@ pub enum Tab {
     Settings,
 }
 
+impl Tab {
+    /// Tabs shown in the top bar, in order (Home is reached through the wordmark).
+    pub const BAR: [Tab; 6] = [Tab::Library, Tab::Local, Tab::Browse, Tab::Extensions, Tab::Stats, Tab::Settings];
+
+    pub fn index(self) -> Option<usize> {
+        Self::BAR.iter().position(|t| *t == self)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Home => "Home",
+            Tab::Library => "Library",
+            Tab::Local => "Local",
+            Tab::Browse => "Browse",
+            Tab::Extensions => "Extensions",
+            Tab::Stats => "Stats",
+            Tab::Settings => "Settings",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Message {
+    /// A display frame while something animates (only redraws).
+    Frame,
+    Hover(CoverKey, bool),
+    Home(home::Msg),
     Tick,
     Event(iced::Event, window::Id),
     CloseRequested(window::Id),
@@ -154,6 +185,7 @@ impl App {
             autopilot: crate::autopilot::Autopilot::from_env(),
             app_update: None,
             app_update_checked: false,
+            fx: Fx::default(),
         };
         (app, Task::none())
     }
@@ -166,7 +198,7 @@ impl App {
     }
 
     pub fn theme(&self) -> Theme {
-        Theme::TokyoNight
+        ui::theme()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -192,15 +224,44 @@ impl App {
         if self.toast.is_some() {
             subs.push(iced::time::every(std::time::Duration::from_secs(5)).map(|_| Message::DismissToast));
         }
+        if self.animating(Instant::now()) {
+            subs.push(window::frames().map(|_| Message::Frame));
+        }
         Subscription::batch(subs)
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
         self.toast = Some(Toast { text: text.into(), error: false });
+        self.fx.show_toast(Instant::now());
     }
 
     pub fn error(&mut self, text: impl Into<String>) {
         self.toast = Some(Toast { text: text.into(), error: true });
+        self.fx.show_toast(Instant::now());
+    }
+
+    /// Anything moving on screen right now (drives the frame subscription).
+    fn animating(&self, now: Instant) -> bool {
+        self.fx.animating(now)
+            || self.session.as_ref().is_some_and(|s| {
+                s.covers.values().any(|c| matches!(c, CoverState::Ready(_, t) if now.saturating_duration_since(*t) < crate::fx::COVER_FADE))
+            })
+    }
+
+    /// Identity of the current screen, so a change of screen can be animated.
+    fn screen_id(&self) -> (u8, i64) {
+        match &self.screen {
+            Screen::Profiles(_) => (0, 0),
+            Screen::Home(_) => (1, 0),
+            Screen::Library(_) => (2, 0),
+            Screen::Manga(m) => (3, m.entry.id),
+            Screen::Reader(_) => (4, 0),
+            Screen::Browse(_) => (5, 0),
+            Screen::Extensions(_) => (6, 0),
+            Screen::Stats(_) => (7, 0),
+            Screen::Settings(_) => (8, 0),
+            Screen::Local(st) => (9, st.series.is_some() as i64),
+        }
     }
 
     /// Open a Profile: load its Library, start the runner in the background, run a Library Update.
@@ -240,8 +301,9 @@ impl App {
         session.reload_library();
         let check_updates = !self.app_update_checked
             && session.store.setting(crate::app_update::CHECK_KEY).ok().flatten().as_deref() != Some("0");
+        let home = home::State::load(&session.store, &session.library);
         self.session = Some(session);
-        self.screen = Screen::Library(library::State::default());
+        self.screen = Screen::Home(home);
         let update = if check_updates {
             self.app_update_checked = true;
             Task::perform(crate::app_update::check(), Message::AppUpdate)
@@ -277,7 +339,20 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_inner(message);
+        let (screen, tab) = (self.screen_id(), self.current_tab());
+        self.fx.observe(screen, tab, Instant::now());
+        task
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Frame => Task::none(),
+            Message::Hover(key, on) => {
+                self.fx.hover(key, on, Instant::now());
+                Task::none()
+            }
+            Message::Home(msg) => self.update_home(msg),
             Message::Tick => self.tick(),
             Message::Event(event, id) => self.on_event(event, id),
             Message::CloseRequested(id) => {
@@ -339,7 +414,7 @@ impl App {
                     s.covers.insert(
                         key,
                         match result {
-                            Ok(h) => CoverState::Ready(h),
+                            Ok(h) => CoverState::Ready(h, Instant::now()),
                             Err(e) => {
                                 tracing::debug!(?key, "cover failed: {e}");
                                 CoverState::Failed
@@ -469,6 +544,11 @@ impl App {
         let fullscreen = if self.fullscreen { self.set_fullscreen(false) } else { Task::none() };
         let Some(s) = &mut self.session else { return fullscreen };
         let task = match tab {
+            Tab::Home => {
+                s.reload_library();
+                self.screen = Screen::Home(home::State::load(&s.store, &s.library));
+                Task::none()
+            }
             Tab::Library => {
                 s.reload_library();
                 self.screen = Screen::Library(library::State::default());
@@ -503,6 +583,7 @@ impl App {
 
     pub fn current_tab(&self) -> Option<Tab> {
         Some(match &self.screen {
+            Screen::Home(_) => Tab::Home,
             Screen::Reader(r) if r.local.is_some() => Tab::Local,
             Screen::Library(_) | Screen::Manga(_) | Screen::Reader(_) => Tab::Library,
             Screen::Local(_) => Tab::Local,
@@ -581,7 +662,8 @@ impl App {
         let body: Element<'_, Message> = match (&self.screen, &self.session) {
             (Screen::Profiles(state), _) => profiles::view(state, &self.profiles),
             (_, None) => text("No Profile open").into(),
-            (Screen::Library(state), Some(s)) => library::view(state, s),
+            (Screen::Home(state), Some(s)) => home::view(state, s, &self.fx),
+            (Screen::Library(state), Some(s)) => library::view(state, s, &self.fx),
             (Screen::Manga(state), Some(s)) => manga::view(state, s),
             (Screen::Reader(state), Some(s)) => return self.with_toast(reader::view(state, s, self.window)),
             (Screen::Browse(state), Some(s)) => browse::view(state, s),
@@ -589,6 +671,17 @@ impl App {
             (Screen::Stats(state), Some(s)) => stats::view(state, s),
             (Screen::Settings(state), Some(s)) => settings::view(state, s),
             (Screen::Local(state), Some(s)) => local::view(state, s),
+        };
+        // New screens fade up into place.
+        let p = self.fx.screen_progress(Instant::now());
+        let body: Element<'_, Message> = if p < 1.0 {
+            let veil = container(space()).width(Length::Fill).height(Length::Fill).style(move |_: &Theme| container::Style {
+                background: Some(ui::BG.scale_alpha(1.0 - p).into()),
+                ..Default::default()
+            });
+            stack![container(body).padding(iced::Padding { top: (1.0 - p) * 14.0, ..Default::default() }), veil].into()
+        } else {
+            body
         };
         let content: Element<'_, Message> = match (&self.session, self.current_tab()) {
             (Some(s), Some(tab)) => column![self.nav_bar(s, tab), self.app_update_banner(), repo_prompt(s), body].into(),
@@ -600,97 +693,158 @@ impl App {
     fn with_toast<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
         let Some(t) = &self.toast else { return content };
         let error = t.error;
+        let p = self.fx.toast.interpolate(0.0, 1.0, Instant::now());
+        let dot = container(space()).width(8).height(8).style(move |_: &Theme| container::Style {
+            background: Some((if error { ui::DANGER } else { ui::SUCCESS }).into()),
+            border: iced::Border { radius: 999.0.into(), ..Default::default() },
+            ..Default::default()
+        });
         let toast = container(
-            row![text(&t.text).size(14), ui::link_button("Dismiss", Message::DismissToast)]
+            row![dot, text(&t.text).size(14), button(text("Dismiss").size(13).color(ui::TEXT_DIM)).on_press(Message::DismissToast).style(ui::ghost).padding([4, 8])]
                 .spacing(12)
                 .align_y(Alignment::Center),
         )
-        .padding([8, 14])
-        .style(move |theme: &Theme| {
-            let p = theme.extended_palette();
-            let bg = if error { p.danger.weak.color } else { p.background.strong.color };
-            container::Style {
-                background: Some(bg.into()),
-                text_color: Some(if error { p.danger.weak.text } else { p.background.strong.text }),
-                border: iced::Border { radius: 8.0.into(), ..Default::default() },
-                ..Default::default()
-            }
+        .padding(iced::Padding { top: 10.0, right: 10.0, bottom: 10.0, left: 16.0 })
+        .style(move |_: &Theme| container::Style {
+            background: Some(ui::SURFACE_HI.into()),
+            text_color: Some(ui::TEXT),
+            border: iced::Border { radius: 14.0.into(), width: 1.0, color: if error { ui::DANGER.scale_alpha(0.5) } else { ui::BORDER } },
+            shadow: iced::Shadow { color: iced::Color::BLACK.scale_alpha(0.5 * p), offset: iced::Vector::new(0.0, 10.0), blur_radius: 30.0 },
+            ..Default::default()
         });
-        iced::widget::stack![
+        // Slides up from below the window edge.
+        let lift = -60.0 + 84.0 * p;
+        stack![
             content,
-            container(toast).width(Length::Fill).height(Length::Fill).align_x(Alignment::Center).align_y(
-                Alignment::End
-            ).padding(20)
+            container(toast)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::End)
+                .padding(iced::Padding { bottom: lift.max(0.0), ..Default::default() })
         ]
         .into()
     }
 
     fn nav_bar<'a>(&'a self, s: &'a Session, active: Tab) -> Element<'a, Message> {
-        let tab = |label: String, t: Tab| {
-            let b = button(text(label).size(15)).on_press(Message::Nav(t)).padding([6, 14]);
-            if t == active { b.style(button::primary) } else { b.style(button::text) }
+        let now = Instant::now();
+        let tab = |t: Tab| -> Element<'a, Message> {
+            let mut label = row![text(t.label()).size(14).font(if t == active { ui::SEMIBOLD } else { iced::Font::DEFAULT })]
+                .spacing(6)
+                .align_y(Alignment::Center);
+            if t == Tab::Extensions && s.extension_updates > 0 {
+                label = label.push(ui::badge(s.extension_updates.to_string()));
+            }
+            button(container(label).width(Length::Fill).height(Length::Fill).align_x(Alignment::Center).align_y(Alignment::Center))
+                .on_press(Message::Nav(t))
+                .width(TAB_WIDTH)
+                .height(36)
+                .padding([0, 8])
+                .style(ui::nav_tab(t == active))
+                .into()
         };
-        let ext_label = if s.extension_updates > 0 {
-            format!("Extensions ({})", s.extension_updates)
-        } else {
-            "Extensions".into()
+        // The highlight slides under the tabs as you move between them.
+        let x = self.fx.tab_x.interpolate_with(|v| v, now);
+        let shown = self.fx.tab_shown.interpolate(0.0, 1.0, now);
+        let pill = container(space())
+            .width(TAB_WIDTH)
+            .height(36)
+            .style(move |_: &Theme| container::Style {
+                background: Some(ui::ACCENT_SOFT.scale_alpha(shown).into()),
+                border: iced::Border { radius: 10.0.into(), width: 1.0, color: ui::ACCENT.scale_alpha(0.35 * shown) },
+                ..Default::default()
+            });
+        let underline = container(space()).width(TAB_WIDTH - 44.0).height(2).style(move |_: &Theme| container::Style {
+            background: Some(ui::ACCENT.scale_alpha(shown).into()),
+            border: iced::Border { radius: 999.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+        // A stack takes its size from the first layer, so the highlight layer spans the whole bar.
+        let highlight = container(row![space().width(x), column![pill, row![space().width(22), underline]].spacing(2)])
+            .width(TAB_WIDTH * Tab::BAR.len() as f32)
+            .height(40);
+        let tabs = stack![highlight, row(Tab::BAR.map(tab))];
+
+        let on_home = active == Tab::Home;
+        let mark = container(text("i").size(16).font(ui::BOLD).color(iced::Color::WHITE))
+            .width(28)
+            .height(28)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(|_: &Theme| container::Style {
+                background: Some(iced::Background::Gradient(iced::Gradient::Linear(
+                    iced::gradient::Linear::new(iced::Radians(2.3))
+                        .add_stop(0.0, ui::ACCENT)
+                        .add_stop(1.0, iced::Color::from_rgb(0.56, 0.36, 1.0)),
+                ))),
+                border: iced::Border { radius: 8.0.into(), ..Default::default() },
+                shadow: iced::Shadow { color: ui::ACCENT.scale_alpha(0.35), offset: iced::Vector::new(0.0, 3.0), blur_radius: 10.0 },
+                ..Default::default()
+            });
+        let wordmark = button(
+            row![mark, text("Inkreel").size(19).font(ui::BOLD).color(if on_home { ui::TEXT } else { ui::TEXT.scale_alpha(0.92) })]
+                .spacing(10)
+                .align_y(Alignment::Center),
+        )
+        .on_press(Message::Nav(Tab::Home))
+        .padding([6, 10])
+        .style(ui::ghost);
+
+        let status = |color: iced::Color, label: String| -> Element<'a, Message> {
+            row![
+                container(space()).width(7).height(7).style(move |_: &Theme| container::Style {
+                    background: Some(color.into()),
+                    border: iced::Border { radius: 999.0.into(), ..Default::default() },
+                    ..Default::default()
+                }),
+                ui::muted(label).size(12),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
         };
         let runner = match &s.runner_state {
-            RunnerState::Ready => ui::muted("Sources ready"),
+            RunnerState::Ready => status(ui::SUCCESS, "Sources ready".into()),
             RunnerState::Starting => {
                 let (done, total) = (
                     s.runner.download.0.load(std::sync::atomic::Ordering::Relaxed),
                     s.runner.download.1.load(std::sync::atomic::Ordering::Relaxed),
                 );
                 if total > 0 && done < total {
-                    ui::muted(format!("Downloading sources engine {}%", done * 100 / total))
+                    status(ui::WARNING, format!("Downloading sources engine {}%", done * 100 / total))
                 } else {
-                    ui::muted("Starting sources…")
+                    status(ui::WARNING, "Starting sources…".into())
                 }
             }
-            RunnerState::Stopped => ui::muted("Sources asleep"),
-            RunnerState::Failed(_) => ui::muted("Sources unavailable"),
+            RunnerState::Stopped => status(ui::TEXT_DIM, "Sources asleep".into()),
+            RunnerState::Failed(_) => status(ui::DANGER, "Sources unavailable".into()),
         };
-        let update = match &s.update.progress {
-            Some((done, total)) => ui::muted(format!("Checking for new chapters {done}/{total}")),
-            None => ui::muted(""),
-        };
-        let downloads = match &s.downloads.active {
-            Some(a) => {
-                let more = s.downloads.waiting.len();
-                let pct = if a.total > 0 { a.done * 100 / a.total } else { 0 };
-                let tail = if more > 0 { format!(" · {more} queued") } else { String::new() };
-                ui::muted(format!("Downloading {pct}%{tail}"))
-            }
-            None => ui::muted(""),
-        };
-        container(
-            row![
-                text("Inkreel").size(18),
-                space().width(16),
-                tab("Library".into(), Tab::Library),
-                tab("Local".into(), Tab::Local),
-                tab("Browse".into(), Tab::Browse),
-                tab(ext_label, Tab::Extensions),
-                tab("Stats".into(), Tab::Stats),
-                tab("Settings".into(), Tab::Settings),
-                space().width(Length::Fill),
-                downloads,
-                update,
-                runner,
-                button(row![ui::avatar(&s.profile.name, s.profile.color, 26.0), text(&s.profile.name).size(14)].spacing(8).align_y(Alignment::Center))
-                    .on_press(Message::SwitchProfile)
-                    .style(button::text),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .padding([8, 16])
-        .width(Length::Fill)
-        .style(|theme: &Theme| container::Style {
-            background: Some(theme.extended_palette().background.weak.color.into()),
-            ..Default::default()
-        })
+        let mut right = row![].spacing(16).align_y(Alignment::Center);
+        if let Some(a) = &s.downloads.active {
+            let more = s.downloads.waiting.len();
+            let pct = if a.total > 0 { a.done * 100 / a.total } else { 0 };
+            let tail = if more > 0 { format!(" · {more} queued") } else { String::new() };
+            right = right.push(status(ui::ACCENT, format!("Downloading {pct}%{tail}")));
+        }
+        if let Some((done, total)) = &s.update.progress {
+            right = right.push(status(ui::ACCENT, format!("Checking for new chapters {done}/{total}")));
+        }
+        right = right.push(runner).push(
+            button(row![ui::avatar(&s.profile.name, s.profile.color, 28.0), text(&s.profile.name).size(14)].spacing(8).align_y(Alignment::Center))
+                .on_press(Message::SwitchProfile)
+                .padding([4, 10])
+                .style(ui::ghost),
+        );
+        column![
+            container(row![wordmark, space().width(18), tabs, space().width(Length::Fill), right].align_y(Alignment::Center))
+                .padding([10, 18])
+                .width(Length::Fill)
+                .style(|_: &Theme| container::Style { background: Some(ui::SURFACE.into()), ..Default::default() }),
+            container(space()).width(Length::Fill).height(1).style(|_: &Theme| container::Style {
+                background: Some(ui::BORDER.into()),
+                ..Default::default()
+            }),
+        ]
         .into()
     }
 }
@@ -702,8 +856,8 @@ impl App {
             row![
                 text(format!("Inkreel {} is available (you have {}).", u.version, env!("CARGO_PKG_VERSION"))).size(15),
                 space().width(Length::Fill),
-                button("Download page").on_press(Message::OpenUrl(u.url.clone())).style(button::primary),
-                button("Later").on_press(Message::DismissAppUpdate).style(button::secondary),
+                button("Download page").on_press(Message::OpenUrl(u.url.clone())).style(ui::primary),
+                button("Later").on_press(Message::DismissAppUpdate).style(ui::secondary),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -726,8 +880,8 @@ fn repo_prompt(s: &Session) -> Element<'_, Message> {
             ]
             .spacing(2)
             .width(Length::Fill),
-            button("Add").on_press(Message::AcceptRepo(true)).style(button::primary),
-            button("Skip").on_press(Message::AcceptRepo(false)).style(button::secondary),
+            button("Add").on_press(Message::AcceptRepo(true)).style(ui::primary),
+            button("Skip").on_press(Message::AcceptRepo(false)).style(ui::secondary),
         ]
         .spacing(10)
         .align_y(Alignment::Center),

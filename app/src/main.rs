@@ -6,6 +6,7 @@ mod autopilot;
 mod books;
 mod covers;
 mod downloads;
+mod fx;
 mod mode;
 mod pages;
 mod runner_handle;
