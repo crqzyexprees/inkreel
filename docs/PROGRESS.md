@@ -44,9 +44,10 @@ Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/
 - **Back.** Clicking your avatar in the top bar opens the picker with your Profile kept open underneath (`App::profiles_return`); "← Back to <name>" or picking yourself returns to where you were.
 - **Editing** lives inside the Profile: Settings → Your profile has picture (square 256 px PNG at `profiles/<id>/avatar-<ms>.png`), name, colour, PIN, hidden, and delete.
 - **Hidden Profiles** (`profile.hidden`, which needs a PIN) are left off the picker.
-  - Ctrl+Shift+H on the picker asks for name + PIN (`Profiles::unlock_hidden`). Unknown name and wrong PIN give the same error, with a dummy Argon2 hash for equal timing.
+  - Ctrl+Shift+N on the picker asks for a PIN only (`Profiles::unlock_hidden`). Every hidden Profile's hash is checked, or a dummy when there are none, so the answer and the timing say nothing about how many exist.
+  - Hidden Profiles may share a PIN, and that PIN then offers a choice. Refusing a duplicate PIN would let anyone with a Profile test PINs without hitting the lock.
   - Leaving a hidden Profile closes it: there is no Back button for the next person.
-- **PIN lock.** Every PIN check is behind `pin_guard`: after 3 wrong tries, PIN entry locks for 30 s, doubling up to 1 h, and a success resets it.
+- **PIN lock.** Every PIN check is behind `pin_guard`: after 3 wrong tries, PIN entry locks for 30 s, doubling up to 1 h. A success resets it, and so does an hour with no wrong tries.
 - **Limit.** This is hidden, not encrypted.
 
 **Reader, round 3** (2026-12-01, user requests):

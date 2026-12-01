@@ -1,7 +1,7 @@
 //! Profile picker: choose who's reading, unlock with a PIN, or add a Profile (fresh or from a
 //! phone Backup). Editing a Profile happens inside it (Settings → Profile).
 //!
-//! Hidden Profiles aren't on the picker: Ctrl+Shift+H asks for a name and PIN instead.
+//! Hidden Profiles aren't on the picker: Ctrl+Shift+N asks for a PIN instead.
 //!
 //! Opened from inside a Profile (the avatar in the top bar), the picker keeps that Profile
 //! open underneath so "Back" returns straight to it.
@@ -25,8 +25,10 @@ pub enum State {
     Add,
     Pin { profile: Profile, input: String, error: Option<String> },
     Create { name: String, pin: String, backup: Option<PathBuf>, error: Option<String>, busy: bool },
-    /// Open a hidden Profile by name and PIN.
-    Unlock { name: String, pin: String, error: Option<String> },
+    /// Open a hidden Profile by PIN.
+    Unlock { pin: String, error: Option<String> },
+    /// The PIN opened more than one hidden Profile: pick which.
+    Unlocked { profiles: Vec<Profile> },
 }
 
 impl State {
@@ -57,9 +59,15 @@ pub enum Msg {
     Create,
     Restored(i64, Result<RestoreReport, String>),
     ShowUnlock,
-    UnlockName(String),
     UnlockPin(String),
     UnlockSubmit,
+    /// One of the hidden Profiles the PIN just opened.
+    EnterUnlocked(i64),
+}
+
+/// The PIN box on the hidden-Profile screen (focused as it opens).
+fn pin_box() -> iced::widget::Id {
+    iced::widget::Id::new("hidden-pin")
 }
 
 /// A PIN error in words for the picker.
@@ -109,15 +117,8 @@ impl App {
                 }
             }
             Msg::ShowUnlock => {
-                *state = State::Unlock { name: String::new(), pin: String::new(), error: None };
-                Task::none()
-            }
-            Msg::UnlockName(v) => {
-                if let State::Unlock { name, error, .. } = state {
-                    *name = v;
-                    *error = None;
-                }
-                Task::none()
+                *state = State::Unlock { pin: String::new(), error: None };
+                iced::widget::operation::focus(pin_box())
             }
             Msg::UnlockPin(v) => {
                 if let State::Unlock { pin, error, .. } = state {
@@ -127,15 +128,25 @@ impl App {
                 Task::none()
             }
             Msg::UnlockSubmit => {
-                let State::Unlock { name, pin, error } = state else { return Task::none() };
-                match self.profiles.unlock_hidden(name, pin) {
-                    Ok(p) => self.enter_profile(p),
+                let State::Unlock { pin, error } = state else { return Task::none() };
+                match self.profiles.unlock_hidden(pin) {
+                    Ok(mut found) if found.len() == 1 => self.enter_profile(found.remove(0)),
+                    Ok(found) => {
+                        *state = State::Unlocked { profiles: found };
+                        Task::none()
+                    }
                     Err(e) => {
                         *error = Some(pin_error(&e));
                         pin.clear();
                         Task::none()
                     }
                 }
+            }
+            Msg::EnterUnlocked(id) => {
+                // Only a Profile the PIN just opened.
+                let State::Unlocked { profiles } = state else { return Task::none() };
+                let Some(p) = profiles.iter().find(|p| p.id == id).cloned() else { return Task::none() };
+                self.enter_profile(p)
             }
             Msg::Back => {
                 *state = State::new(&self.profiles);
@@ -438,14 +449,26 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
             buttons = buttons.push(if *busy { create } else { create.on_press(Message::Profiles(Msg::Create)) });
             col.push(buttons).into()
         }
-        State::Unlock { name, pin, error } => column![
+        State::Unlocked { profiles } => column![
+            text("Which profile?").size(26),
+            row(profiles.iter().map(|p| -> Element<'a, Message> {
+                button(column![app.avatar(p, 96.0), text(&p.name).size(16)].spacing(10).align_x(Alignment::Center))
+                    .on_press(Message::Profiles(Msg::EnterUnlocked(p.id)))
+                    .padding(12)
+                    .style(ui::ghost)
+                    .into()
+            }))
+            .spacing(20)
+            .wrap(),
+            button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
+        ]
+        .spacing(20)
+        .align_x(Alignment::Center)
+        .into(),
+        State::Unlock { pin, error } => column![
             text("Open a hidden profile").size(26),
-            ui::text_input("Name", name)
-                .on_input(|v| Message::Profiles(Msg::UnlockName(v)))
-                .on_submit(Message::Profiles(Msg::UnlockSubmit))
-                .width(260)
-                .size(18),
             ui::text_input("PIN", pin)
+                .id(pin_box())
                 .secure(true)
                 .on_input(|v| Message::Profiles(Msg::UnlockPin(v)))
                 .on_submit(Message::Profiles(Msg::UnlockSubmit))

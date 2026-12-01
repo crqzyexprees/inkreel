@@ -177,7 +177,7 @@ impl App {
             }
             "switch" => Task::done(Message::SwitchProfile),
             // Profile picker steps: add | new | back | return | select <name> | hidden
-            // | unlock <name>/<pin>
+            // | unlock <pin>
             "picker" => {
                 use crate::screens::profiles::Msg as P;
                 let (verb, rest) = arg.split_once(' ').unwrap_or((arg.as_str(), ""));
@@ -189,10 +189,7 @@ impl App {
                     "return" => vec![P::Return],
                     "select" => id_of(rest).map(P::Select).into_iter().collect(),
                     "hidden" => vec![P::ShowUnlock],
-                    "unlock" => {
-                        let (n, pin) = rest.split_once('/').unwrap_or((rest, ""));
-                        vec![P::UnlockName(n.into()), P::UnlockPin(pin.into()), P::UnlockSubmit]
-                    }
+                    "unlock" => vec![P::UnlockPin(rest.into()), P::UnlockSubmit],
                     _ => vec![],
                 };
                 Task::batch(msgs.into_iter().map(|m| Task::done(Message::Profiles(m))))

@@ -601,7 +601,7 @@ impl App {
                 }
                 // The way in to hidden Profiles: deliberately not shown anywhere.
                 if let Screen::Profiles(_) = self.screen {
-                    if modifiers.command() && modifiers.shift() && key.as_ref() == keyboard::Key::Character("h") {
+                    if modifiers.command() && modifiers.shift() && key.as_ref() == keyboard::Key::Character("n") {
                         return self.update_profiles(profiles::Msg::ShowUnlock);
                     }
                 }

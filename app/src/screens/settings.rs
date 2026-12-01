@@ -244,7 +244,7 @@ impl App {
                 Ok(()) => {
                     s.profile.hidden = on;
                     self.toast(if on {
-                        "Hidden. To open it: Ctrl+Shift+H on the profile picker, then your name and PIN"
+                        "Hidden. To open it: Ctrl+Shift+N on the profile picker, then your PIN"
                     } else {
                         "Shown on the profile picker again"
                     });
@@ -470,7 +470,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             .label("Hide this profile from the profile picker")
             .on_toggle_maybe(s.profile.has_pin.then_some(|on| Message::Settings(Msg::Hidden(on)))),
         ui::muted(if s.profile.has_pin {
-            "To open a hidden profile, press Ctrl+Shift+H on the profile picker and type its name and PIN. \
+            "To open a hidden profile, press Ctrl+Shift+N on the profile picker and type its PIN. \
              Wrong PINs lock PIN entry for a while. It's hidden, not encrypted: someone with access to your \
              computer account can still find its files."
         } else {

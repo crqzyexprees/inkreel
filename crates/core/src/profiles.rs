@@ -1,7 +1,7 @@
 //! Profiles: separate people sharing one computer, each with an optional PIN.
 //!
 //! A PIN keeps people out of a Profile at the picker; it does not encrypt anything (see GLOSSARY).
-//! A hidden Profile is left off the picker and opened by typing its name and PIN. Wrong PINs
+//! A hidden Profile is left off the picker and opened by typing its PIN alone. Wrong PINs
 //! (for any Profile) lock PIN entry for a while, doubling each time.
 use std::path::PathBuf;
 
@@ -29,6 +29,8 @@ pub struct Profile {
 const FREE_TRIES: i64 = 3;
 const FIRST_LOCK_MS: i64 = 30_000;
 const MAX_LOCK_MS: i64 = 3_600_000;
+/// Wrong tries are forgotten after this long without one.
+const FORGET_AFTER_MS: i64 = 3_600_000;
 
 pub struct Profiles {
     data: DataDir,
@@ -76,34 +78,34 @@ impl Profiles {
         Ok(())
     }
 
-    /// Open a hidden Profile by name and PIN. Every failure looks the same ("wrong PIN"), so
-    /// this doesn't reveal whether a hidden Profile by that name exists.
-    pub fn unlock_hidden(&self, name: &str, pin: &str) -> Result<Profile> {
+    /// Open hidden Profiles by PIN alone: every hidden Profile that PIN opens (usually one).
+    /// All of them are checked (plus a dummy when there are none), so neither the answer nor
+    /// the time taken says how many exist. PINs aren't required to differ between hidden
+    /// Profiles: refusing a duplicate would tell someone that PIN opens another Profile.
+    pub fn unlock_hidden(&self, pin: &str) -> Result<Vec<Profile>> {
         self.check_lock()?;
-        let found = self.list()?.into_iter().find(|p| p.hidden && p.name.eq_ignore_ascii_case(name.trim()));
-        let ok = match &found {
-            Some(p) => self.pin_matches(p.id, pin)?,
-            None => {
-                // Spend the same time as a real check.
-                let _ = hash_pin("000000");
-                false
-            }
-        };
-        self.record_try(ok)?;
-        match found {
-            Some(p) if ok => Ok(p),
-            _ => Err(Error::WrongPin),
+        let hidden: Vec<Profile> = self.list()?.into_iter().filter(|p| p.hidden).collect();
+        if hidden.is_empty() {
+            let _ = hash_pin("000000");
         }
+        let mut found = Vec::new();
+        for p in hidden {
+            if self.pin_matches(p.id, pin)? {
+                found.push(p);
+            }
+        }
+        self.record_try(!found.is_empty())?;
+        if found.is_empty() { Err(Error::WrongPin) } else { Ok(found) }
     }
 
     /// Seconds left before PIN entry unlocks again, if it's locked.
     pub fn locked_for(&self) -> Result<Option<u64>> {
-        let until: i64 = self
+        let (failures, until): (i64, i64) = self
             .db
-            .query_row("SELECT locked_until FROM pin_guard WHERE id = 1", [], |r| r.get(0))
+            .query_row("SELECT failures, locked_until FROM pin_guard WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
-            .unwrap_or(0);
-        let left = until - now_millis();
+            .unwrap_or((0, 0));
+        let left = if failures >= FREE_TRIES { until - now_millis() } else { 0 };
         Ok((left > 0).then(|| (left as u64).div_ceil(1000)))
     }
 
@@ -119,13 +121,19 @@ impl Profiles {
             self.db.execute("DELETE FROM pin_guard", [])?;
             return Ok(());
         }
-        let failures: i64 =
-            self.db.query_row("SELECT failures FROM pin_guard WHERE id = 1", [], |r| r.get(0)).optional()?.unwrap_or(0) + 1;
+        let now = now_millis();
+        let (failures, until): (i64, i64) = self
+            .db
+            .query_row("SELECT failures, locked_until FROM pin_guard WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .unwrap_or((0, 0));
+        // `locked_until` is the end of the lock, or the last wrong try when not locked. An hour
+        // after that with no wrong tries, start counting again from zero.
+        let failures = if now - until > FORGET_AFTER_MS { 1 } else { failures + 1 };
         let until = if failures >= FREE_TRIES {
-            let lock = (FIRST_LOCK_MS << (failures - FREE_TRIES).min(10)).min(MAX_LOCK_MS);
-            now_millis() + lock
+            now + (FIRST_LOCK_MS << (failures - FREE_TRIES).min(10)).min(MAX_LOCK_MS)
         } else {
-            0
+            now
         };
         self.db.execute(
             "INSERT OR REPLACE INTO pin_guard (id, failures, locked_until) VALUES (1, ?1, ?2)",
@@ -305,13 +313,21 @@ mod tests {
         p.set_hidden(me.id, true).unwrap();
         assert!(matches!(p.set_pin(me.id, None), Err(Error::HiddenNeedsPin)));
         assert_eq!(p.visible().unwrap().iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Open"]);
-        assert_eq!(p.unlock_hidden("secret", "482913").unwrap().id, me.id);
-        // Unknown names and wrong PINs look alike, and three of them lock PIN entry.
-        assert!(matches!(p.unlock_hidden("Nobody", "482913"), Err(Error::WrongPin)));
-        assert!(matches!(p.unlock_hidden("Secret", "111111"), Err(Error::WrongPin)));
-        assert!(matches!(p.verify_pin(me.id, "222222"), Err(Error::WrongPin)));
-        assert!(matches!(p.unlock_hidden("Secret", "482913"), Err(Error::TooManyTries(s)) if s > 20));
+        assert_eq!(p.unlock_hidden("482913").unwrap(), [p.get(me.id).unwrap()]);
+        // Same PIN on two hidden Profiles: both come back, to choose from.
+        let two = p.create("Two", Some("482913")).unwrap();
+        p.set_hidden(two.id, true).unwrap();
+        assert_eq!(p.unlock_hidden("482913").unwrap().len(), 2);
+        // Three wrong PINs lock PIN entry, even for the right one.
+        assert!(matches!(p.unlock_hidden("111111"), Err(Error::WrongPin)));
+        assert!(matches!(p.unlock_hidden("222222"), Err(Error::WrongPin)));
+        assert!(matches!(p.verify_pin(me.id, "333333"), Err(Error::WrongPin)));
+        assert!(matches!(p.unlock_hidden("482913"), Err(Error::TooManyTries(s)) if s > 20));
         assert!(p.locked_for().unwrap().is_some());
+        // An hour after the lock ends, one wrong try doesn't lock again.
+        p.db.execute("UPDATE pin_guard SET locked_until = ?1", [now_millis() - FORGET_AFTER_MS - 1]).unwrap();
+        assert!(matches!(p.unlock_hidden("999999"), Err(Error::WrongPin)));
+        assert!(p.locked_for().unwrap().is_none());
     }
 
     #[test]
