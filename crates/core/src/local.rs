@@ -24,7 +24,12 @@ pub enum Kind {
     Cbz,
     /// A folder of images.
     Folder,
+    /// RAR comic.
     Cbr,
+    /// 7-Zip comic.
+    Cb7,
+    /// TAR comic.
+    Cbt,
     Pdf,
     Epub,
 }
@@ -35,6 +40,8 @@ impl Kind {
             Kind::Cbz => "cbz",
             Kind::Folder => "folder",
             Kind::Cbr => "cbr",
+            Kind::Cb7 => "cb7",
+            Kind::Cbt => "cbt",
             Kind::Pdf => "pdf",
             Kind::Epub => "epub",
         }
@@ -45,6 +52,8 @@ impl Kind {
             "cbz" => Kind::Cbz,
             "folder" => Kind::Folder,
             "cbr" => Kind::Cbr,
+            "cb7" => Kind::Cb7,
+            "cbt" => Kind::Cbt,
             "pdf" => Kind::Pdf,
             "epub" => Kind::Epub,
             _ => return None,
@@ -56,6 +65,8 @@ impl Kind {
         Some(match ext.as_str() {
             "cbz" | "zip" => Kind::Cbz,
             "cbr" | "rar" => Kind::Cbr,
+            "cb7" | "7z" => Kind::Cb7,
+            "cbt" => Kind::Cbt,
             "pdf" => Kind::Pdf,
             "epub" => Kind::Epub,
             _ => return None,

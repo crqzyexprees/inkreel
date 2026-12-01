@@ -1,7 +1,9 @@
-//! Comic files read from disk: CBZ (also used for Downloads), image folders, PDF and EPUB comics.
+//! Comic files read from disk: CBZ (also used for Downloads), image folders, CBR/CB7/CBT, PDF and
+//! EPUB comics.
 //! Each book lists its pages by name; the reader and the cover loader ask for pages by that name.
 //! All functions except [`Book::prepare`] block, so call them from `spawn_blocking`.
 
+pub mod archive;
 pub mod epub;
 pub mod pdf;
 
@@ -15,6 +17,8 @@ use crate::pages::{self, DecodedPage};
 pub enum Book {
     Cbz(PathBuf),
     Folder(PathBuf),
+    /// CBR, CB7 or CBT (unpacked through libarchive).
+    Archive(PathBuf),
     Pdf(PathBuf),
     Epub(PathBuf),
 }
@@ -29,7 +33,7 @@ impl Book {
             Kind::Epub => Book::Epub(p),
             // Many .cbr files are really ZIPs with the wrong extension; those open like a CBZ.
             Kind::Cbr if is_zip(&p) => Book::Cbz(p),
-            Kind::Cbr => return Err("Opening RAR-compressed CBR files is coming soon".into()),
+            Kind::Cbr | Kind::Cb7 | Kind::Cbt => Book::Archive(p),
         })
     }
 
@@ -46,6 +50,7 @@ impl Book {
         match self {
             Book::Cbz(p) => crate::downloads::cbz_pages(p),
             Book::Folder(p) => crate::screens::local::folder_pages(p),
+            Book::Archive(p) => archive::pages(p),
             Book::Pdf(p) => Ok((1..=pdf::page_count(p)?).map(|i| i.to_string()).collect()),
             Book::Epub(p) => epub::pages(p),
         }
@@ -61,8 +66,10 @@ impl Book {
 
     /// The first page as an image (for covers).
     pub fn first_page(&self, width: u32) -> Result<image::DynamicImage, String> {
-        if let Book::Pdf(p) = self {
-            return pdf::render(p, 0, width);
+        match self {
+            Book::Pdf(p) => return pdf::render(p, 0, width),
+            Book::Archive(p) => return image::load_from_memory(&archive::first_page(p)?).map_err(|e| format!("bad cover image: {e}")),
+            _ => {}
         }
         let first = self.pages()?.into_iter().next().ok_or("this book has no pages")?;
         image::load_from_memory(&self.raw(&first)?).map_err(|e| format!("bad cover image: {e}"))
@@ -71,6 +78,7 @@ impl Book {
     fn raw(&self, name: &str) -> Result<Vec<u8>, String> {
         match self {
             Book::Cbz(p) | Book::Epub(p) => crate::downloads::cbz_read(p, name),
+            Book::Archive(p) => archive::read(p, name),
             Book::Folder(dir) => std::fs::read(dir.join(name)).map_err(|e| format!("couldn't read {name}: {e}")),
             Book::Pdf(_) => Err("PDF pages are rendered, not read".into()),
         }

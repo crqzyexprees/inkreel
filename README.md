@@ -11,7 +11,7 @@ A fast desktop manga reader for Linux that uses [Mihon](https://mihon.app)'s sou
 - **Extensions**: add Extension Repos, install, update and uninstall Mihon extensions, browse and search Sources.
 - **Reader**: Mihon's five Reading Modes, keyboard and mouse controls, zoom, fullscreen, offline re-reading of recent chapters.
 - **Downloads**: chapters saved as CBZ with `ComicInfo.xml`.
-- **Local Library**: read your own CBZ/ZIP, image folders, PDF and EPUB comics where they are. Inkreel never moves or edits them.
+- **Local Library**: read your own CBZ/ZIP, CBR, CB7, CBT, image folders, PDF and EPUB comics where they are. Inkreel never moves or edits them.
 - **Library Update** and **Stats**, including Reading Time.
 
 ## How it works
@@ -20,7 +20,7 @@ The app is Rust ([iced](https://iced.rs)). Mihon extensions are Android/JVM code
 
 ## Building
 
-Needs Rust (2024 edition), Java 21+ on the `PATH`, and `dav1d` (Fedora: `dav1d-devel`, Debian/Ubuntu: `libdav1d-dev`) for AVIF pages.
+Needs Rust (2024 edition), Java 21+ on the `PATH`, plus `dav1d` and `libarchive` development packages (Fedora: `dav1d-devel libarchive-devel`; Debian/Ubuntu: `libdav1d-dev libarchive-dev`).
 
 ```sh
 cargo run --release
@@ -32,4 +32,4 @@ Useful environment variables: `INKREEL_DATA_DIR`, `INKREEL_JAVA`, `INKREEL_SUWAY
 
 ## License
 
-[Apache-2.0](LICENSE). Bundled or downloaded components keep their own licences (Suwayomi-Server: MPL-2.0; PDFium: BSD-3-Clause).
+[Apache-2.0](LICENSE). Bundled or downloaded components keep their own licences (Suwayomi-Server: MPL-2.0; PDFium: BSD-3-Clause; libarchive: BSD-2-Clause).

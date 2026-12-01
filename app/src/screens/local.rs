@@ -98,7 +98,7 @@ impl App {
                                 .unwrap_or_default()
                         } else {
                             d.set_title("Add comics to the Local Library")
-                                .add_filter("Comics", &["cbz", "zip", "cbr", "rar", "pdf", "epub"])
+                                .add_filter("Comics", &["cbz", "zip", "cbr", "rar", "cb7", "7z", "cbt", "pdf", "epub"])
                                 .pick_files()
                                 .await
                                 .map(|v| v.into_iter().map(|f| f.path().to_path_buf()).collect())
@@ -367,6 +367,8 @@ fn kind_label(k: Kind) -> &'static str {
         Kind::Cbz => "CBZ",
         Kind::Folder => "Image folder",
         Kind::Cbr => "CBR",
+        Kind::Cb7 => "CB7",
+        Kind::Cbt => "CBT",
         Kind::Pdf => "PDF",
         Kind::Epub => "EPUB",
     }
