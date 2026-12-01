@@ -205,7 +205,8 @@ impl App {
         let mut subs = vec![
             event::listen_with(|e, _status, id| match &e {
                 iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(*m)),
-                iced::Event::Keyboard(keyboard::Event::KeyPressed { .. })
+                iced::Event::Keyboard(keyboard::Event::KeyPressed { .. } | keyboard::Event::KeyReleased { .. })
+                | iced::Event::Window(window::Event::Unfocused)
                 | iced::Event::Window(window::Event::Resized(_))
                 | iced::Event::Window(window::Event::Opened { .. }) => Some(Message::Event(e, id)),
                 _ => None,
@@ -243,6 +244,7 @@ impl App {
     /// Anything moving on screen right now (drives the frame subscription).
     fn animating(&self, now: Instant) -> bool {
         self.fx.animating(now)
+            || matches!(&self.screen, Screen::Reader(r) if r.gliding())
             || self.session.as_ref().is_some_and(|s| {
                 s.covers.values().any(|c| matches!(c, CoverState::Ready(_, t) if now.saturating_duration_since(*t) < crate::fx::COVER_FADE))
             })
@@ -347,7 +349,10 @@ impl App {
 
     fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Frame => Task::none(),
+            Message::Frame => match &mut self.screen {
+                Screen::Reader(r) if r.gliding() => r.glide_frame(self.window),
+                _ => Task::none(),
+            },
             Message::Hover(key, on) => {
                 self.fx.hover(key, on, Instant::now());
                 Task::none()
@@ -362,7 +367,7 @@ impl App {
                             r.save_progress(&s.store);
                         }
                         let runner = s.runner.clone();
-                        Task::perform(async move { runner.stop().await }, |_| Message::RunnerStopped)
+                        Task::perform(async move { runner.stop_without_waiting().await }, |_| Message::RunnerStopped)
                     }
                     None => Task::none(),
                 };
@@ -524,6 +529,18 @@ impl App {
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 if let Screen::Reader(_) = self.screen {
                     return self.update_reader(reader::Msg::Key(key, modifiers));
+                }
+                Task::none()
+            }
+            iced::Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) => {
+                if let Screen::Reader(_) = self.screen {
+                    return self.update_reader(reader::Msg::KeyUp(key));
+                }
+                Task::none()
+            }
+            iced::Event::Window(window::Event::Unfocused) => {
+                if let Screen::Reader(_) = self.screen {
+                    return self.update_reader(reader::Msg::Unfocused);
                 }
                 Task::none()
             }

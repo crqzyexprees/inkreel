@@ -18,6 +18,10 @@ Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/
 
 **UI refresh** (2026-12-01, user asked for a modern look with animations): own theme + widget styles in `app/src/ui.rs` (dark, coral "ink" accent, rounded surfaces; screens use `ui::primary/secondary/ghost/chip/text_input/select`, not iced's stock styles). Motion in `app/src/fx.rs`: sliding tab highlight, screens fade/lift in, covers fade in on load and zoom on hover, toast slides up; a frame subscription runs only while something moves. **Home** (`screens/home.rs`) is where a Profile opens and where the Inkreel wordmark leads: Continue reading (resume straight into the next chapter), New chapters, On your computer (Local). Verified by screenshots with the demo backup.
 
+**Reader comfort** (2026-12-01, user request): in Webtoon / Continuous vertical, holding ↓/↑ glides continuously (eases up to ~1.6 screens/s, stops on release or focus loss), taps nudge smoothly, Page Down/Space glide a screen. Pages **fill the window width** by default (no side bands, like Tachimanga) with a "Fill width" chip in the reader bar (Profile setting `reader_fill_width`). Paged modes still fit the whole page.
+
+**Closing fix**: closing no longer waits for a runner that is downloading or starting (it used to hang until the ~100 MB engine download finished); on Linux Java gets `PR_SET_PDEATHSIG` so it can never outlive Inkreel. Verified: close during download → exits, `.part` kept; close during Java boot → exits in ~3 s, no Java left.
+
 **App update check**: `app/src/app_update.rs` asks GitHub Releases on launch (banner + "Download page", Settings toggle). Dormant until `RELEASES_REPO` is set.
 
 ## Next step (resume here) ▶️

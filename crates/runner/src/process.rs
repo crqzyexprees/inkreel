@@ -63,6 +63,18 @@ impl Runner {
         .stdout(log.try_clone()?)
         .stderr(log)
         .kill_on_drop(true);
+        // If Inkreel exits without a clean stop (crash, or closed while the runner was still
+        // starting), the kernel ends Java too, so it never lingers holding memory and a port.
+        // The signal follows the spawning thread; this runs on a long-lived runtime worker.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
 
         let mut child = cmd.spawn().map_err(|e| Error::StartFailed(e.to_string()))?;
         let client = Client::new(format!("http://127.0.0.1:{port}"))?;

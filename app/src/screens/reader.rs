@@ -73,7 +73,26 @@ pub struct State {
     /// Set when reading from the Local Library.
     pub local: Option<LocalCtx>,
     strip_offset: f32,
+    /// Scrolling modes: pages fill the window width (no dark side bands) or stay comfortable-narrow.
+    pub fill_width: bool,
+    /// Smooth keyboard scrolling in the scrolling modes.
+    glide: Glide,
 }
+
+/// Arrow keys held down scroll continuously (easing up to speed); Page Down / Space glide a
+/// screenful instead of jumping. Driven by display frames while active.
+#[derive(Default)]
+struct Glide {
+    /// -1 up, 1 down, 0 not held.
+    dir: f32,
+    held_since: Option<Instant>,
+    /// Distance still to travel from Page Down / Space / taps.
+    pending: f32,
+    last_frame: Option<Instant>,
+}
+
+/// Profile setting: "1" (default) = scrolling modes fill the width.
+pub const FILL_WIDTH_KEY: &str = "reader_fill_width";
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -89,6 +108,10 @@ pub enum Msg {
     NextChapter,
     PrevChapter,
     Retry,
+    KeyUp(keyboard::Key),
+    ToggleFillWidth,
+    /// The window lost focus: stop any held-key scrolling.
+    Unfocused,
 }
 
 impl State {
@@ -112,7 +135,10 @@ impl State {
             .cloned()
             .expect("chapter belongs to this manga");
         let cache_dir = s.store.covers_dir().parent().expect("profile dir").join("pages");
+        let fill_width = s.store.setting(FILL_WIDTH_KEY).ok().flatten().as_deref() != Some("0");
         let state = Self {
+            fill_width,
+            glide: Glide::default(),
             manga,
             chapter,
             mode,
@@ -126,7 +152,7 @@ impl State {
             generation: rand_generation(),
             scroll: Id::unique(),
             zoom: 1.0,
-            decode_width: decode_width(mode, window),
+            decode_width: decode_width(mode, window, fill_width),
             cache_dir,
             archive: None,
             local: None,
@@ -371,14 +397,65 @@ impl State {
     }
 
     fn strip_width(&self, window: Size) -> f32 {
-        (900.0 * self.zoom).min(window.width - 24.0).max(200.0)
+        let base = if self.fill_width { window.width } else { 900.0 };
+        (base * self.zoom).min(window.width).max(200.0)
+    }
+
+    pub fn gliding(&self) -> bool {
+        self.glide.dir != 0.0 || self.glide.pending.abs() > 0.5
+    }
+
+    /// One display frame of smooth scrolling.
+    pub fn glide_frame(&mut self, window: Size) -> Task<Message> {
+        let now = Instant::now();
+        let g = &mut self.glide;
+        let dt = g.last_frame.map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32()).min(0.05);
+        g.last_frame = Some(now);
+        let mut dy = 0.0;
+        if g.dir != 0.0 {
+            // Starts gently, reaches full speed (about 1.6 screens a second) in a third of a second.
+            let held = g.held_since.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+            let speed = window.height * (0.7 + 0.9 * (held / 0.33).min(1.0));
+            dy += g.dir * speed * dt;
+        }
+        if g.pending != 0.0 {
+            let take = g.pending * (1.0 - (-dt * 11.0).exp());
+            g.pending -= take;
+            dy += take;
+            if g.pending.abs() < 0.5 {
+                dy += g.pending;
+                g.pending = 0.0;
+            }
+        }
+        if !self.gliding() {
+            self.glide.last_frame = None;
+        }
+        if dy == 0.0 {
+            return Task::none();
+        }
+        operation::scroll_by(self.scroll.clone(), scrollable::AbsoluteOffset { x: 0.0, y: dy })
+    }
+
+    fn hold(&mut self, dir: f32, window: Size) {
+        if self.glide.dir != dir {
+            self.glide.dir = dir;
+            self.glide.held_since = Some(Instant::now());
+            // A quick tap still moves a little.
+            self.glide.pending += dir * window.height * 0.08;
+        }
     }
 }
 
-fn decode_width(mode: ReadingMode, window: Size) -> u32 {
+fn decode_width(mode: ReadingMode, window: Size, fill_width: bool) -> u32 {
     // Decode near display size: big enough to stay sharp, small enough to keep memory low.
-    let w = if mode.is_paged() { window.width.max(window.height) } else { 900.0_f32.min(window.width) };
-    (w * 1.25).clamp(600.0, 2400.0) as u32
+    let w = if mode.is_paged() {
+        window.width.max(window.height)
+    } else if fill_width {
+        window.width
+    } else {
+        900.0_f32.min(window.width)
+    };
+    (w * 1.25).clamp(600.0, 3000.0) as u32
 }
 
 fn rand_generation() -> u64 {
@@ -492,7 +569,7 @@ impl App {
                     }
                 }
                 state.manga.entry.viewer_flags = flags;
-                state.decode_width = decode_width(mode, window);
+                state.decode_width = decode_width(mode, window, state.fill_width);
                 for slot in &mut state.slots {
                     if let Slot::Ready(p) = slot {
                         *slot = Slot::Evicted { width: p.width, height: p.height };
@@ -500,6 +577,29 @@ impl App {
                 }
                 return state.window_around();
             }
+            Msg::ToggleFillWidth => {
+                state.fill_width = !state.fill_width;
+                let _ = s.store.set_setting(FILL_WIDTH_KEY, if state.fill_width { "1" } else { "0" });
+                state.decode_width = decode_width(state.mode, window, state.fill_width);
+                for slot in &mut state.slots {
+                    if let Slot::Ready(p) = slot {
+                        *slot = Slot::Evicted { width: p.width, height: p.height };
+                    }
+                }
+                return state.window_around();
+            }
+            Msg::KeyUp(key) => {
+                use keyboard::key::Named;
+                let dir = match key.as_ref() {
+                    keyboard::Key::Named(Named::ArrowDown) => 1.0,
+                    keyboard::Key::Named(Named::ArrowUp) => -1.0,
+                    _ => return Task::none(),
+                };
+                if state.glide.dir == dir {
+                    state.glide.dir = 0.0;
+                }
+            }
+            Msg::Unfocused => state.glide.dir = 0.0,
             Msg::Back => {
                 state.leave(&s.store);
                 let fullscreen = if self.fullscreen { self.set_fullscreen(false) } else { Task::none() };
@@ -593,7 +693,6 @@ impl App {
         let paged = state.mode.is_paged();
         let scroll = state.scroll.clone();
         let step = window.height * 0.85;
-        let by = |dy: f32| operation::scroll_by(scroll.clone(), scrollable::AbsoluteOffset { x: 0.0, y: dy });
         match key.as_ref() {
             keyboard::Key::Named(Named::Escape) => {
                 if self.fullscreen {
@@ -616,12 +715,10 @@ impl App {
             keyboard::Key::Named(Named::ArrowLeft) if paged => return self.turn(if rtl { 1 } else { -1 }),
             keyboard::Key::Named(Named::ArrowDown | Named::PageDown | Named::Space) if paged => return self.turn(1),
             keyboard::Key::Named(Named::ArrowUp | Named::PageUp | Named::Backspace) if paged => return self.turn(-1),
-            keyboard::Key::Named(Named::ArrowDown) => return by(window.height * 0.25),
-            keyboard::Key::Named(Named::ArrowUp) => return by(-window.height * 0.25),
-            keyboard::Key::Named(Named::PageDown | Named::Space) => {
-                return by(if mods.shift() { -step } else { step });
-            }
-            keyboard::Key::Named(Named::PageUp) => return by(-step),
+            keyboard::Key::Named(Named::ArrowDown) => state.hold(1.0, window),
+            keyboard::Key::Named(Named::ArrowUp) => state.hold(-1.0, window),
+            keyboard::Key::Named(Named::PageDown | Named::Space) => state.glide.pending += if mods.shift() { -step } else { step },
+            keyboard::Key::Named(Named::PageUp) => state.glide.pending -= step,
             keyboard::Key::Named(Named::ArrowRight) => return self.update_reader(Msg::NextChapter),
             keyboard::Key::Named(Named::ArrowLeft) => return self.update_reader(Msg::PrevChapter),
             keyboard::Key::Named(Named::Home) if !paged => {
@@ -668,6 +765,7 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, 
             } else {
                 format!("{} / {}", state.current + 1, state.slots.len())
             }),
+            fill_toggle(state),
             pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Reader(Msg::Mode(m))).style(ui::select).text_size(13),
             button(text("Prev chapter").size(13))
                 .on_press_maybe(state.older_chapter().map(|_| Message::Reader(Msg::PrevChapter)))
@@ -686,6 +784,18 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, 
         .width(Length::Fill)
         .height(Length::Fill)
         .style(|_| container::Style { background: Some(iced::Color::from_rgb8(14, 14, 18).into()), ..Default::default() })
+        .into()
+}
+
+/// "Fill width" chip, shown in the scrolling modes.
+fn fill_toggle<'a>(state: &'a State) -> Element<'a, Message> {
+    if state.mode.is_paged() {
+        return space().width(0).into();
+    }
+    button(text("Fill width").size(13))
+        .on_press(Message::Reader(Msg::ToggleFillWidth))
+        .padding([5, 12])
+        .style(ui::chip(state.fill_width))
         .into()
 }
 

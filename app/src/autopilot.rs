@@ -9,7 +9,8 @@
 //!   nav home|library|local|browse|extensions|stats|settings
 //!   open <title substring>        open a Library manga
 //!   read                          Continue reading
-//!   key <name>                    send a key to the reader (right, left, down, space, f, escape…)
+//!   key <name>                    tap a key in the reader (right, left, down, space, f, escape…)
+//!   keydown|keyup <name>          hold / release a key (smooth scrolling)
 //!   mode <ltr|rtl|vertical|webtoon|continuous>   switch the reader's Reading Mode
 //!   download next5|unread|all|delete             bulk Downloads on the open manga
 //!   set <key>=<value>             write a Profile setting
@@ -197,7 +198,7 @@ impl App {
                 ap_wait(self, Wait::Pages);
                 self.update_manga(manga::Msg::Continue)
             }
-            "key" => {
+            "key" | "keydown" | "keyup" => {
                 use keyboard::key::Named;
                 let key = match arg.as_str() {
                     "right" => keyboard::Key::Named(Named::ArrowRight),
@@ -210,7 +211,15 @@ impl App {
                     "end" => keyboard::Key::Named(Named::End),
                     other => keyboard::Key::Character(other.into()),
                 };
-                self.update_reader(reader::Msg::Key(key, keyboard::Modifiers::default()))
+                match cmd {
+                    "keyup" => self.update_reader(reader::Msg::KeyUp(key)),
+                    "keydown" => self.update_reader(reader::Msg::Key(key, keyboard::Modifiers::default())),
+                    // A tap: press and release.
+                    _ => {
+                        let press = self.update_reader(reader::Msg::Key(key.clone(), keyboard::Modifiers::default()));
+                        Task::batch([press, self.update_reader(reader::Msg::KeyUp(key))])
+                    }
+                }
             }
             "mode" => match crate::mode::ReadingMode::from_key(&arg) {
                 Some(m) => {
