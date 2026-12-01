@@ -20,10 +20,10 @@ Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/
 
 ## Next step (resume here) ▶️
 
+Repo: **https://github.com/crqzyexprees/inkreel** (public, created 2026-12-01; CI builds + tests on Ubuntu 24.04). `RELEASES_REPO` is set, so the update check is live once a Release exists.
+
 Waiting on the user for:
-1. **GitHub repo name** → set `RELEASES_REPO` in `app/src/app_update.rs`.
-2. **CBR**: `unrar` crate (UnRAR licence: freeware, not OSI, not copyleft) vs libarchive (BSD, system lib on Linux, must bundle on Windows) vs skip CBR.
-4. **First git commit** (nothing committed yet).
+- **CBR (RAR) support**: `unrar` crate (UnRAR licence: freeware, not OSI) vs libarchive (BSD; system lib on Linux, bundle on Windows) vs skip. CBR files that are really ZIPs (common) already open.
 
 Can build without input: EPUB novels (foliate-js + wry pop-out), AppImage packaging (jlink runtime; bundle `libpdfium.so` + its licence next to the binary).
 
