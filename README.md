@@ -20,7 +20,7 @@ The app is Rust ([iced](https://iced.rs)). Mihon extensions are Android/JVM code
 
 ## Building
 
-Needs Rust (2024 edition) and Java 21+ on the `PATH`.
+Needs Rust (2024 edition), Java 21+ on the `PATH`, and `dav1d` (Fedora: `dav1d-devel`, Debian/Ubuntu: `libdav1d-dev`) for AVIF pages.
 
 ```sh
 cargo run --release

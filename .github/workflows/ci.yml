@@ -15,6 +15,6 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: System libraries
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libdav1d-dev pkg-config
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
