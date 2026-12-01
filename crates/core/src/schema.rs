@@ -154,6 +154,22 @@ CREATE TABLE IF NOT EXISTS local_hidden (
     path  TEXT PRIMARY KEY
 );
 
+-- Page bookmarks (Inkreel only; Mihon Backups have no page bookmarks).
+-- kind: 'chapter' (target = chapter.id) or 'local' (target = local_item.id).
+CREATE TABLE IF NOT EXISTS page_bookmark (
+    kind        TEXT NOT NULL,
+    target      INTEGER NOT NULL,
+    page        INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL,
+    PRIMARY KEY (kind, target, page)
+);
+
+-- How many pages a chapter has, learned when it was opened (for per-chapter progress).
+CREATE TABLE IF NOT EXISTS chapter_pages (
+    chapter_id  INTEGER PRIMARY KEY REFERENCES chapter(id) ON DELETE CASCADE,
+    pages       INTEGER NOT NULL
+);
+
 -- Local Reading Time by content, kept after the item is removed (Stats).
 CREATE TABLE IF NOT EXISTS local_reading (
     fingerprint    TEXT PRIMARY KEY,

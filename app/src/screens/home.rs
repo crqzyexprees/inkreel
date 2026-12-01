@@ -19,6 +19,8 @@ pub struct Resume {
     pub next: ChapterInfo,
     pub read: usize,
     pub total: usize,
+    /// Pages in `next`, if it has been opened or downloaded before.
+    pub pages: Option<i64>,
 }
 
 #[derive(Default)]
@@ -40,7 +42,8 @@ impl State {
                 // Chapters are newest first; continue from the oldest unread one.
                 let next = chapters.iter().rev().find(|c| !c.read)?.clone();
                 let read = chapters.iter().filter(|c| c.read).count();
-                Some(Resume { total: chapters.len(), read, next, entry })
+                let pages = store.chapter_page_counts(entry.id).ok().and_then(|m| m.get(&next.id).copied());
+                Some(Resume { total: chapters.len(), read, next, entry, pages })
             })
             .take(12)
             .collect();
@@ -141,14 +144,24 @@ fn resume_card<'a>(s: &'a Session, fx: &'a crate::fx::Fx, r: &'a Resume) -> Elem
     let key = CoverKey::Manga(r.entry.id);
     let now = iced::time::Instant::now();
     let cover = container(library::cover_image(s.cover(key), &r.entry.title, fx.zoom(key, now))).width(104).height(156);
-    let pct = if r.total > 0 { r.read as f32 / r.total as f32 } else { 0.0 };
+    let chapter_frac = chapter_fraction(r.next.last_page_read, r.pages);
+    let pct = if r.total > 0 { (r.read as f32 + chapter_frac) / r.total as f32 } else { 0.0 };
+    let page_line = match r.pages {
+        Some(n) if r.next.last_page_read > 0 => format!("Page {} of {n}", r.next.last_page_read + 1),
+        Some(n) => format!("{n} pages · not started"),
+        None if r.next.last_page_read > 0 => format!("On page {}", r.next.last_page_read + 1),
+        None => "Not started".to_owned(),
+    };
     let info = column![
         ui::card_title(&r.entry.title),
         ui::muted(format!("Next: {}", r.next.name)).wrapping(text::Wrapping::None),
+        space().height(4),
+        row![ui::muted(page_line).size(12), space().width(Length::Fill)],
+        chapter_progress(chapter_frac),
         space().height(Length::Fill),
         progress(pct),
         row![
-            ui::muted(format!("{} of {} read", r.read, r.total)).size(12),
+            ui::muted(format!("{} of {} chapters", r.read, r.total)).size(12),
             space().width(Length::Fill),
             container(text("Resume").size(13)).padding([6, 14]).style(|_| iced::widget::container::Style {
                 background: Some(ui::ACCENT.into()),
@@ -201,29 +214,52 @@ fn local_card<'a>(s: &'a Session, fx: &'a crate::fx::Fx, item: &'a LocalItem) ->
     .into()
 }
 
+/// How far into a chapter (0..1) from the saved page and the page count, if known.
+pub fn chapter_fraction(last_page_read: i64, pages: Option<i64>) -> f32 {
+    match pages {
+        Some(n) if n > 0 && last_page_read > 0 => ((last_page_read + 1) as f32 / n as f32).min(1.0),
+        _ => 0.0,
+    }
+}
+
 /// A thin rounded progress bar (0..=1).
 pub fn progress<'a>(fraction: f32) -> Element<'a, Message> {
+    progress_bar(fraction, ui::ACCENT, 4.0)
+}
+
+/// The chapter-level bar: thinner and softer than the manga-level one.
+pub fn chapter_progress<'a>(fraction: f32) -> Element<'a, Message> {
+    progress_bar(fraction, CHAPTER_BAR, 3.0)
+}
+
+/// Colour of the within-a-chapter bars.
+pub const CHAPTER_BAR: iced::Color = iced::Color::from_rgb(0.98, 0.70, 0.40);
+
+fn progress_bar<'a>(fraction: f32, color: iced::Color, height: f32) -> Element<'a, Message> {
     let fraction = fraction.clamp(0.0, 1.0);
     let track = |_: &iced::Theme| iced::widget::container::Style {
         background: Some(iced::Color::WHITE.scale_alpha(0.1).into()),
         border: iced::Border { radius: 999.0.into(), ..Default::default() },
         ..Default::default()
     };
-    let fill = |_: &iced::Theme| iced::widget::container::Style {
-        background: Some(ui::ACCENT.into()),
+    let fill = move |_: &iced::Theme| iced::widget::container::Style {
+        background: Some(color.into()),
         border: iced::Border { radius: 999.0.into(), ..Default::default() },
         ..Default::default()
     };
     let filled = (fraction * 1000.0).round() as u16;
     container(
         row![
-            container(space()).width(Length::FillPortion(filled.max(1))).height(4).style(fill),
+            container(space()).width(Length::FillPortion(filled.max(1))).height(height).style(move |t: &iced::Theme| {
+                // Nothing read yet: no sliver of colour.
+                if filled == 0 { iced::widget::container::Style::default() } else { fill(t) }
+            }),
             space().width(Length::FillPortion(1000 - filled.min(999))),
         ]
         .width(Length::Fill),
     )
     .width(Length::Fill)
-    .height(4)
+    .height(height)
     .style(track)
     .into()
 }

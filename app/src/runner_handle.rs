@@ -67,13 +67,13 @@ impl RunnerHandle {
         Ok(client)
     }
 
-    /// Stop if the runner is idle; if it is still downloading or starting, don't wait for that
-    /// (the download resumes next launch, and Java exits with Inkreel on its own).
-    pub async fn stop_without_waiting(&self) {
+    /// For quitting: signal the runner to stop without waiting for it. If it is still
+    /// downloading or starting, leave it (the download resumes next launch, and on Linux Java
+    /// ends with Inkreel).
+    pub fn stop_on_exit(&self) {
         let Ok(mut guard) = self.inner.try_lock() else { return };
         if let Some(runner) = guard.take() {
-            drop(guard);
-            runner.stop().await;
+            runner.stop_in_background();
         }
     }
 

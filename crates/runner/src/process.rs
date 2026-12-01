@@ -108,6 +108,20 @@ impl Runner {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    /// For quitting: ask the runner to shut down cleanly and return at once; it finishes on
+    /// its own after Inkreel has exited (on Linux it was already told to end with Inkreel).
+    pub fn stop_in_background(mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+            // Dropping the child handle would kill it outright (kill_on_drop) and cut its
+            // clean shutdown short.
+            std::mem::forget(self);
+            return;
+        }
+        let _ = self.child.start_kill();
+    }
+
     /// Ask the runner to shut down cleanly (so its database closes properly), then kill it.
     pub async fn stop(mut self) {
         #[cfg(unix)]

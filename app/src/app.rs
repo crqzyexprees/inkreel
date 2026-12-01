@@ -361,17 +361,15 @@ impl App {
             Message::Tick => self.tick(),
             Message::Event(event, id) => self.on_event(event, id),
             Message::CloseRequested(id) => {
-                let stop = match self.session.take() {
-                    Some(s) => {
-                        if let Screen::Reader(r) = &mut self.screen {
-                            r.save_progress(&s.store);
-                        }
-                        let runner = s.runner.clone();
-                        Task::perform(async move { runner.stop_without_waiting().await }, |_| Message::RunnerStopped)
+                // Close at once: the window used to stay up (showing "No profile open") while
+                // the runner shut down, which looked like the first click hadn't worked.
+                if let Some(s) = &self.session {
+                    if let Screen::Reader(r) = &mut self.screen {
+                        r.save_progress(&s.store);
                     }
-                    None => Task::none(),
-                };
-                stop.chain(window::close(id))
+                    s.runner.stop_on_exit();
+                }
+                window::close(id)
             }
             Message::DismissToast => {
                 self.toast = None;
@@ -691,15 +689,14 @@ impl App {
         };
         // New screens fade up into place.
         let p = self.fx.screen_progress(Instant::now());
-        let body: Element<'_, Message> = if p < 1.0 {
-            let veil = container(space()).width(Length::Fill).height(Length::Fill).style(move |_: &Theme| container::Style {
-                background: Some(ui::BG.scale_alpha(1.0 - p).into()),
-                ..Default::default()
-            });
-            stack![container(body).padding(iced::Padding { top: (1.0 - p) * 14.0, ..Default::default() }), veil].into()
-        } else {
-            body
-        };
+        // Same tree shape whether fading or not, so widget state (scroll positions) survives
+        // the end of the fade.
+        let veil = container(space()).width(Length::Fill).height(Length::Fill).style(move |_: &Theme| container::Style {
+            background: (p < 1.0).then(|| ui::BG.scale_alpha(1.0 - p).into()),
+            ..Default::default()
+        });
+        let body: Element<'_, Message> =
+            stack![container(body).padding(iced::Padding { top: (1.0 - p) * 14.0, ..Default::default() }), veil].into();
         let content: Element<'_, Message> = match (&self.session, self.current_tab()) {
             (Some(s), Some(tab)) => column![self.nav_bar(s, tab), self.app_update_banner(), repo_prompt(s), body].into(),
             _ => body,
@@ -708,7 +705,9 @@ impl App {
     }
 
     fn with_toast<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
-        let Some(t) = &self.toast else { return content };
+        // Always the same layout (a stack), toast or not: swapping the tree shape would reset
+        // widget state underneath, like the reader's scroll position.
+        let Some(t) = &self.toast else { return stack![content, space()].into() };
         let error = t.error;
         let p = self.fx.toast.interpolate(0.0, 1.0, Instant::now());
         let dot = container(space()).width(8).height(8).style(move |_: &Theme| container::Style {

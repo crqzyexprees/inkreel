@@ -20,6 +20,20 @@ Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/
 
 **Reader comfort** (2026-12-01, user request): in Webtoon / Continuous vertical, holding ↓/↑ glides continuously (eases up to ~1.6 screens/s, stops on release or focus loss), taps nudge smoothly, Page Down/Space glide a screen. Pages **fill the window width** by default (no side bands, like Tachimanga) with a "Fill width" chip in the reader bar (Profile setting `reader_fill_width`). Paged modes still fit the whole page.
 
+**Reading progress & bookmarks** (2026-12-01, user request):
+- **Page bookmarks.** Use B or the Bookmark chip in the reader. They're stored in `page_bookmark` and are Inkreel-only: Mihon Backups have no page bookmarks.
+- **Manga page.**
+  - A "Bookmarks" row: click one to open at that page, × to remove it.
+  - A "N of M chapters read" bar plus where you are in the current chapter.
+  - A per-chapter "Page X of Y" bar for chapters you've started.
+- **Home "Continue reading" cards** show a chapter-level bar (orange) above the manga-level one.
+- **Page counts** are learned when a chapter opens (`chapter_pages`) or from Downloads.
+- **Page rail in the reader.** It replaces the scrollbar on the right in every mode. It fills with colour as you read, can be dragged or clicked to move, and has gold bookmark marks and a "page / total" bubble while you use it.
+- **Top-bar slider.** Width % (25–100) in the scrolling modes, with Fill = 100%, saved per Profile in `reader_page_width`. Zoom % (50–300) in the paged modes, with Fit = 100%. Ctrl +/−/0 and Ctrl+wheel do the same.
+- **Bug fixed.** The toast overlay and the screen fade changed the widget tree's shape when they ended, which reset the reader's scroll position (for example, it jumped to the top when a toast went away). Both now keep a constant shape.
+
+**Closing**: the window closes at once. The runner gets SIGTERM and finishes its own clean shutdown afterwards: the handle is leaked so `kill_on_drop` doesn't cut it short, and Linux also has PDEATHSIG. Previously the window sat on "No profile open" for up to 5 s, so people clicked close twice.
+
 **Closing fix**: closing no longer waits for a runner that is downloading or starting (it used to hang until the ~100 MB engine download finished); on Linux Java gets `PR_SET_PDEATHSIG` so it can never outlive Inkreel. Verified: close during download → exits, `.part` kept; close during Java boot → exits in ~3 s, no Java left.
 
 **App update check**: `app/src/app_update.rs` asks GitHub Releases on launch (banner + "Download page", Settings toggle). Dormant until `RELEASES_REPO` is set.

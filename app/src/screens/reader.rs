@@ -6,7 +6,8 @@ use iced::{
     Alignment, Element, Length, Size, Task, Theme, keyboard,
     mouse::ScrollDelta,
     widget::{
-        Id, button, column, container, image, mouse_area, operation, pick_list, row, scrollable, space, stack, text,
+        Id, button, column, container, image, mouse_area, operation, pick_list, row, scrollable, slider, space, stack, text,
+        vertical_slider,
     },
 };
 use inkreel_core::{ChapterInfo, ProfileStore};
@@ -73,8 +74,19 @@ pub struct State {
     /// Set when reading from the Local Library.
     pub local: Option<LocalCtx>,
     strip_offset: f32,
-    /// Scrolling modes: pages fill the window width (no dark side bands) or stay comfortable-narrow.
-    pub fill_width: bool,
+    /// Scrolling modes: page width as a percentage of the window (100 = fill, no side bands).
+    pub width_pct: f32,
+    /// Bookmarked pages of this chapter (0-based, sorted).
+    pub bookmarks: Vec<usize>,
+    /// Open at this page instead of the saved one (from a bookmark).
+    pub start_page: Option<usize>,
+    /// Position in the chapter in pages (2.5 = halfway through the third page), for the page rail.
+    progress: f32,
+    /// Set while the page rail is being dragged.
+    rail_drag: Option<f32>,
+    rail_hover: bool,
+    /// Last seen size of the scrolling view.
+    viewport_h: f32,
     /// Smooth keyboard scrolling in the scrolling modes.
     glide: Glide,
 }
@@ -91,8 +103,16 @@ struct Glide {
     last_frame: Option<Instant>,
 }
 
-/// Profile setting: "1" (default) = scrolling modes fill the width.
+/// Profile setting (older): "0" = scrolling modes used a narrow column.
 pub const FILL_WIDTH_KEY: &str = "reader_fill_width";
+/// Profile setting: page width in the scrolling modes, percent of the window.
+pub const WIDTH_KEY: &str = "reader_page_width";
+/// Page width range in the scrolling modes (percent).
+const MIN_WIDTH: f32 = 25.0;
+/// Height of the reader's top bar.
+const BAR_HEIGHT: f32 = 52.0;
+/// Space under the last page (the "Next chapter" button).
+const FOOTER: f32 = 104.0;
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -109,7 +129,18 @@ pub enum Msg {
     PrevChapter,
     Retry,
     KeyUp(keyboard::Key),
-    ToggleFillWidth,
+    /// Page width in the scrolling modes (percent), while the slider moves.
+    Width(f32),
+    /// The width slider was released: decode pages at the new size if needed.
+    WidthDone,
+    /// Zoom in the paged modes (percent).
+    Zoom(f32),
+    ToggleBookmark,
+    /// The page rail moved to this position (pages from the start).
+    Rail(f32),
+    RailDone,
+    RailHover(bool),
+    RailWheel(ScrollDelta),
     /// The window lost focus: stop any held-key scrolling.
     Unfocused,
 }
@@ -135,9 +166,22 @@ impl State {
             .cloned()
             .expect("chapter belongs to this manga");
         let cache_dir = s.store.covers_dir().parent().expect("profile dir").join("pages");
-        let fill_width = s.store.setting(FILL_WIDTH_KEY).ok().flatten().as_deref() != Some("0");
+        let width_pct = match s.store.setting(WIDTH_KEY).ok().flatten().and_then(|v| v.parse::<f32>().ok()) {
+            Some(v) => v.clamp(MIN_WIDTH, 100.0),
+            // Carried over from the old on/off "Fill width" setting.
+            None if s.store.setting(FILL_WIDTH_KEY).ok().flatten().as_deref() == Some("0") => {
+                (90_000.0 / window.width.max(900.0)).round().clamp(MIN_WIDTH, 100.0)
+            }
+            None => 100.0,
+        };
         let state = Self {
-            fill_width,
+            width_pct,
+            bookmarks: Vec::new(),
+            start_page: None,
+            progress: 0.0,
+            rail_drag: None,
+            rail_hover: false,
+            viewport_h: (window.height - BAR_HEIGHT).max(100.0),
             glide: Glide::default(),
             manga,
             chapter,
@@ -152,7 +196,7 @@ impl State {
             generation: rand_generation(),
             scroll: Id::unique(),
             zoom: 1.0,
-            decode_width: decode_width(mode, window, fill_width),
+            decode_width: decode_width(mode, window, width_pct),
             cache_dir,
             archive: None,
             local: None,
@@ -221,6 +265,8 @@ impl State {
             show_categories: false,
             newest_first: true,
             downloaded: Default::default(),
+            page_counts: Default::default(),
+            bookmarks: Vec::new(),
         };
         let mut state = Self::shell(manga, item_id, mode, s, window);
         state.local = Some(LocalCtx { series: series.to_owned(), back });
@@ -397,8 +443,88 @@ impl State {
     }
 
     fn strip_width(&self, window: Size) -> f32 {
-        let base = if self.fill_width { window.width } else { 900.0 };
-        (base * self.zoom).min(window.width).max(200.0)
+        (window.width * self.width_pct / 100.0).max(200.0)
+    }
+
+    fn gap(&self) -> f32 {
+        if self.mode == ReadingMode::ContinuousVertical { 12.0 } else { 0.0 }
+    }
+
+    /// Top of page `index` in the strip, and the strip's whole height.
+    fn page_top(&self, index: usize, width: f32) -> f32 {
+        self.slots[..index.min(self.slots.len())].iter().map(|sl| self.page_height(sl, width) + self.gap()).sum()
+    }
+
+    fn strip_height(&self, width: f32) -> f32 {
+        self.page_top(self.slots.len(), width) + FOOTER
+    }
+
+    /// The rail position (pages) shown for a scroll position. The reading line moves from the
+    /// top of the view (at the start) to its bottom (at the end), so the rail spans 0..=pages.
+    fn progress_at(&self, offset: f32, view_h: f32, width: f32) -> f32 {
+        let max = (self.strip_height(width) - view_h).max(1.0);
+        let line = offset + view_h * (offset / max).clamp(0.0, 1.0);
+        let mut top = 0.0;
+        for (i, slot) in self.slots.iter().enumerate() {
+            let h = self.page_height(slot, width) + self.gap();
+            if line < top + h {
+                return i as f32 + ((line - top) / h.max(1.0)).clamp(0.0, 1.0);
+            }
+            top += h;
+        }
+        self.slots.len() as f32
+    }
+
+    /// The scroll offset that puts the rail at `progress` (inverse of [`Self::progress_at`]).
+    fn offset_for(&self, progress: f32, width: f32) -> f32 {
+        let n = self.slots.len();
+        if n == 0 {
+            return 0.0;
+        }
+        let i = (progress.floor().max(0.0) as usize).min(n - 1);
+        let frac = (progress - i as f32).clamp(0.0, 1.0);
+        let line = self.page_top(i, width) + frac * (self.page_height(&self.slots[i], width) + self.gap());
+        let max = (self.strip_height(width) - self.viewport_h).max(1.0);
+        (line / (1.0 + self.viewport_h / max)).clamp(0.0, max)
+    }
+
+    /// Where the rail sits: pages read so far.
+    fn rail_value(&self) -> f32 {
+        if let Some(v) = self.rail_drag {
+            return v;
+        }
+        if self.mode.is_paged() { (self.current + 1) as f32 } else { self.progress }
+    }
+
+    fn bookmark_kind(&self) -> &'static str {
+        if self.local.is_some() { "local" } else { "chapter" }
+    }
+
+    /// Change the page width (scrolling modes), staying at the same place in the chapter.
+    fn set_width(&mut self, pct: f32, window: Size, store: &ProfileStore) -> Task<Message> {
+        self.width_pct = pct.round().clamp(MIN_WIDTH, 100.0);
+        let _ = store.set_setting(WIDTH_KEY, &self.width_pct.to_string());
+        if self.mode.is_paged() || self.slots.is_empty() {
+            return Task::none();
+        }
+        let y = self.offset_for(self.progress, self.strip_width(window));
+        operation::scroll_to(self.scroll.clone(), scrollable::AbsoluteOffset { x: 0.0, y })
+    }
+
+    /// Re-decode pages if the width changed enough to matter for sharpness or memory.
+    fn redecode_if_needed(&mut self, window: Size) -> Task<Message> {
+        let want = decode_width(self.mode, window, self.width_pct);
+        let ratio = want as f32 / self.decode_width.max(1) as f32;
+        if (0.75..=1.1).contains(&ratio) {
+            return Task::none();
+        }
+        self.decode_width = want;
+        for slot in &mut self.slots {
+            if let Slot::Ready(p) = slot {
+                *slot = Slot::Evicted { width: p.width, height: p.height };
+            }
+        }
+        self.window_around()
     }
 
     pub fn gliding(&self) -> bool {
@@ -446,15 +572,9 @@ impl State {
     }
 }
 
-fn decode_width(mode: ReadingMode, window: Size, fill_width: bool) -> u32 {
+fn decode_width(mode: ReadingMode, window: Size, width_pct: f32) -> u32 {
     // Decode near display size: big enough to stay sharp, small enough to keep memory low.
-    let w = if mode.is_paged() {
-        window.width.max(window.height)
-    } else if fill_width {
-        window.width
-    } else {
-        900.0_f32.min(window.width)
-    };
+    let w = if mode.is_paged() { window.width.max(window.height) } else { window.width * width_pct / 100.0 };
     (w * 1.25).clamp(600.0, 3000.0) as u32
 }
 
@@ -478,23 +598,29 @@ impl App {
                         state.slots = paths.iter().map(|_| Slot::Pending).collect();
                         if state.local.is_some() {
                             let _ = s.store.set_local_pages(state.chapter.id, paths.len() as i64);
+                        } else if !paths.is_empty() {
+                            let _ = s.store.set_chapter_pages(state.chapter.id, paths.len() as i64);
                         }
+                        state.bookmarks = s
+                            .store
+                            .page_bookmarks(state.bookmark_kind(), state.chapter.id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|p| usize::try_from(p).ok())
+                            .collect();
                         state.paths = paths;
                         state.client = client;
                         if state.slots.is_empty() {
                             state.error = Some("This chapter has no pages".into());
                             return Task::none();
                         }
-                        state.current = if state.chapter.read {
-                            0
-                        } else {
-                            (state.chapter.last_page_read.max(0) as usize).min(state.slots.len() - 1)
-                        };
+                        let saved = if state.chapter.read { 0 } else { state.chapter.last_page_read.max(0) as usize };
+                        state.current = state.start_page.take().unwrap_or(saved).min(state.slots.len() - 1);
+                        state.progress = state.current as f32;
                         let load = state.window_around();
                         if !state.mode.is_paged() && state.current > 0 {
                             // Jump the strip to where the person left off once heights are estimated.
-                            let width = state.strip_width(window);
-                            let y: f32 = state.slots[..state.current].iter().map(|sl| state.page_height(sl, width)).sum();
+                            let y = state.page_top(state.current, state.strip_width(window));
                             return Task::batch([load, operation::scroll_to(state.scroll.clone(), scrollable::AbsoluteOffset { x: 0.0, y })]);
                         }
                         return load;
@@ -522,9 +648,14 @@ impl App {
                     ScrollDelta::Pixels { y, .. } => y / 60.0,
                 };
                 if ctrl {
-                    // Ctrl + wheel / pinch: zoom.
-                    state.zoom = (state.zoom + dy.signum() * 0.1).clamp(0.5, 3.0);
-                    return Task::none();
+                    // Ctrl + wheel / pinch: zoom (paged) or page width (scrolling).
+                    if state.mode.is_paged() {
+                        state.zoom = (state.zoom + dy.signum() * 0.1).clamp(0.5, 3.0);
+                        return Task::none();
+                    }
+                    let pct = state.width_pct + dy.signum() * 5.0;
+                    let keep = state.set_width(pct, window, &s.store);
+                    return Task::batch([keep, state.redecode_if_needed(window)]);
                 }
                 if state.mode.is_paged() && state.zoom <= 1.0 {
                     if dy < -0.3 {
@@ -538,6 +669,8 @@ impl App {
                 let width = state.strip_width(window);
                 let top = viewport.absolute_offset().y + viewport.bounds().height * 0.3;
                 state.strip_offset = viewport.absolute_offset().y;
+                state.viewport_h = viewport.bounds().height;
+                state.progress = state.progress_at(state.strip_offset, state.viewport_h, width);
                 let mut y = 0.0;
                 let mut page = 0;
                 for (i, slot) in state.slots.iter().enumerate() {
@@ -569,7 +702,7 @@ impl App {
                     }
                 }
                 state.manga.entry.viewer_flags = flags;
-                state.decode_width = decode_width(mode, window, state.fill_width);
+                state.decode_width = decode_width(mode, window, state.width_pct);
                 for slot in &mut state.slots {
                     if let Slot::Ready(p) = slot {
                         *slot = Slot::Evicted { width: p.width, height: p.height };
@@ -577,16 +710,57 @@ impl App {
                 }
                 return state.window_around();
             }
-            Msg::ToggleFillWidth => {
-                state.fill_width = !state.fill_width;
-                let _ = s.store.set_setting(FILL_WIDTH_KEY, if state.fill_width { "1" } else { "0" });
-                state.decode_width = decode_width(state.mode, window, state.fill_width);
-                for slot in &mut state.slots {
-                    if let Slot::Ready(p) = slot {
-                        *slot = Slot::Evicted { width: p.width, height: p.height };
-                    }
+            Msg::Width(pct) => return state.set_width(pct, window, &s.store),
+            Msg::WidthDone => return state.redecode_if_needed(window),
+            Msg::Zoom(pct) => state.zoom = (pct / 100.0).clamp(0.5, 3.0),
+            Msg::ToggleBookmark => {
+                if state.slots.is_empty() {
+                    return Task::none();
                 }
-                return state.window_around();
+                let page = state.current;
+                let on = !state.bookmarks.contains(&page);
+                let _ = s.store.set_page_bookmark(state.bookmark_kind(), state.chapter.id, page as i64, on);
+                if on {
+                    state.bookmarks.push(page);
+                    state.bookmarks.sort_unstable();
+                } else {
+                    state.bookmarks.retain(|&b| b != page);
+                }
+                self.toast(if on { format!("Bookmarked page {}", page + 1) } else { format!("Removed the bookmark on page {}", page + 1) });
+                return Task::none();
+            }
+            Msg::Rail(v) => {
+                let n = state.slots.len();
+                if n == 0 {
+                    return Task::none();
+                }
+                let v = v.clamp(0.0, n as f32);
+                state.rail_drag = Some(v);
+                if state.mode.is_paged() {
+                    let page = ((v.ceil() as usize).max(1) - 1).min(n - 1);
+                    if page != state.current {
+                        state.current = page;
+                        return state.window_around();
+                    }
+                    return Task::none();
+                }
+                let y = state.offset_for(v, state.strip_width(window));
+                return operation::scroll_to(state.scroll.clone(), scrollable::AbsoluteOffset { x: 0.0, y });
+            }
+            Msg::RailDone => {
+                state.rail_drag = None;
+                state.save_progress(&s.store);
+            }
+            Msg::RailHover(on) => state.rail_hover = on,
+            Msg::RailWheel(delta) => {
+                if state.mode.is_paged() {
+                    return self.update_reader(Msg::Wheel(delta));
+                }
+                let dy = match delta {
+                    ScrollDelta::Lines { y, .. } => y * 60.0,
+                    ScrollDelta::Pixels { y, .. } => y,
+                };
+                return operation::scroll_by(state.scroll.clone(), scrollable::AbsoluteOffset { x: 0.0, y: -dy });
             }
             Msg::KeyUp(key) => {
                 use keyboard::key::Named;
@@ -615,10 +789,7 @@ impl App {
                 }
                 let mut m = r.manga;
                 if let Some(s) = &self.session {
-                    m.chapters = s.store.chapters(m.entry.id).unwrap_or_default();
-                    if let Ok(Some(e)) = s.store.manga(m.entry.id) {
-                        m.entry = e;
-                    }
+                    m.reload(&s.store);
                 }
                 self.screen = Screen::Manga(m);
                 return fullscreen;
@@ -704,13 +875,25 @@ impl App {
                 let on = !self.fullscreen;
                 return self.set_fullscreen(on);
             }
-            keyboard::Key::Character("=") | keyboard::Key::Character("+") if mods.control() => {
+            keyboard::Key::Character("=") | keyboard::Key::Character("+") if mods.control() && paged => {
                 state.zoom = (state.zoom + 0.1).min(3.0);
             }
-            keyboard::Key::Character("-") if mods.control() => {
+            keyboard::Key::Character("-") if mods.control() && paged => {
                 state.zoom = (state.zoom - 0.1).max(0.5);
             }
-            keyboard::Key::Character("0") if mods.control() => state.zoom = 1.0,
+            keyboard::Key::Character("0") if mods.control() && paged => state.zoom = 1.0,
+            keyboard::Key::Character("=") | keyboard::Key::Character("+") if mods.control() => {
+                let pct = state.width_pct + 5.0;
+                return Task::batch([self.update_reader(Msg::Width(pct)), self.update_reader(Msg::WidthDone)]);
+            }
+            keyboard::Key::Character("-") if mods.control() => {
+                let pct = state.width_pct - 5.0;
+                return Task::batch([self.update_reader(Msg::Width(pct)), self.update_reader(Msg::WidthDone)]);
+            }
+            keyboard::Key::Character("0") if mods.control() => {
+                return Task::batch([self.update_reader(Msg::Width(100.0)), self.update_reader(Msg::WidthDone)]);
+            }
+            keyboard::Key::Character("b") => return self.update_reader(Msg::ToggleBookmark),
             keyboard::Key::Named(Named::ArrowRight) if paged => return self.turn(if rtl { -1 } else { 1 }),
             keyboard::Key::Named(Named::ArrowLeft) if paged => return self.turn(if rtl { 1 } else { -1 }),
             keyboard::Key::Named(Named::ArrowDown | Named::PageDown | Named::Space) if paged => return self.turn(1),
@@ -750,9 +933,9 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, 
             .align_x(Alignment::Center),
         )
     } else if state.mode.is_paged() {
-        paged(state, window)
+        with_rail(state, paged(state, window))
     } else {
-        strip(state, window)
+        with_rail(state, strip(state, window))
     };
 
     let top = container(
@@ -763,20 +946,23 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, 
             ui::muted(if state.slots.is_empty() {
                 String::new()
             } else {
-                format!("{} / {}", state.current + 1, state.slots.len())
+                format!("Page {} of {}", state.current + 1, state.slots.len())
             }),
-            fill_toggle(state),
+            bookmark_toggle(state),
+            size_control(state),
             pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Reader(Msg::Mode(m))).style(ui::select).text_size(13),
-            button(text("Prev chapter").size(13))
+            button(text("‹ Prev").size(13))
                 .on_press_maybe(state.older_chapter().map(|_| Message::Reader(Msg::PrevChapter)))
                 .style(ui::ghost),
-            button(text("Next chapter").size(13))
+            button(text("Next ›").size(13))
                 .on_press_maybe(state.newer_chapter().map(|_| Message::Reader(Msg::NextChapter)))
                 .style(ui::ghost),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
     )
+    .height(BAR_HEIGHT)
+    .align_y(Alignment::Center)
     .padding([4, 10])
     .style(|t: &Theme| container::Style { background: Some(t.extended_palette().background.weak.color.into()), ..Default::default() });
 
@@ -787,16 +973,170 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, 
         .into()
 }
 
-/// "Fill width" chip, shown in the scrolling modes.
-fn fill_toggle<'a>(state: &'a State) -> Element<'a, Message> {
-    if state.mode.is_paged() {
-        return space().width(0).into();
-    }
-    button(text("Fill width").size(13))
-        .on_press(Message::Reader(Msg::ToggleFillWidth))
+/// Bookmark the current page (B).
+fn bookmark_toggle<'a>(state: &'a State) -> Element<'a, Message> {
+    let marked = state.bookmarks.contains(&state.current);
+    button(text(if marked { "Bookmarked" } else { "Bookmark" }).size(13))
+        .on_press_maybe((!state.slots.is_empty()).then_some(Message::Reader(Msg::ToggleBookmark)))
         .padding([5, 12])
-        .style(ui::chip(state.fill_width))
+        .style(ui::chip(marked))
         .into()
+}
+
+/// Page width (scrolling modes) or zoom (paged modes): a slider, its value, and a reset chip.
+fn size_control<'a>(state: &'a State) -> Element<'a, Message> {
+    let (label, value, range, step, reset, reset_label, on_change): (_, f32, _, f32, f32, _, fn(f32) -> Msg) = if state.mode.is_paged() {
+        ("Zoom", (state.zoom * 100.0).round(), 50.0..=300.0, 10.0, 100.0, "Fit", Msg::Zoom)
+    } else {
+        ("Width", state.width_pct, MIN_WIDTH..=100.0, 5.0, 100.0, "Fill", Msg::Width)
+    };
+    row![
+        ui::muted(label).size(12),
+        slider(range, value, move |v| Message::Reader(on_change(v)))
+            .step(step)
+            .width(110)
+            .on_release(Message::Reader(Msg::WidthDone))
+            .style(slider_style),
+        text(format!("{value:.0}%")).size(12).width(38),
+        button(text(reset_label).size(12))
+            .on_press(Message::Reader(on_change(reset)))
+            .padding([4, 10])
+            .style(ui::chip(value == reset)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn slider_style(_: &Theme, status: slider::Status) -> slider::Style {
+    let hot = !matches!(status, slider::Status::Active);
+    slider::Style {
+        rail: slider::Rail {
+            backgrounds: (ui::ACCENT.into(), iced::Color::WHITE.scale_alpha(0.14).into()),
+            width: 4.0,
+            border: iced::Border { radius: 2.0.into(), ..Default::default() },
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle { radius: if hot { 8.0 } else { 7.0 } },
+            background: iced::Color::WHITE.into(),
+            border_width: 2.0,
+            border_color: ui::ACCENT,
+        },
+    }
+}
+
+/// Diameter of the page rail's handle.
+const RAIL_HANDLE: f32 = 18.0;
+/// Bookmark marks on the page rail.
+const BOOKMARK: iced::Color = iced::Color::from_rgb(1.0, 0.78, 0.30);
+
+/// The page rail on the right: fills with colour as you read, drag or click to move through
+/// the chapter, gold marks for bookmarks, and a page bubble while it's in use.
+fn with_rail<'a>(state: &'a State, body: Element<'a, Message>) -> Element<'a, Message> {
+    let n = state.slots.len();
+    if n == 0 {
+        return body;
+    }
+    let total = n as f32;
+    let value = state.rail_value().clamp(0.0, total);
+    // The slider runs bottom-up; flip it so the start of the chapter is at the top.
+    let rail = vertical_slider(0.0..=total, total - value, move |v| Message::Reader(Msg::Rail(total - v)))
+        .step(total / 2000.0)
+        .width(26)
+        .height(Length::Fill)
+        .on_release(Message::Reader(Msg::RailDone))
+        .style(rail_style);
+
+    // Same geometry as the slider: positions run between the handle's centre at either end.
+    let at = |frac: f32, mark: Element<'a, Message>| -> Element<'a, Message> {
+        let a = (frac.clamp(0.0, 1.0) * 1000.0).round() as u16;
+        column![
+            space().height(RAIL_HANDLE / 2.0),
+            column![
+                space().height(Length::FillPortion(a.max(1))),
+                mark,
+                space().height(Length::FillPortion((1000 - a).max(1))),
+            ]
+            .height(Length::Fill),
+            space().height(RAIL_HANDLE / 2.0),
+        ]
+        .height(Length::Fill)
+        .into()
+    };
+    // A dark backing keeps the rail visible over bright pages.
+    let backing = container(container(space()).width(12).height(Length::Fill).style(|_| container::Style {
+        background: Some(iced::Color::from_rgba(0.05, 0.05, 0.07, 0.55).into()),
+        border: iced::Border { radius: 6.0.into(), ..Default::default() },
+        ..Default::default()
+    }))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(Alignment::Center)
+    .padding([RAIL_HANDLE / 2.0 - 6.0, 0.0]);
+    let mut layers = stack![backing, rail].width(26).height(Length::Fill);
+    for &b in &state.bookmarks {
+        let mark = container(container(space()).width(14).height(3).style(|_| container::Style {
+            background: Some(BOOKMARK.into()),
+            border: iced::Border { radius: 2.0.into(), ..Default::default() },
+            ..Default::default()
+        }))
+        .width(Length::Fill)
+        .align_x(Alignment::Center);
+        layers = layers.push(at((b as f32 + 0.5) / total, mark.into()));
+    }
+
+    let rail = mouse_area(layers)
+        .on_enter(Message::Reader(Msg::RailHover(true)))
+        .on_exit(Message::Reader(Msg::RailHover(false)))
+        .on_scroll(|d| Message::Reader(Msg::RailWheel(d)));
+
+    let bubble: Element<'a, Message> = if state.rail_hover || state.rail_drag.is_some() {
+        let page = if state.mode.is_paged() { state.current + 1 } else { (value.floor() as usize + 1).min(n) };
+        let mark = if state.bookmarks.contains(&(page - 1)) { "  ·  bookmarked" } else { "" };
+        let pill = container(text(format!("{page} / {n}{mark}")).size(12).color(iced::Color::WHITE))
+            .padding([4, 10])
+            .style(|_| container::Style {
+                background: Some(iced::Color::from_rgba(0.08, 0.08, 0.11, 0.92).into()),
+                border: iced::Border { radius: 999.0.into(), width: 1.0, color: ui::ACCENT.scale_alpha(0.6) },
+                ..Default::default()
+            });
+        let pill = container(pill).width(Length::Fill).height(24).align_x(Alignment::End);
+        container(at(value / total, pill.into())).width(150).height(Length::Fill).into()
+    } else {
+        space().width(150).into()
+    };
+
+    stack![
+        body,
+        container(row![bubble, rail].spacing(4).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::End)
+            .padding([14, 8]),
+    ]
+    .into()
+}
+
+fn rail_style(_: &Theme, status: slider::Status) -> slider::Style {
+    let hot = !matches!(status, slider::Status::Active);
+    // The read part glows brighter toward the handle.
+    let read = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+        .add_stop(0.0, ui::ACCENT.scale_alpha(0.55))
+        .add_stop(1.0, iced::Color::from_rgb(1.0, 0.55, 0.62));
+    slider::Style {
+        rail: slider::Rail {
+            // (below the handle = still to read, above = read)
+            backgrounds: (iced::Color::WHITE.scale_alpha(if hot { 0.22 } else { 0.14 }).into(), iced::Background::Gradient(read.into())),
+            width: if hot { 8.0 } else { 6.0 },
+            border: iced::Border { radius: 4.0.into(), ..Default::default() },
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle { radius: RAIL_HANDLE / 2.0 - if hot { 0.0 } else { 2.0 } },
+            background: iced::Color::WHITE.into(),
+            border_width: 3.0,
+            border_color: ui::ACCENT,
+        },
+    }
 }
 
 fn center<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -850,7 +1190,7 @@ fn paged<'a>(state: &'a State, window: Size) -> Element<'a, Message> {
 
 fn strip<'a>(state: &'a State, window: Size) -> Element<'a, Message> {
     let width = state.strip_width(window);
-    let gap = if state.mode == ReadingMode::ContinuousVertical { 12.0 } else { 0.0 };
+    let gap = state.gap();
     let pages = state.slots.iter().map(|slot| -> Element<'a, Message> {
         match slot {
             Slot::Ready(p) => column(p.slices.iter().map(|sl| {
@@ -877,6 +1217,7 @@ fn strip<'a>(state: &'a State, window: Size) -> Element<'a, Message> {
         .padding(30),
     );
     scrollable(container(col).width(Length::Fill).align_x(Alignment::Center))
+        .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::hidden()))
         .id(state.scroll.clone())
         .on_scroll(|v| Message::Reader(Msg::Scrolled(v)))
         .height(Length::Fill)

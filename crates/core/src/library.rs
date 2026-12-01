@@ -456,6 +456,57 @@ impl ProfileStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    // ---- page bookmarks & page counts ----------------------------------------------------------
+
+    /// Bookmarked pages (0-based) of a chapter (`kind` "chapter") or Local item (`kind` "local").
+    pub fn page_bookmarks(&self, kind: &str, target: i64) -> Result<Vec<i64>> {
+        let mut stmt = self.db.prepare("SELECT page FROM page_bookmark WHERE kind = ?1 AND target = ?2 ORDER BY page")?;
+        let rows = stmt.query_map(params![kind, target], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_page_bookmark(&self, kind: &str, target: i64, page: i64, on: bool) -> Result<()> {
+        if on {
+            self.db.execute(
+                "INSERT OR IGNORE INTO page_bookmark (kind, target, page, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![kind, target, page, now_millis()],
+            )?;
+        } else {
+            self.db.execute("DELETE FROM page_bookmark WHERE kind = ?1 AND target = ?2 AND page = ?3", params![kind, target, page])?;
+        }
+        Ok(())
+    }
+
+    /// A manga's page bookmarks in reading order: (chapter id, chapter name, page).
+    pub fn manga_page_bookmarks(&self, manga_id: i64) -> Result<Vec<(i64, String, i64)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT c.id, c.name, b.page FROM page_bookmark b JOIN chapter c ON c.id = b.target
+             WHERE b.kind = 'chapter' AND c.manga_id = ?1
+             ORDER BY c.source_order DESC, c.chapter_number ASC, b.page ASC",
+        )?;
+        let rows = stmt.query_map([manga_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_chapter_pages(&self, chapter_id: i64, pages: i64) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO chapter_pages (chapter_id, pages) VALUES (?1, ?2) ON CONFLICT (chapter_id) DO UPDATE SET pages = excluded.pages",
+            params![chapter_id, pages],
+        )?;
+        Ok(())
+    }
+
+    /// Known page counts of a manga's chapters (from reading or downloading them).
+    pub fn chapter_page_counts(&self, manga_id: i64) -> Result<std::collections::HashMap<i64, i64>> {
+        let mut stmt = self.db.prepare(
+            "SELECT c.id, COALESCE(p.pages, d.pages) FROM chapter c
+             LEFT JOIN chapter_pages p ON p.chapter_id = c.id LEFT JOIN download d ON d.chapter_id = c.id
+             WHERE c.manga_id = ?1 AND COALESCE(p.pages, d.pages) > 0",
+        )?;
+        let rows = stmt.query_map([manga_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     // ---- extension repos & settings -----------------------------------------------------------
 
     pub fn extension_repos(&self) -> Result<Vec<(String, String)>> {
@@ -506,4 +557,46 @@ pub fn safe_name(name: &str) -> String {
         out.push('_');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Profiles, library::MangaDetails};
+
+    #[test]
+    fn page_bookmarks_and_page_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path().join("data"));
+        let p = Profiles::open(data.clone()).unwrap().create("A", None).unwrap();
+        let store = ProfileStore::open(&data, p.id).unwrap();
+        let m = store.upsert_manga(&MangaDetails { source: 1, url: "/m".into(), title: "M".into(), ..Default::default() }).unwrap();
+        let ch = |url: &str, order| SourceChapter {
+            url: url.into(),
+            name: url.into(),
+            scanlator: None,
+            date_upload: 0,
+            chapter_number: 0.0,
+            source_order: order,
+        };
+        store.sync_chapters(m, &[ch("c2", 0), ch("c1", 1)]).unwrap();
+        let ids: Vec<i64> = store.chapters(m).unwrap().iter().map(|c| c.id).collect();
+        let (c2, c1) = (ids[0], ids[1]);
+        store.set_page_bookmark("chapter", c2, 4, true).unwrap();
+        store.set_page_bookmark("chapter", c1, 9, true).unwrap();
+        store.set_page_bookmark("chapter", c1, 2, true).unwrap();
+        store.set_page_bookmark("chapter", c1, 2, true).unwrap();
+        assert_eq!(store.page_bookmarks("chapter", c1).unwrap(), [2, 9]);
+        // Reading order: chapter 1 before chapter 2.
+        let all: Vec<(i64, i64)> = store.manga_page_bookmarks(m).unwrap().into_iter().map(|(c, _, p)| (c, p)).collect();
+        assert_eq!(all, [(c1, 2), (c1, 9), (c2, 4)]);
+        store.set_page_bookmark("chapter", c1, 9, false).unwrap();
+        assert_eq!(store.page_bookmarks("chapter", c1).unwrap(), [2]);
+
+        store.set_chapter_pages(c1, 30).unwrap();
+        store.set_chapter_pages(c1, 32).unwrap();
+        let counts = store.chapter_page_counts(m).unwrap();
+        assert_eq!(counts.get(&c1), Some(&32));
+        assert_eq!(counts.get(&c2), None);
+    }
 }

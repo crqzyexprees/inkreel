@@ -9,7 +9,7 @@ use inkreel_core::{ChapterInfo, LibraryEntry, ProfileStore, library::{MangaDetai
 use crate::{
     app::{App, CoverKey, Message, Screen},
     mode::ReadingMode,
-    screens::{library::cover_view, reader},
+    screens::{home, library::cover_view, reader},
     ui,
 };
 
@@ -22,21 +22,40 @@ pub struct State {
     pub show_categories: bool,
     pub newest_first: bool,
     pub downloaded: std::collections::HashSet<i64>,
+    /// Known page counts per chapter id.
+    pub page_counts: std::collections::HashMap<i64, i64>,
+    /// Page bookmarks in reading order: (chapter id, chapter name, page).
+    pub bookmarks: Vec<(i64, String, i64)>,
 }
 
 impl State {
     pub fn new(entry: LibraryEntry, back: Box<Screen>, store: &ProfileStore) -> Self {
         let chapters = store.chapters(entry.id).unwrap_or_default();
         let downloaded = store.downloaded_chapters(entry.id).unwrap_or_default();
-        Self { entry, chapters, back, loading: false, error: None, show_categories: false, newest_first: true, downloaded }
+        let page_counts = store.chapter_page_counts(entry.id).unwrap_or_default();
+        let bookmarks = store.manga_page_bookmarks(entry.id).unwrap_or_default();
+        Self {
+            entry,
+            chapters,
+            back,
+            loading: false,
+            error: None,
+            show_categories: false,
+            newest_first: true,
+            downloaded,
+            page_counts,
+            bookmarks,
+        }
     }
 
-    fn reload(&mut self, store: &ProfileStore) {
+    pub fn reload(&mut self, store: &ProfileStore) {
         if let Ok(Some(e)) = store.manga(self.entry.id) {
             self.entry = e;
         }
         self.chapters = store.chapters(self.entry.id).unwrap_or_default();
         self.downloaded = store.downloaded_chapters(self.entry.id).unwrap_or_default();
+        self.page_counts = store.chapter_page_counts(self.entry.id).unwrap_or_default();
+        self.bookmarks = store.manga_page_bookmarks(self.entry.id).unwrap_or_default();
     }
 
     /// The chapter "Continue" / "Start" should open: the oldest unread one.
@@ -55,6 +74,9 @@ pub enum Msg {
     ToggleCategory(i64, bool),
     Mode(ModeChoice),
     Read(i64),
+    /// Open a chapter at a bookmarked page.
+    OpenBookmark(i64, i64),
+    RemoveBookmark(i64, i64),
     Continue,
     MarkRead(i64, bool),
     MarkAllRead,
@@ -204,6 +226,11 @@ impl App {
                 state.reload(&s.store);
             }
             Msg::Read(chapter) => return self.open_reader(chapter),
+            Msg::OpenBookmark(chapter, page) => return self.open_reader_at(chapter, Some(page.max(0) as usize)),
+            Msg::RemoveBookmark(chapter, page) => {
+                let _ = s.store.set_page_bookmark("chapter", chapter, page, false);
+                state.bookmarks.retain(|b| (b.0, b.2) != (chapter, page));
+            }
             Msg::Continue => {
                 if let Some(c) = state.next_to_read() {
                     let id = c.id;
@@ -253,12 +280,17 @@ impl App {
     }
 
     pub fn open_reader(&mut self, chapter_id: i64) -> Task<Message> {
+        self.open_reader_at(chapter_id, None)
+    }
+
+    pub fn open_reader_at(&mut self, chapter_id: i64, page: Option<usize>) -> Task<Message> {
         let Some(s) = &self.session else { return Task::none() };
         let Screen::Manga(_) = &self.screen else { return Task::none() };
         let manga_screen = std::mem::replace(&mut self.screen, Screen::Library(Default::default()));
         let Screen::Manga(m) = manga_screen else { unreachable!() };
         let mode = reader::effective_mode(&s.store, m.entry.viewer_flags);
-        let (state, task) = reader::State::open(m, chapter_id, mode, s, self.window);
+        let (mut state, task) = reader::State::open(m, chapter_id, mode, s, self.window);
+        state.start_page = page;
         self.screen = Screen::Reader(state);
         task
     }
@@ -315,6 +347,12 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         .align_y(Alignment::Center),
     ]
     .spacing(12);
+    if !state.chapters.is_empty() {
+        meta = meta.push(progress_block(state));
+    }
+    if !state.bookmarks.is_empty() {
+        meta = meta.push(bookmarks_block(state));
+    }
     if state.show_categories {
         let mut cats = column![].spacing(4);
         if s.categories.is_empty() {
@@ -376,7 +414,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                 None => Dl::None,
             }
         };
-        list = list.push(chapter_row(c, dl));
+        list = list.push(chapter_row(c, dl, state.page_counts.get(&c.id).copied(), state.bookmarks.iter().filter(|b| b.0 == c.id).count()));
     }
     if state.chapters.is_empty() {
         list = list.push(ui::muted(if state.loading { "Loading chapters…" } else { "No chapters found on this Source." }));
@@ -398,7 +436,46 @@ enum Dl {
     Done,
 }
 
-fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl) -> Element<'a, Message> {
+/// "30 of 178 chapters read", where you are in the current chapter, and the bar.
+fn progress_block<'a>(state: &'a State) -> Element<'a, Message> {
+    let total = state.chapters.len();
+    let read = state.chapters.iter().filter(|c| c.read).count();
+    let next = state.chapters.iter().rev().find(|c| !c.read);
+    let pages = next.and_then(|c| state.page_counts.get(&c.id).copied());
+    let in_chapter = next.map_or(0.0, |c| home::chapter_fraction(c.last_page_read, pages));
+    let fraction = if total > 0 { (read as f32 + in_chapter) / total as f32 } else { 0.0 };
+    let mut line = row![text(format!("{read} of {total} chapters read")).size(13), space().width(Length::Fill)];
+    if let Some(c) = next.filter(|c| c.last_page_read > 0) {
+        let at = match pages {
+            Some(n) => format!("{}  ·  page {} of {n}", c.name, c.last_page_read + 1),
+            None => format!("{}  ·  page {}", c.name, c.last_page_read + 1),
+        };
+        line = line.push(ui::muted(at).size(13));
+    } else if read == total {
+        line = line.push(ui::muted("All caught up").size(13));
+    }
+    column![line, home::progress(fraction)].spacing(6).max_width(640).into()
+}
+
+/// Page bookmarks across the manga, oldest chapter first; click to jump there.
+fn bookmarks_block<'a>(state: &'a State) -> Element<'a, Message> {
+    let chips = state.bookmarks.iter().map(|(ch, name, page)| -> Element<'a, Message> {
+        let open = button(text(format!("{name}  ·  p. {}", page + 1)).size(13))
+            .on_press(Message::Manga(Msg::OpenBookmark(*ch, *page)))
+            .padding([5, 10])
+            .style(ui::chip(false));
+        let remove = button(text("×").size(13)).on_press(Message::Manga(Msg::RemoveBookmark(*ch, *page))).padding([5, 8]).style(ui::ghost);
+        row![open, remove].spacing(0).align_y(Alignment::Center).into()
+    });
+    column![
+        text(format!("Bookmarks ({})", state.bookmarks.len())).size(14).font(ui::SEMIBOLD),
+        row(chips).spacing(6).wrap(),
+    ]
+    .spacing(8)
+    .into()
+}
+
+fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl, pages: Option<i64>, bookmarks: usize) -> Element<'a, Message> {
     let read = c.read;
     let dim = move |t: &Theme| text::Style {
         color: Some(t.extended_palette().background.base.text.scale_alpha(if read { 0.45 } else { 1.0 })),
@@ -411,12 +488,28 @@ fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl) -> Element<'a, Message> {
     if let Some(s) = c.scanlator.as_ref().filter(|s| !s.is_empty()) {
         sub.push(s.clone());
     }
-    if !c.read && c.last_page_read > 0 {
-        sub.push(format!("page {}", c.last_page_read + 1));
+    if bookmarks > 0 {
+        sub.push(if bookmarks == 1 { "1 bookmark".to_owned() } else { format!("{bookmarks} bookmarks") });
     }
     if !sub.is_empty() {
         info = info.push(ui::muted(sub.join("  ·  ")));
     }
+    // Where you are in this chapter.
+    let state_col: Element<'a, Message> = if c.read {
+        ui::muted("Read").size(12).into()
+    } else if c.last_page_read > 0 {
+        let label = match pages {
+            Some(n) => format!("Page {} of {n}", c.last_page_read + 1),
+            None => format!("Page {}", c.last_page_read + 1),
+        };
+        let bar: Element<'a, Message> = match pages {
+            Some(n) => home::chapter_progress(home::chapter_fraction(c.last_page_read, Some(n))),
+            None => space().height(3).into(),
+        };
+        column![ui::muted(label).size(12), bar].spacing(4).width(130).into()
+    } else {
+        space().width(0).into()
+    };
     let id = c.id;
     let small = |label: String, msg: Msg| button(text(label).size(12)).on_press(Message::Manga(msg)).style(ui::ghost);
     let download = match dl {
@@ -428,6 +521,7 @@ fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl) -> Element<'a, Message> {
     };
     row![
         button(info).on_press(Message::Manga(Msg::Read(c.id))).style(ui::ghost).width(Length::Fill),
+        state_col,
         download,
         button(text(if c.read { "Mark unread" } else { "Mark read" }).size(12))
             .on_press(Message::Manga(Msg::MarkRead(c.id, !c.read)))
