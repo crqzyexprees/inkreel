@@ -11,6 +11,7 @@ use inkreel_runner::Extension;
 
 use crate::{
     app::{App, Message, Screen},
+    screens::browse::{self, LangChoice, lang_choices, lang_matches, lang_name, source_icon},
     ui,
 };
 
@@ -20,7 +21,6 @@ pub struct State {
     pub loading: bool,
     pub error: Option<String>,
     pub filter: String,
-    pub lang: Option<String>,
     pub busy: HashSet<String>,
     pub repo_input: String,
     /// Source id → (package, Extension name), read from the Repos' indexes.
@@ -37,7 +37,7 @@ pub enum Msg {
     UpdateAll,
     Done(Vec<String>, Result<Vec<inkreel_runner::SourceInfo>, String>),
     Filter(String),
-    Lang(String),
+    Lang(LangChoice),
     RepoInput(String),
     AddRepo,
     RepoAdded(String, Result<(), String>),
@@ -46,8 +46,6 @@ pub enum Msg {
     RepoIndex(Result<Vec<inkreel_runner::RepoExtension>, String>),
     InstallNeeded,
 }
-
-const ALL_LANGS: &str = "All languages";
 
 impl App {
     pub fn update_extensions(&mut self, msg: Msg) -> Task<Message> {
@@ -95,9 +93,7 @@ impl App {
                             b.is_installed.cmp(&a.is_installed).then(b.has_update.cmp(&a.has_update)).then(a.name.cmp(&b.name))
                         });
                         s.extension_updates = list.iter().filter(|e| e.is_installed && e.has_update).count();
-                        if state.lang.is_none() {
-                            state.lang = Some("en".into());
-                        }
+                        s.remember_icons(list.iter().map(|e| e.icon_url.as_str()));
                         state.extensions = list;
                     }
                     Err(e) => state.error = Some(e),
@@ -123,14 +119,17 @@ impl App {
                         for src in &sources {
                             let _ = s.store.set_source_name(src.id, &src.display_name);
                         }
-                        s.sources = sources;
+                        s.set_sources(sources);
                     }
                     Err(e) => self.error(e),
                 }
                 return self.update_extensions(Msg::Refresh);
             }
             Msg::Filter(f) => state.filter = f,
-            Msg::Lang(l) => state.lang = Some(l),
+            Msg::Lang(LangChoice(l)) => {
+                let _ = s.store.set_setting(browse::LANG_KEY, &l);
+                s.source_lang = l;
+            }
             Msg::RepoInput(v) => state.repo_input = v,
             Msg::AddRepo => {
                 let url = state.repo_input.trim().to_owned();
@@ -278,18 +277,15 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         .spacing(8),
     );
 
-    let mut langs: Vec<String> = state.extensions.iter().map(|e| e.lang.clone()).collect::<HashSet<_>>().into_iter().collect();
-    langs.sort();
-    langs.insert(0, ALL_LANGS.into());
     let updates = state.extensions.iter().filter(|e| e.is_installed && e.has_update).count();
+    let choices = lang_choices(state.extensions.iter().map(|e| e.lang.as_str()));
     let toolbar = row![
         ui::section_title("Extensions"),
         space().width(Length::Fill),
         ui::text_input("Search Extensions", &state.filter).on_input(|v| Message::Extensions(Msg::Filter(v))).width(240),
-        pick_list(langs, state.lang.clone(), |l| Message::Extensions(Msg::Lang(l))).style(ui::select).text_size(14),
-        button(text(if updates > 0 { format!("Update all ({updates})") } else { "Update all".into() }).size(14))
-            .on_press_maybe((updates > 0).then_some(Message::Extensions(Msg::UpdateAll)))
-            .style(ui::primary),
+        pick_list(choices, Some(LangChoice(s.source_lang.clone())), |l| Message::Extensions(Msg::Lang(l)))
+            .style(ui::select)
+            .text_size(14),
         button(text(if state.loading { "Refreshing…" } else { "Refresh" }).size(14))
             .on_press_maybe((!state.loading).then_some(Message::Extensions(Msg::Refresh)))
             .style(ui::secondary),
@@ -298,22 +294,46 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     .align_y(Alignment::Center);
 
     let f = state.filter.to_lowercase();
-    let lang = state.lang.as_deref().filter(|l| *l != ALL_LANGS);
-    let rows = state
-        .extensions
-        .iter()
-        .filter(|e| f.is_empty() || e.name.to_lowercase().contains(&f))
-        .filter(|e| e.is_installed || lang.is_none_or(|l| e.lang == l || e.lang == "all"))
-        .take(300)
-        .map(|e| ext_row(state, e));
-    let mut list = column(rows).spacing(2);
-    if let Some(err) = &state.error {
-        list = list.push(text(format!("Couldn't load Extensions: {err}")).size(14));
-    } else if state.extensions.is_empty() && !state.loading {
-        list = list.push(ui::muted("No Extensions listed. Add an Extension Repo above."));
+    let matches = |e: &&Extension| f.is_empty() || e.name.to_lowercase().contains(&f);
+    // Installed: everything you have, whatever the language, updates first.
+    let installed: Vec<&Extension> = state.extensions.iter().filter(|e| e.is_installed).filter(matches).collect();
+    let installed_head = row![
+        text(format!("Installed ({})", installed.len())).size(17).font(ui::SEMIBOLD),
+        space().width(Length::Fill),
+        button(text(if updates > 0 { format!("Update all ({updates})") } else { "All up to date".into() }).size(14))
+            .on_press_maybe((updates > 0).then_some(Message::Extensions(Msg::UpdateAll)))
+            .style(ui::primary),
+    ]
+    .align_y(Alignment::Center);
+    let mut installed_list = column(installed.iter().map(|e| ext_row(state, s, e))).spacing(2);
+    if installed.is_empty() && !state.loading {
+        installed_list = installed_list.push(ui::muted(if f.is_empty() { "Nothing installed yet. Pick from the list below." } else { "No installed Extension matches." }));
     }
 
-    let mut page = column![ui::card(repo_col)].spacing(16);
+    // Available: what can be installed, in the chosen language.
+    let available: Vec<&Extension> = state
+        .extensions
+        .iter()
+        .filter(|e| !e.is_installed && lang_matches(&e.lang, &s.source_lang))
+        .filter(matches)
+        .collect();
+    let lang_label = if s.source_lang.is_empty() { "all languages".to_owned() } else { lang_name(&s.source_lang) };
+    let available_head = row![
+        text(format!("Available to install ({})", available.len())).size(17).font(ui::SEMIBOLD),
+        ui::muted(format!("in {lang_label}")),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    let mut available_list = column(available.iter().take(300).map(|e| ext_row(state, s, e))).spacing(2);
+    if let Some(err) = &state.error {
+        available_list = available_list.push(text(format!("Couldn't load Extensions: {err}")).size(14));
+    } else if state.extensions.is_empty() && !state.loading {
+        available_list = available_list.push(ui::muted("No Extensions listed. Add an Extension Repo below."));
+    } else if available.len() > 300 {
+        available_list = available_list.push(ui::muted(format!("…and {} more. Search to narrow it down.", available.len() - 300)));
+    }
+
+    let mut page = column![toolbar].spacing(16);
     let (need, unknown) = needed(state, s);
     if !need.is_empty() || (unknown > 0 && !state.source_pkgs.is_empty()) {
         let total: usize = need.iter().map(|n| n.2).sum();
@@ -352,10 +372,14 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         }
         page = page.push(ui::card(card));
     }
-    scrollable(page.push(toolbar).push(list).padding(20)).height(Length::Fill).into()
+    page = page
+        .push(ui::card(column![installed_head, installed_list].spacing(10)))
+        .push(column![available_head, available_list].spacing(10).padding([0, 4]))
+        .push(ui::card(repo_col));
+    scrollable(page.padding(20)).height(Length::Fill).into()
 }
 
-fn ext_row<'a>(state: &'a State, e: &'a Extension) -> Element<'a, Message> {
+fn ext_row<'a>(state: &'a State, s: &'a crate::app::Session, e: &'a Extension) -> Element<'a, Message> {
     let busy = state.busy.contains(&e.pkg_name);
     let pkg = e.pkg_name.clone();
     let actions: Element<'a, Message> = if busy {
@@ -369,15 +393,20 @@ fn ext_row<'a>(state: &'a State, e: &'a Extension) -> Element<'a, Message> {
     } else {
         button(text("Install").size(13)).on_press(Message::Extensions(Msg::Install(pkg))).style(ui::secondary).into()
     };
-    let mut tags = vec![e.lang.to_uppercase(), format!("v{}", e.version_name)];
+    let mut tags = vec![lang_name(&e.lang), format!("v{}", e.version_name)];
+    if e.has_update {
+        tags.push("update available".into());
+    }
     if e.is_obsolete {
         tags.push("obsolete".into());
     }
     container(
         row![
+            source_icon(s, &e.icon_url, &e.name, 36.0),
             column![text(&e.name).size(15), ui::muted(tags.join(" · "))].spacing(2).width(Length::Fill),
             actions
         ]
+        .spacing(12)
         .align_y(Alignment::Center),
     )
     .padding([6, 4])

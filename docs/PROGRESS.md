@@ -32,6 +32,16 @@ Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/
 - **Top-bar slider.** Width % (25–100) in the scrolling modes, with Fill = 100%, saved per Profile in `reader_page_width`. Zoom % (50–300) in the paged modes, with Fit = 100%. Ctrl +/−/0 and Ctrl+wheel do the same.
 - **Bug fixed.** The toast overlay and the screen fade changed the widget tree's shape when they ended, which reset the reader's scroll position (for example, it jumped to the top when a toast went away). Both now keep a constant shape.
 
+**Reader, round 3** (2026-12-01, user requests):
+- **Chapter rail.** A blue rail on the left, captioned CHAPTERS; the page rail on the right is captioned PAGES. Drag it to a chapter and let go to open it; a bubble shows "Chapter 5 (6 / 202) · let go to open". The Prev/Next buttons are gone (← / → and the end-of-strip button remain).
+- **Full screen like a video player.** Use the "Full screen" chip or F. The bar floats and hides with the rails after 2.5 s without mouse movement, and comes back when the mouse moves.
+- **iced gotcha.** Moving the page view up (when the bar's spacer collapses) makes iced forget the scroll offset. The bar is therefore always an overlay with a constant-type spacer under it, and `hold_place()` / `resized()` steer back to the same place in the chapter (`restore`).
+
+**Browse & Extensions** (same day):
+- **Browse.** One row per Source name, with its icon: MangaDex shows once, with EN / All chips. A language dropdown filters the list; it's shared with Extensions and saved as `source_lang` (default English, "" = all).
+- **Icons.** Loaded through `CoverKey::Icon(hash)` (`covers::load_icon`; cached raw, keeping transparency).
+- **Extensions.** "Installed (n)" comes first, with Update all and per-row Update. "Available to install" follows, filtered by language; the Repos card is at the bottom.
+
 **Closing**: the window closes at once. The runner gets SIGTERM and finishes its own clean shutdown afterwards: the handle is leaked so `kill_on_drop` doesn't cut it short, and Linux also has PDEATHSIG. Previously the window sat on "No profile open" for up to 5 s, so people clicked close twice.
 
 **Closing fix**: closing no longer waits for a runner that is downloading or starting (it used to hang until the ~100 MB engine download finished); on Linux Java gets `PR_SET_PDEATHSIG` so it can never outlive Inkreel. Verified: close during download → exits, `.part` kept; close during Java boot → exits in ~3 s, no Java left.

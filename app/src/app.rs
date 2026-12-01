@@ -34,6 +34,8 @@ pub struct App {
     pub toast: Option<Toast>,
     pub window: Size,
     pub fullscreen: bool,
+    /// Last mouse movement (shows the full-screen reader's controls).
+    pub last_pointer: Instant,
     pub window_id: Option<window::Id>,
     pub modifiers: keyboard::Modifiers,
     pub autopilot: Option<crate::autopilot::Autopilot>,
@@ -61,6 +63,10 @@ pub struct Session {
     pub pending_repos: Vec<tachibk::BackupExtensionRepo>,
     pub extension_updates: usize,
     pub downloads: crate::downloads::Queue,
+    /// Icon URLs by key, for Sources and Extensions seen so far.
+    pub icon_urls: HashMap<u64, String>,
+    /// Language shown in Browse and Extensions (a code like "en", or "" for all languages).
+    pub source_lang: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +82,16 @@ pub enum CoverKey {
     Manga(i64),
     Runner(i64),
     Local(i64),
+    /// A Source / Extension icon, by [`icon_key`] of its URL.
+    Icon(u64),
+}
+
+/// Key for an icon URL (the URL itself is kept in [`Session::icon_urls`]).
+pub fn icon_key(url: &str) -> CoverKey {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    CoverKey::Icon(h.finish())
 }
 
 #[derive(Clone, Debug)]
@@ -180,6 +196,7 @@ impl App {
             toast: None,
             window: Size::new(1280.0, 820.0),
             fullscreen: false,
+            last_pointer: Instant::now(),
             window_id: None,
             modifiers: keyboard::Modifiers::default(),
             autopilot: crate::autopilot::Autopilot::from_env(),
@@ -207,6 +224,7 @@ impl App {
                 iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(*m)),
                 iced::Event::Keyboard(keyboard::Event::KeyPressed { .. } | keyboard::Event::KeyReleased { .. })
                 | iced::Event::Window(window::Event::Unfocused)
+                | iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. })
                 | iced::Event::Window(window::Event::Resized(_))
                 | iced::Event::Window(window::Event::Opened { .. }) => Some(Message::Event(e, id)),
                 _ => None,
@@ -215,6 +233,10 @@ impl App {
         ];
         if self.session.is_some() {
             subs.push(iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::Tick));
+        }
+        // Full-screen reader: redraw so its controls hide again once the mouse rests.
+        if self.fullscreen && matches!(self.screen, Screen::Reader(_)) && self.controls_shown() {
+            subs.push(iced::time::every(std::time::Duration::from_millis(400)).map(|_| Message::Frame));
         }
         if self.autopilot.is_some() {
             subs.push(
@@ -298,8 +320,11 @@ impl App {
             update: UpdateState::default(),
             pending_repos: Vec::new(),
             extension_updates: 0,
+            icon_urls: HashMap::new(),
+            source_lang: String::new(),
             downloads: Default::default(),
         };
+        session.source_lang = session.store.setting(browse::LANG_KEY).ok().flatten().unwrap_or_else(|| "en".into());
         session.reload_library();
         let check_updates = !self.app_update_checked
             && session.store.setting(crate::app_update::CHECK_KEY).ok().flatten().as_deref() != Some("0");
@@ -390,7 +415,7 @@ impl App {
                         for src in &sources {
                             let _ = s.store.set_source_name(src.id, &src.display_name);
                         }
-                        s.sources = sources;
+                        s.set_sources(sources);
                         let mut tasks = vec![self.sync_repos_to_runner()];
                         // A Library Update runs every time the app opens (in the background).
                         if !self.session.as_ref().is_some_and(|s| s.update.ran_this_launch) {
@@ -517,8 +542,12 @@ impl App {
         self.window_id = Some(id);
         match event {
             iced::Event::Window(window::Event::Resized(size)) => {
+                let changed = self.window != size;
                 self.window = size;
-                Task::none()
+                match &mut self.screen {
+                    Screen::Reader(r) if changed => r.resized(size),
+                    _ => Task::none(),
+                }
             }
             iced::Event::Window(window::Event::Opened { size, .. }) => {
                 self.window = size;
@@ -536,6 +565,10 @@ impl App {
                 }
                 Task::none()
             }
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
+                self.last_pointer = Instant::now();
+                Task::none()
+            }
             iced::Event::Window(window::Event::Unfocused) => {
                 if let Screen::Reader(_) = self.screen {
                     return self.update_reader(reader::Msg::Unfocused);
@@ -546,7 +579,16 @@ impl App {
         }
     }
 
+    /// In the full-screen reader, controls show while the mouse is moving (like a video player).
+    pub fn controls_shown(&self) -> bool {
+        self.last_pointer.elapsed() < std::time::Duration::from_millis(2500)
+    }
+
     pub fn set_fullscreen(&mut self, on: bool) -> Task<Message> {
+        self.last_pointer = Instant::now();
+        if let Screen::Reader(r) = &mut self.screen {
+            r.hold_place();
+        }
         self.fullscreen = on;
         let Some(id) = self.window_id else { return Task::none() };
         window::set_mode(id, if on { window::Mode::Fullscreen } else { window::Mode::Windowed })
@@ -621,8 +663,15 @@ impl App {
             s.covers.insert(key, CoverState::Loading);
             return Task::perform(covers::load_local(cache, item), move |r| Message::CoverLoaded(key, r));
         }
+        if let CoverKey::Icon(h) = key {
+            let Some(url) = s.icon_urls.get(&h).cloned() else { return Task::none() };
+            let cache = s.store.covers_dir().join("icons").join(format!("{h:016x}"));
+            s.covers.insert(key, CoverState::Loading);
+            let runner = s.runner.clone();
+            return Task::perform(covers::load_icon(cache, url, runner), move |r| Message::CoverLoaded(key, r));
+        }
         let req = match key {
-            CoverKey::Local(_) => unreachable!(),
+            CoverKey::Local(_) | CoverKey::Icon(_) => unreachable!(),
             CoverKey::Manga(id) => {
                 let Ok(Some(m)) = s.store.manga(id) else { return Task::none() };
                 CoverRequest {
@@ -680,7 +729,10 @@ impl App {
             (Screen::Home(state), Some(s)) => home::view(state, s, &self.fx),
             (Screen::Library(state), Some(s)) => library::view(state, s, &self.fx),
             (Screen::Manga(state), Some(s)) => manga::view(state, s),
-            (Screen::Reader(state), Some(s)) => return self.with_toast(reader::view(state, s, self.window)),
+            (Screen::Reader(state), Some(s)) => {
+                let chrome = reader::Chrome { fullscreen: self.fullscreen, controls: !self.fullscreen || self.controls_shown() };
+                return self.with_toast(reader::view(state, s, self.window, chrome));
+            }
             (Screen::Browse(state), Some(s)) => browse::view(state, s),
             (Screen::Extensions(state), Some(s)) => extensions::view(state, s),
             (Screen::Stats(state), Some(s)) => stats::view(state, s),
@@ -914,6 +966,19 @@ impl Session {
     pub fn reload_library(&mut self) {
         self.library = self.store.library().unwrap_or_default();
         self.categories = self.store.categories().unwrap_or_default();
+    }
+
+    pub fn set_sources(&mut self, sources: Vec<SourceInfo>) {
+        self.remember_icons(sources.iter().map(|x| x.icon_url.as_str()));
+        self.sources = sources;
+    }
+
+    pub fn remember_icons<'u>(&mut self, urls: impl IntoIterator<Item = &'u str>) {
+        for url in urls.into_iter().filter(|u| !u.is_empty()) {
+            if let CoverKey::Icon(h) = icon_key(url) {
+                self.icon_urls.entry(h).or_insert_with(|| url.to_owned());
+            }
+        }
     }
 
     pub fn cover(&self, key: CoverKey) -> Option<&CoverState> {

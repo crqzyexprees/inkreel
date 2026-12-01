@@ -85,6 +85,11 @@ pub struct State {
     /// Set while the page rail is being dragged.
     rail_drag: Option<f32>,
     rail_hover: bool,
+    /// Chapter rail: the chapter (reading-order index) it's being dragged to.
+    chapter_drag: Option<usize>,
+    chapter_hover: bool,
+    /// After a window resize: the place to get back to, and tries left.
+    restore: Option<(f32, u8)>,
     /// Last seen size of the scrolling view.
     viewport_h: f32,
     /// Smooth keyboard scrolling in the scrolling modes.
@@ -141,6 +146,12 @@ pub enum Msg {
     RailDone,
     RailHover(bool),
     RailWheel(ScrollDelta),
+    /// The chapter rail moved to this chapter (reading-order index, 0 = first chapter).
+    ChapterRail(usize),
+    /// Let go of the chapter rail: open the chapter it points at.
+    ChapterRailDone,
+    ChapterHover(bool),
+    ToggleFullscreen,
     /// The window lost focus: stop any held-key scrolling.
     Unfocused,
 }
@@ -181,6 +192,9 @@ impl State {
             progress: 0.0,
             rail_drag: None,
             rail_hover: false,
+            chapter_drag: None,
+            chapter_hover: false,
+            restore: None,
             viewport_h: (window.height - BAR_HEIGHT).max(100.0),
             glide: Glide::default(),
             manga,
@@ -496,6 +510,19 @@ impl State {
         if self.mode.is_paged() { (self.current + 1) as f32 } else { self.progress }
     }
 
+    /// Reading-order index of the open chapter (0 = first/oldest).
+    fn chapter_index(&self) -> usize {
+        let n = self.manga.chapters.len();
+        let i = self.manga.chapters.iter().position(|c| c.id == self.chapter.id).unwrap_or(0);
+        n.saturating_sub(1) - i.min(n.saturating_sub(1))
+    }
+
+    /// The chapter at a reading-order index.
+    fn chapter_at(&self, index: usize) -> Option<&ChapterInfo> {
+        let n = self.manga.chapters.len();
+        n.checked_sub(1 + index).and_then(|i| self.manga.chapters.get(i))
+    }
+
     fn bookmark_kind(&self) -> &'static str {
         if self.local.is_some() { "local" } else { "chapter" }
     }
@@ -509,6 +536,28 @@ impl State {
         }
         let y = self.offset_for(self.progress, self.strip_width(window));
         operation::scroll_to(self.scroll.clone(), scrollable::AbsoluteOffset { x: 0.0, y })
+    }
+
+    /// About to change the layout around the pages (full screen moves the page view up, and
+    /// iced then forgets its scroll offset): remember the place so scrolling steers back to it.
+    pub fn hold_place(&mut self) {
+        if !self.mode.is_paged() && !self.slots.is_empty() {
+            self.restore = Some((self.restore.map_or(self.progress, |r| r.0), 6));
+        }
+    }
+
+    /// The window changed size: page heights change with it, so stay at the same place in the
+    /// chapter instead of the same pixel offset.
+    pub fn resized(&mut self, window: Size) -> Task<Message> {
+        let redecode = self.redecode_if_needed(window);
+        if self.mode.is_paged() || self.slots.is_empty() {
+            return redecode;
+        }
+        // A layout change just before (entering full screen) may already be steering back.
+        let p = self.restore.map_or(self.progress, |r| r.0);
+        self.restore = Some((p, 6));
+        let y = self.offset_for(p, self.strip_width(window));
+        Task::batch([redecode, operation::scroll_to(self.scroll.clone(), scrollable::AbsoluteOffset { x: 0.0, y })])
     }
 
     /// Re-decode pages if the width changed enough to matter for sharpness or memory.
@@ -670,6 +719,15 @@ impl App {
                 let top = viewport.absolute_offset().y + viewport.bounds().height * 0.3;
                 state.strip_offset = viewport.absolute_offset().y;
                 state.viewport_h = viewport.bounds().height;
+                // Settling after a resize: keep steering back to the old place.
+                if let Some((p, tries)) = state.restore {
+                    let target = state.offset_for(p, width);
+                    if (target - state.strip_offset).abs() > 2.0 && tries > 0 {
+                        state.restore = Some((p, tries - 1));
+                        return operation::scroll_to(state.scroll.clone(), scrollable::AbsoluteOffset { x: 0.0, y: target });
+                    }
+                    state.restore = None;
+                }
                 state.progress = state.progress_at(state.strip_offset, state.viewport_h, width);
                 let mut y = 0.0;
                 let mut page = 0;
@@ -752,6 +810,23 @@ impl App {
                 state.save_progress(&s.store);
             }
             Msg::RailHover(on) => state.rail_hover = on,
+            Msg::ChapterRail(i) => state.chapter_drag = Some(i),
+            Msg::ChapterHover(on) => state.chapter_hover = on,
+            Msg::ChapterRailDone => {
+                let Some(i) = state.chapter_drag.take() else { return Task::none() };
+                if i == state.chapter_index() {
+                    return Task::none();
+                }
+                let Some(target) = state.chapter_at(i).map(|c| c.id) else { return Task::none() };
+                return self.switch_to(target);
+            }
+            Msg::ToggleFullscreen => {
+                let on = !self.fullscreen;
+                if on {
+                    self.toast("Full screen — move the mouse for controls, Esc or F to leave");
+                }
+                return self.set_fullscreen(on);
+            }
             Msg::RailWheel(delta) => {
                 if state.mode.is_paged() {
                     return self.update_reader(Msg::Wheel(delta));
@@ -830,9 +905,7 @@ impl App {
     }
 
     fn switch_chapter(&mut self, newer: bool) -> Task<Message> {
-        let window = self.window;
-        let (Screen::Reader(state), Some(s)) = (&mut self.screen, &self.session) else { return Task::none() };
-        state.leave(&s.store);
+        let Screen::Reader(state) = &self.screen else { return Task::none() };
         let target = if newer { state.newer_chapter() } else { state.older_chapter() };
         let Some(target) = target else {
             if newer {
@@ -840,6 +913,14 @@ impl App {
             }
             return Task::none();
         };
+        self.switch_to(target)
+    }
+
+    /// Leave this chapter (saving progress) and open another of the same manga / series.
+    fn switch_to(&mut self, target: i64) -> Task<Message> {
+        let window = self.window;
+        let (Screen::Reader(state), Some(s)) = (&mut self.screen, &self.session) else { return Task::none() };
+        state.leave(&s.store);
         let Screen::Reader(old) = std::mem::replace(&mut self.screen, Screen::Library(Default::default())) else {
             unreachable!()
         };
@@ -852,6 +933,7 @@ impl App {
             }
         };
         new.zoom = old.zoom;
+        new.width_pct = old.width_pct;
         self.screen = Screen::Reader(new);
         task
     }
@@ -871,10 +953,7 @@ impl App {
                 }
                 return self.update_reader(Msg::Back);
             }
-            keyboard::Key::Character("f") => {
-                let on = !self.fullscreen;
-                return self.set_fullscreen(on);
-            }
+            keyboard::Key::Character("f") => return self.update_reader(Msg::ToggleFullscreen),
             keyboard::Key::Character("=") | keyboard::Key::Character("+") if mods.control() && paged => {
                 state.zoom = (state.zoom + 0.1).min(3.0);
             }
@@ -916,7 +995,15 @@ impl App {
     }
 }
 
-pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, Message> {
+/// How the reader's controls are shown.
+#[derive(Clone, Copy)]
+pub struct Chrome {
+    pub fullscreen: bool,
+    /// Controls visible (always outside full screen; after mouse movement inside it).
+    pub controls: bool,
+}
+
+pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome) -> Element<'a, Message> {
     let body: Element<'a, Message> = if state.loading {
         center(ui::muted("Loading chapter…"))
     } else if let Some(e) = &state.error {
@@ -933,9 +1020,9 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, 
             .align_x(Alignment::Center),
         )
     } else if state.mode.is_paged() {
-        with_rail(state, paged(state, window))
+        with_rail(state, paged(state, window), chrome.controls)
     } else {
-        with_rail(state, strip(state, window))
+        with_rail(state, strip(state, window), chrome.controls)
     };
 
     let top = container(
@@ -951,12 +1038,10 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, 
             bookmark_toggle(state),
             size_control(state),
             pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Reader(Msg::Mode(m))).style(ui::select).text_size(13),
-            button(text("‹ Prev").size(13))
-                .on_press_maybe(state.older_chapter().map(|_| Message::Reader(Msg::PrevChapter)))
-                .style(ui::ghost),
-            button(text("Next ›").size(13))
-                .on_press_maybe(state.newer_chapter().map(|_| Message::Reader(Msg::NextChapter)))
-                .style(ui::ghost),
+            button(text(if chrome.fullscreen { "Exit full screen" } else { "Full screen" }).size(13))
+                .on_press(Message::Reader(Msg::ToggleFullscreen))
+                .padding([5, 12])
+                .style(ui::chip(chrome.fullscreen)),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
@@ -966,7 +1051,14 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size) -> Element<'a, 
     .padding([4, 10])
     .style(|t: &Theme| container::Style { background: Some(t.extended_palette().background.weak.color.into()), ..Default::default() });
 
-    container(column![top, body])
+    // Same tree shape in every state (so scroll positions survive showing/hiding the bar):
+    // the bar sits above the pages normally, and floats over them in full screen.
+    // The bar always floats over the top as a layer, and a spacer of its height keeps the
+    // pages below it outside full screen. Swapping widgets in and out here would rebuild the
+    // page view and lose the scroll position.
+    let slot = space().height(if chrome.fullscreen { 0.0 } else { BAR_HEIGHT });
+    let overlay: Element<'a, Message> = if chrome.controls { top.into() } else { space().into() };
+    container(stack![column![slot, body], overlay])
         .width(Length::Fill)
         .height(Length::Fill)
         .style(|_| container::Style { background: Some(iced::Color::from_rgb8(14, 14, 18).into()), ..Default::default() })
@@ -1025,46 +1117,34 @@ fn slider_style(_: &Theme, status: slider::Status) -> slider::Style {
     }
 }
 
-/// Diameter of the page rail's handle.
+/// Diameter of a rail's handle.
 const RAIL_HANDLE: f32 = 18.0;
 /// Bookmark marks on the page rail.
 const BOOKMARK: iced::Color = iced::Color::from_rgb(1.0, 0.78, 0.30);
+/// The chapter rail's colour (the page rail uses the accent).
+const CHAPTER_COLOR: iced::Color = iced::Color::from_rgb(0.36, 0.78, 0.96);
 
-/// The page rail on the right: fills with colour as you read, drag or click to move through
-/// the chapter, gold marks for bookmarks, and a page bubble while it's in use.
-fn with_rail<'a>(state: &'a State, body: Element<'a, Message>) -> Element<'a, Message> {
-    let n = state.slots.len();
-    if n == 0 {
-        return body;
-    }
-    let total = n as f32;
-    let value = state.rail_value().clamp(0.0, total);
-    // The slider runs bottom-up; flip it so the start of the chapter is at the top.
-    let rail = vertical_slider(0.0..=total, total - value, move |v| Message::Reader(Msg::Rail(total - v)))
-        .step(total / 2000.0)
-        .width(26)
-        .height(Length::Fill)
-        .on_release(Message::Reader(Msg::RailDone))
-        .style(rail_style);
-
-    // Same geometry as the slider: positions run between the handle's centre at either end.
-    let at = |frac: f32, mark: Element<'a, Message>| -> Element<'a, Message> {
-        let a = (frac.clamp(0.0, 1.0) * 1000.0).round() as u16;
+/// Place `mark` at `frac` (0 = top, 1 = bottom) along a rail, matching the slider's geometry
+/// (positions run between the handle's centre at either end).
+fn along<'a>(frac: f32, mark: Element<'a, Message>) -> Element<'a, Message> {
+    let a = (frac.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    column![
+        space().height(RAIL_HANDLE / 2.0),
         column![
-            space().height(RAIL_HANDLE / 2.0),
-            column![
-                space().height(Length::FillPortion(a.max(1))),
-                mark,
-                space().height(Length::FillPortion((1000 - a).max(1))),
-            ]
-            .height(Length::Fill),
-            space().height(RAIL_HANDLE / 2.0),
+            space().height(Length::FillPortion(a.max(1))),
+            mark,
+            space().height(Length::FillPortion((1000 - a).max(1))),
         ]
-        .height(Length::Fill)
-        .into()
-    };
-    // A dark backing keeps the rail visible over bright pages.
-    let backing = container(container(space()).width(12).height(Length::Fill).style(|_| container::Style {
+        .height(Length::Fill),
+        space().height(RAIL_HANDLE / 2.0),
+    ]
+    .height(Length::Fill)
+    .into()
+}
+
+/// A dark strip behind a rail, so it stays visible over bright pages.
+fn backing<'a>() -> Element<'a, Message> {
+    container(container(space()).width(12).height(Length::Fill).style(|_| container::Style {
         background: Some(iced::Color::from_rgba(0.05, 0.05, 0.07, 0.55).into()),
         border: iced::Border { radius: 6.0.into(), ..Default::default() },
         ..Default::default()
@@ -1072,8 +1152,50 @@ fn with_rail<'a>(state: &'a State, body: Element<'a, Message>) -> Element<'a, Me
     .width(Length::Fill)
     .height(Length::Fill)
     .align_x(Alignment::Center)
-    .padding([RAIL_HANDLE / 2.0 - 6.0, 0.0]);
-    let mut layers = stack![backing, rail].width(26).height(Length::Fill);
+    .padding([RAIL_HANDLE / 2.0 - 6.0, 0.0])
+    .into()
+}
+
+/// A small pill next to a rail's handle.
+fn bubble<'a>(label: String, color: iced::Color, align: Alignment) -> Element<'a, Message> {
+    let pill = container(text(label).size(12).color(iced::Color::WHITE).wrapping(text::Wrapping::None))
+        .padding([4, 10])
+        .style(move |_| container::Style {
+            background: Some(iced::Color::from_rgba(0.08, 0.08, 0.11, 0.92).into()),
+            border: iced::Border { radius: 999.0.into(), width: 1.0, color: color.scale_alpha(0.7) },
+            ..Default::default()
+        });
+    container(pill).width(Length::Fill).height(24).align_x(align).into()
+}
+
+/// The rail's caption ("Chapters" / "Pages"), so it's clear which is which.
+fn caption<'a>(label: &'a str, color: iced::Color) -> Element<'a, Message> {
+    text(label).size(10).font(ui::SEMIBOLD).color(color.scale_alpha(0.9)).into()
+}
+
+/// The rails over the reading area: chapters on the left (blue), pages on the right (accent).
+/// Both fill with colour up to where you are; drag or click to move. Hidden in full screen
+/// until the mouse moves.
+fn with_rail<'a>(state: &'a State, body: Element<'a, Message>, controls: bool) -> Element<'a, Message> {
+    let n = state.slots.len();
+    if n == 0 {
+        return stack![body, space()].into();
+    }
+    if !controls {
+        return stack![body, space()].into();
+    }
+
+    // ---- pages (right) ----
+    let total = n as f32;
+    let value = state.rail_value().clamp(0.0, total);
+    // The slider runs bottom-up; flip it so the start of the chapter is at the top.
+    let page_slider = vertical_slider(0.0..=total, total - value, move |v| Message::Reader(Msg::Rail(total - v)))
+        .step(total / 2000.0)
+        .width(26)
+        .height(Length::Fill)
+        .on_release(Message::Reader(Msg::RailDone))
+        .style(|t, st| rail_style(t, st, ui::ACCENT));
+    let mut page_layers = stack![backing(), page_slider].width(26).height(Length::Fill);
     for &b in &state.bookmarks {
         let mark = container(container(space()).width(14).height(3).style(|_| container::Style {
             background: Some(BOOKMARK.into()),
@@ -1082,47 +1204,86 @@ fn with_rail<'a>(state: &'a State, body: Element<'a, Message>) -> Element<'a, Me
         }))
         .width(Length::Fill)
         .align_x(Alignment::Center);
-        layers = layers.push(at((b as f32 + 0.5) / total, mark.into()));
+        page_layers = page_layers.push(along((b as f32 + 0.5) / total, mark.into()));
     }
-
-    let rail = mouse_area(layers)
-        .on_enter(Message::Reader(Msg::RailHover(true)))
-        .on_exit(Message::Reader(Msg::RailHover(false)))
-        .on_scroll(|d| Message::Reader(Msg::RailWheel(d)));
-
-    let bubble: Element<'a, Message> = if state.rail_hover || state.rail_drag.is_some() {
+    let page_rail = column![
+        container(caption("PAGES", ui::ACCENT)).width(26).align_x(Alignment::Center),
+        mouse_area(page_layers)
+            .on_enter(Message::Reader(Msg::RailHover(true)))
+            .on_exit(Message::Reader(Msg::RailHover(false)))
+            .on_scroll(|d| Message::Reader(Msg::RailWheel(d))),
+    ]
+    .spacing(4)
+    .height(Length::Fill);
+    let page_bubble: Element<'a, Message> = if state.rail_hover || state.rail_drag.is_some() {
         let page = if state.mode.is_paged() { state.current + 1 } else { (value.floor() as usize + 1).min(n) };
         let mark = if state.bookmarks.contains(&(page - 1)) { "  ·  bookmarked" } else { "" };
-        let pill = container(text(format!("{page} / {n}{mark}")).size(12).color(iced::Color::WHITE))
-            .padding([4, 10])
-            .style(|_| container::Style {
-                background: Some(iced::Color::from_rgba(0.08, 0.08, 0.11, 0.92).into()),
-                border: iced::Border { radius: 999.0.into(), width: 1.0, color: ui::ACCENT.scale_alpha(0.6) },
-                ..Default::default()
-            });
-        let pill = container(pill).width(Length::Fill).height(24).align_x(Alignment::End);
-        container(at(value / total, pill.into())).width(150).height(Length::Fill).into()
+        column![space().height(18), along(value / total, bubble(format!("Page {page} / {n}{mark}"), ui::ACCENT, Alignment::End))]
+            .width(190)
+            .into()
     } else {
-        space().width(150).into()
+        space().width(190).into()
+    };
+
+    // ---- chapters (left) ----
+    let chapters = state.manga.chapters.len();
+    let (chapter_rail, chapter_bubble): (Element<'a, Message>, Element<'a, Message>) = if chapters > 1 {
+        let last = (chapters - 1) as f32;
+        let at = state.chapter_drag.unwrap_or_else(|| state.chapter_index());
+        let slider = vertical_slider(0.0..=last, last - at as f32, move |v| {
+            Message::Reader(Msg::ChapterRail((last - v).round().clamp(0.0, last) as usize))
+        })
+        .step(1.0)
+        .width(26)
+        .height(Length::Fill)
+        .on_release(Message::Reader(Msg::ChapterRailDone))
+        .style(|t, st| rail_style(t, st, CHAPTER_COLOR));
+        let rail = column![
+            container(caption("CHAPTERS", CHAPTER_COLOR)).width(26).align_x(Alignment::Center),
+            mouse_area(stack![backing(), slider].width(26).height(Length::Fill))
+                .on_enter(Message::Reader(Msg::ChapterHover(true)))
+                .on_exit(Message::Reader(Msg::ChapterHover(false))),
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center)
+        .height(Length::Fill);
+        let bubble_el: Element<'a, Message> = if state.chapter_hover || state.chapter_drag.is_some() {
+            let name = state.chapter_at(at).map(|c| c.name.as_str()).unwrap_or("");
+            let hint = if state.chapter_drag.is_some_and(|i| i != state.chapter_index()) { "  ·  let go to open" } else { "" };
+            column![
+                space().height(18),
+                along(at as f32 / last, bubble(format!("{name}  ({} / {chapters}){hint}", at + 1), CHAPTER_COLOR, Alignment::Start)),
+            ]
+            .width(320)
+            .into()
+        } else {
+            space().width(320).into()
+        };
+        (rail.into(), bubble_el)
+    } else {
+        (space().width(26).into(), space().width(320).into())
     };
 
     stack![
         body,
-        container(row![bubble, rail].spacing(4).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::End)
-            .padding([14, 8]),
+        container(
+            row![chapter_rail, chapter_bubble, space().width(Length::Fill), page_bubble, page_rail]
+                .spacing(4)
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([10, 8]),
     ]
     .into()
 }
 
-fn rail_style(_: &Theme, status: slider::Status) -> slider::Style {
+fn rail_style(_: &Theme, status: slider::Status, color: iced::Color) -> slider::Style {
     let hot = !matches!(status, slider::Status::Active);
     // The read part glows brighter toward the handle.
     let read = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-        .add_stop(0.0, ui::ACCENT.scale_alpha(0.55))
-        .add_stop(1.0, iced::Color::from_rgb(1.0, 0.55, 0.62));
+        .add_stop(0.0, color.scale_alpha(0.55))
+        .add_stop(1.0, iced::Color { a: 1.0, ..mix(color, iced::Color::WHITE, 0.2) });
     slider::Style {
         rail: slider::Rail {
             // (below the handle = still to read, above = read)
@@ -1134,9 +1295,13 @@ fn rail_style(_: &Theme, status: slider::Status) -> slider::Style {
             shape: slider::HandleShape::Circle { radius: RAIL_HANDLE / 2.0 - if hot { 0.0 } else { 2.0 } },
             background: iced::Color::WHITE.into(),
             border_width: 3.0,
-            border_color: ui::ACCENT,
+            border_color: color,
         },
     }
+}
+
+fn mix(a: iced::Color, b: iced::Color, t: f32) -> iced::Color {
+    iced::Color::from_rgb(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t)
 }
 
 fn center<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

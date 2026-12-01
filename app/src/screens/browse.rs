@@ -2,13 +2,13 @@
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, column, container, grid, row, scrollable, sensor, space, text},
+    widget::{button, column, container, grid, image, pick_list, row, scrollable, sensor, space, text},
 };
 use inkreel_core::library::MangaDetails;
 use inkreel_runner::{Listing, MangaPage, RunnerManga};
 
 use crate::{
-    app::{App, CoverKey, Message, RunnerState, Screen, Session, Tab},
+    app::{App, CoverKey, CoverState, Message, RunnerState, Screen, Session, Tab, icon_key},
     screens::library::cover_view,
     ui,
 };
@@ -52,6 +52,111 @@ pub enum Msg {
     More,
     Open(i64),
     Filter(String),
+    Lang(LangChoice),
+}
+
+/// Profile setting: the language Browse and Extensions show ("" = all).
+pub const LANG_KEY: &str = "source_lang";
+
+/// A language in the Browse / Extensions dropdown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LangChoice(pub String);
+
+impl std::fmt::Display for LangChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_empty() { f.write_str("All languages") } else { f.write_str(&lang_name(&self.0)) }
+    }
+}
+
+/// The dropdown's choices: all languages, then the given codes by name (English first).
+pub fn lang_choices<'a>(codes: impl Iterator<Item = &'a str>) -> Vec<LangChoice> {
+    let mut v: Vec<String> = codes.filter(|c| !is_multi(c)).map(str::to_owned).collect::<std::collections::HashSet<_>>().into_iter().collect();
+    v.sort_by_key(|c| (c != "en", lang_name(c)));
+    std::iter::once(LangChoice(String::new())).chain(v.into_iter().map(LangChoice)).collect()
+}
+
+/// Sources/Extensions that cover many languages ("all", "multi").
+pub fn is_multi(code: &str) -> bool {
+    matches!(code, "all" | "multi" | "localsourcelang")
+}
+
+/// Whether something in language `code` shows when `chosen` is selected ("" = everything).
+pub fn lang_matches(code: &str, chosen: &str) -> bool {
+    chosen.is_empty() || code == chosen || is_multi(code)
+}
+
+/// A readable language name for a Mihon language code.
+pub fn lang_name(code: &str) -> String {
+    let name = match code {
+        "all" | "multi" => "Multiple languages",
+        "localsourcelang" => "Local",
+        "en" => "English",
+        "es" => "Spanish",
+        "es-419" => "Spanish (Latin America)",
+        "pt" => "Portuguese",
+        "pt-BR" => "Portuguese (Brazil)",
+        "fr" => "French",
+        "de" => "German",
+        "it" => "Italian",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "zh" => "Chinese",
+        "zh-Hans" => "Chinese (Simplified)",
+        "zh-Hant" => "Chinese (Traditional)",
+        "ru" => "Russian",
+        "uk" => "Ukrainian",
+        "pl" => "Polish",
+        "cs" => "Czech",
+        "tr" => "Turkish",
+        "ar" => "Arabic",
+        "fa" => "Persian",
+        "he" => "Hebrew",
+        "hi" => "Hindi",
+        "bn" => "Bengali",
+        "id" => "Indonesian",
+        "ms" => "Malay",
+        "vi" => "Vietnamese",
+        "th" => "Thai",
+        "fil" | "tl" => "Filipino",
+        "nl" => "Dutch",
+        "sv" => "Swedish",
+        "da" => "Danish",
+        "no" | "nb" => "Norwegian",
+        "fi" => "Finnish",
+        "hu" => "Hungarian",
+        "ro" => "Romanian",
+        "el" => "Greek",
+        "bg" => "Bulgarian",
+        "ca" => "Catalan",
+        "my" => "Burmese",
+        "mn" => "Mongolian",
+        other => return other.to_uppercase(),
+    };
+    name.to_owned()
+}
+
+/// A Source / Extension icon, or its first letter while it loads.
+pub fn source_icon<'a>(s: &'a Session, url: &str, name: &str, size: f32) -> Element<'a, Message> {
+    let key = icon_key(url);
+    let inner: Element<'a, Message> = match s.cover(key) {
+        Some(CoverState::Ready(h, _)) => image(h.clone()).width(size).height(size).border_radius(size * 0.22).into(),
+        _ => container(text(name.chars().next().unwrap_or('?').to_uppercase().to_string()).size(size * 0.45).font(ui::SEMIBOLD))
+            .width(size)
+            .height(size)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style {
+                background: Some(ui::SURFACE_HI.into()),
+                text_color: Some(ui::TEXT_DIM),
+                border: iced::Border { radius: (size * 0.22).into(), ..Default::default() },
+                ..Default::default()
+            })
+            .into(),
+    };
+    if url.is_empty() {
+        return inner;
+    }
+    sensor(inner).on_show(move |_| Message::WantCover(key)).anticipate(300).into()
 }
 
 impl App {
@@ -60,6 +165,10 @@ impl App {
         match msg {
             Msg::Sources => *state = State::default(),
             Msg::Filter(f) => state.filter = f,
+            Msg::Lang(LangChoice(l)) => {
+                let _ = s.store.set_setting(LANG_KEY, &l);
+                s.source_lang = l;
+            }
             Msg::PickSource(id) => {
                 state.source = Some(id);
                 state.listing = Listing::Popular;
@@ -175,37 +284,70 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         .into();
     }
     let f = state.filter.to_lowercase();
-    let mut by_lang: Vec<_> = s
-        .sources
-        .iter()
-        .filter(|src| f.is_empty() || src.display_name.to_lowercase().contains(&f))
-        .collect();
-    by_lang.sort_by(|a, b| a.lang.cmp(&b.lang).then(a.name.cmp(&b.name)));
-    let list = column(by_lang.into_iter().map(|src| {
+    let chosen = s.source_lang.as_str();
+    // One row per Source name (MangaDex has dozens of languages), in the chosen language.
+    let mut groups: std::collections::BTreeMap<String, Vec<&inkreel_runner::SourceInfo>> = Default::default();
+    for src in s.sources.iter().filter(|x| lang_matches(&x.lang, chosen)) {
+        if f.is_empty() || src.name.to_lowercase().contains(&f) {
+            groups.entry(src.name.to_lowercase()).or_default().push(src);
+        }
+    }
+    let rows = groups.into_values().map(|mut variants| -> Element<'a, Message> {
+        // The chosen language first, then multi-language, then the rest by name.
+        variants.sort_by_key(|v| (v.lang != chosen, !is_multi(&v.lang), lang_name(&v.lang)));
+        let main = variants[0];
+        let mut chips = row![].spacing(4).align_y(Alignment::Center);
+        if variants.len() > 1 {
+            for v in variants.iter().take(8) {
+                chips = chips.push(
+                    button(text(if is_multi(&v.lang) { "All".to_owned() } else { v.lang.to_uppercase() }).size(11))
+                        .on_press(Message::Browse(Msg::PickSource(v.id)))
+                        .padding([2, 8])
+                        .style(ui::chip(false)),
+                );
+            }
+            if variants.len() > 8 {
+                chips = chips.push(ui::muted(format!("+{} more", variants.len() - 8)).size(12));
+            }
+        } else if chosen.is_empty() || is_multi(&main.lang) {
+            chips = chips.push(ui::muted(lang_name(&main.lang)).size(12));
+        }
+        let mut name_row = row![text(&main.name).size(16)].spacing(8).align_y(Alignment::Center);
+        if variants.iter().any(|v| v.is_nsfw()) {
+            name_row = name_row.push(ui::badge("18+".into()));
+        }
         button(
             row![
-                text(&src.name).size(16),
-                ui::muted(src.lang.to_uppercase()),
-                if src.is_nsfw() { ui::muted("18+") } else { ui::muted("") },
+                source_icon(s, &main.icon_url, &main.name, 40.0),
+                column![name_row, chips].spacing(4),
                 space().width(Length::Fill),
                 ui::muted("Open →"),
             ]
-            .spacing(10)
+            .spacing(14)
             .align_y(Alignment::Center),
         )
-        .on_press(Message::Browse(Msg::PickSource(src.id)))
+        .on_press(Message::Browse(Msg::PickSource(main.id)))
+        .padding([8, 10])
         .style(ui::ghost)
         .width(Length::Fill)
         .into()
-    }))
-    .spacing(2);
+    });
+    let mut list = column(rows).spacing(2);
+    if !chosen.is_empty() && !s.sources.iter().any(|x| lang_matches(&x.lang, chosen)) {
+        list = list.push(ui::muted("No installed Sources in this language. Pick another language, or install one in Extensions."));
+    }
+    let choices = lang_choices(s.sources.iter().map(|x| x.lang.as_str()));
     column![
         container(
             row![
                 ui::section_title("Sources"),
                 space().width(Length::Fill),
-                ui::text_input("Filter Sources", &state.filter).on_input(|v| Message::Browse(Msg::Filter(v))).width(260)
+                pick_list(choices, Some(LangChoice(s.source_lang.clone())), |l| Message::Browse(Msg::Lang(l)))
+                    .style(ui::select)
+                    .text_size(14),
+                ui::text_input("Filter Sources", &state.filter).on_input(|v| Message::Browse(Msg::Filter(v))).width(240)
             ]
+            .spacing(10)
             .align_y(Alignment::Center)
         )
         .padding([12, 20]),
@@ -227,7 +369,9 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
     }
     let toolbar = row![
         button("← Sources").on_press(Message::Browse(Msg::Sources)).style(ui::ghost),
-        text(src.map(|x| x.display_name.as_str()).unwrap_or("Source")).size(18),
+        src.map_or_else(|| Element::from(space().width(0)), |x| source_icon(s, &x.icon_url, &x.name, 30.0)),
+        text(src.map(|x| x.name.as_str()).unwrap_or("Source")).size(18),
+        ui::muted(src.map(|x| lang_name(&x.lang)).unwrap_or_default()),
         tabs,
         space().width(Length::Fill),
         ui::text_input("Search this Source", &state.query)

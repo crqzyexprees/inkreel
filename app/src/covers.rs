@@ -76,6 +76,30 @@ fn shrink_image(img: image::DynamicImage) -> Result<Vec<u8>, String> {
     Ok(out.into_inner())
 }
 
+/// A Source / Extension icon: from the web directly, or through the runner for its own URLs.
+/// Kept as-is (icons have transparency), cached on disk.
+pub async fn load_icon(cache_file: PathBuf, url: String, runner: RunnerHandle) -> Result<Handle, String> {
+    if let Ok(bytes) = tokio::fs::read(&cache_file).await {
+        return Ok(Handle::from_bytes(bytes));
+    }
+    let bytes = if url.starts_with("http") {
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
+        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("icon: HTTP {}", resp.status()));
+        }
+        resp.bytes().await.map_err(|e| e.to_string())?.to_vec()
+    } else {
+        runner.client().await?.get_bytes(&url).await.map_err(|e| e.to_string())?
+    };
+    image::guess_format(&bytes).map_err(|e| format!("bad icon: {e}"))?;
+    if let Some(dir) = cache_file.parent() {
+        let _ = tokio::fs::create_dir_all(dir).await;
+    }
+    let _ = tokio::fs::write(&cache_file, &bytes).await;
+    Ok(Handle::from_bytes(bytes))
+}
+
 /// A Local Library item's cover: its first page, shrunk and cached by content fingerprint.
 pub async fn load_local(cache_file: std::path::PathBuf, item: inkreel_core::local::LocalItem) -> Result<Handle, String> {
     if let Ok(bytes) = tokio::fs::read(&cache_file).await {

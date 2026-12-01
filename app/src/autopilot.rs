@@ -14,6 +14,7 @@
 //!   bookmark                      toggle a bookmark on the current page
 //!   rail <pages> / rail-release   drag the page rail to a position (in pages) / let go
 //!   width <percent>               page width in the scrolling modes
+//!   chapter-rail <i> / chapter-rail-release   drag the chapter rail / let go (opens it)
 //!   mode <ltr|rtl|vertical|webtoon|continuous>   switch the reader's Reading Mode
 //!   download next5|unread|all|delete             bulk Downloads on the open manga
 //!   set <key>=<value>             write a Profile setting
@@ -239,6 +240,17 @@ impl App {
             "rail-release" => {
                 let done = self.update_reader(reader::Msg::RailDone);
                 Task::batch([done, self.update_reader(reader::Msg::RailHover(false))])
+            }
+            // Drag the chapter rail to a chapter (reading-order index) / let go to open it.
+            "chapter-rail" => {
+                ap_wait(self, Wait::Pages);
+                let i: usize = arg.parse().unwrap_or(0);
+                let hover = self.update_reader(reader::Msg::ChapterHover(true));
+                Task::batch([hover, self.update_reader(reader::Msg::ChapterRail(i))])
+            }
+            "chapter-rail-release" => {
+                let hover = self.update_reader(reader::Msg::ChapterHover(false));
+                Task::batch([hover, self.update_reader(reader::Msg::ChapterRailDone)])
             }
             "width" => {
                 ap_wait(self, Wait::Pages);
