@@ -175,6 +175,30 @@ impl App {
                     None => Task::none(),
                 }
             }
+            "switch" => Task::done(Message::SwitchProfile),
+            // Profile picker steps: add | new | back | return | edit <name> | name <v> | pin <v>
+            // | color <n> | picture <path> | save | delete | select <name>
+            "picker" => {
+                use crate::screens::profiles::Msg as P;
+                let (verb, rest) = arg.split_once(' ').unwrap_or((arg.as_str(), ""));
+                let id_of = |n: &str| self.profiles.list().unwrap_or_default().into_iter().find(|p| p.name == n).map(|p| p.id);
+                let m = match verb {
+                    "add" => Some(P::Add),
+                    "new" => Some(P::New),
+                    "back" => Some(P::Back),
+                    "return" => Some(P::Return),
+                    "edit" => id_of(rest).map(P::Edit),
+                    "select" => id_of(rest).map(P::Select),
+                    "name" => Some(P::EditName(rest.into())),
+                    "pin" => Some(P::EditPin(rest.into())),
+                    "color" => rest.parse().ok().map(P::EditColor),
+                    "picture" => Some(P::PicturePicked(Some(PathBuf::from(rest)))),
+                    "save" => Some(P::Save),
+                    "delete" => Some(P::Delete),
+                    _ => None,
+                };
+                m.map_or_else(Task::none, |m| Task::done(Message::Profiles(m)))
+            }
             "nav" => {
                 let tab = match arg.as_str() {
                     "home" => Tab::Home,

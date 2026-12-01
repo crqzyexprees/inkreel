@@ -1,6 +1,7 @@
 //! Profiles: separate people sharing one computer, each with an optional PIN.
 //!
 //! A PIN keeps people out of a Profile at the picker; it does not encrypt anything (see GLOSSARY).
+use std::path::PathBuf;
 
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
@@ -91,6 +92,37 @@ impl Profiles {
         Ok(())
     }
 
+    pub fn set_color(&self, id: i64, color: i64) -> Result<()> {
+        self.db.execute("UPDATE profile SET color = ?1 WHERE id = ?2", params![color, id])?;
+        Ok(())
+    }
+
+    /// The Profile's picture, if it has one (a PNG in its folder; the name changes with each
+    /// new picture so image caches never show an old one).
+    pub fn avatar(&self, id: i64) -> Option<PathBuf> {
+        let dir = self.data.profile_dir(id);
+        std::fs::read_dir(dir)
+            .ok()?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("avatar-") && n.ends_with(".png")))
+            .max()
+    }
+
+    /// Replace the Profile's picture with these PNG bytes (`None` removes it).
+    pub fn set_avatar(&self, id: i64, png: Option<&[u8]>) -> Result<()> {
+        let dir = self.data.profile_dir(id);
+        std::fs::create_dir_all(&dir)?;
+        let old = self.avatar(id);
+        if let Some(bytes) = png {
+            std::fs::write(dir.join(format!("avatar-{:013}.png", crate::now_millis())), bytes)?;
+        }
+        if let Some(old) = old {
+            let _ = std::fs::remove_file(old);
+        }
+        Ok(())
+    }
+
     /// Set or clear (`None`) a Profile's PIN.
     pub fn set_pin(&self, id: i64, pin: Option<&str>) -> Result<()> {
         let hash = pin.map(hash_pin).transpose()?;
@@ -146,6 +178,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = Profiles::open(DataDir::new(dir.path())).unwrap();
         (dir, p)
+    }
+
+    #[test]
+    fn avatar_replace_and_remove() {
+        let (_d, p) = profiles();
+        let me = p.create("Me", None).unwrap();
+        assert!(p.avatar(me.id).is_none());
+        p.set_avatar(me.id, Some(b"one")).unwrap();
+        let first = p.avatar(me.id).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        p.set_avatar(me.id, Some(b"two")).unwrap();
+        let second = p.avatar(me.id).unwrap();
+        assert_ne!(first, second);
+        assert!(!first.exists());
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        p.set_avatar(me.id, None).unwrap();
+        assert!(p.avatar(me.id).is_none());
+        p.set_color(me.id, 5).unwrap();
+        assert_eq!(p.get(me.id).unwrap().color, 5);
     }
 
     #[test]

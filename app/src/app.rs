@@ -42,6 +42,10 @@ pub struct App {
     pub app_update: Option<crate::app_update::Available>,
     app_update_checked: bool,
     pub fx: Fx,
+    /// The screen to go back to when the picker was opened from inside a Profile.
+    pub profiles_return: Option<Box<Screen>>,
+    /// Profile pictures, by Profile id.
+    pub avatars: HashMap<i64, Handle>,
 }
 
 pub struct Toast {
@@ -203,8 +207,31 @@ impl App {
             app_update: None,
             app_update_checked: false,
             fx: Fx::default(),
+            profiles_return: None,
+            avatars: HashMap::new(),
         };
+        let mut app = app;
+        app.refresh_avatars();
         (app, Task::none())
+    }
+
+    /// Reload every Profile's picture from disk.
+    pub fn refresh_avatars(&mut self) {
+        self.avatars = self
+            .profiles
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| Some((p.id, Handle::from_path(self.profiles.avatar(p.id)?))))
+            .collect();
+    }
+
+    /// A Profile's picture, or its coloured initial.
+    pub fn avatar<'a>(&self, p: &Profile, size: f32) -> Element<'a, Message> {
+        match self.avatars.get(&p.id) {
+            Some(h) => container(iced::widget::image(h.clone()).width(size).height(size).border_radius(size / 4.0)).into(),
+            None => ui::avatar(&p.name, p.color, size),
+        }
     }
 
     pub fn title(&self) -> String {
@@ -353,18 +380,6 @@ impl App {
         )
     }
 
-    fn close_profile(&mut self) -> Task<Message> {
-        let stop = match self.session.take() {
-            Some(s) => {
-                let runner = s.runner.clone();
-                Task::perform(async move { runner.stop().await }, |_| Message::RunnerStopped)
-            }
-            None => Task::none(),
-        };
-        self.screen = Screen::Profiles(profiles::State::new(&self.profiles));
-        stop
-    }
-
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.update_inner(message);
         let (screen, tab) = (self.screen_id(), self.current_tab());
@@ -405,7 +420,14 @@ impl App {
                 if let (Screen::Reader(r), Some(s)) = (&mut self.screen, &self.session) {
                     r.save_progress(&s.store);
                 }
-                self.close_profile()
+                if self.fullscreen {
+                    let _ = self.set_fullscreen(false);
+                }
+                // Keep this Profile open underneath, so "Back" returns to exactly where it was.
+                let picker = Screen::Profiles(profiles::State::new(&self.profiles));
+                self.profiles_return = Some(Box::new(std::mem::replace(&mut self.screen, picker)));
+                self.refresh_avatars();
+                Task::none()
             }
             Message::RunnerStarted(result) => {
                 let Some(s) = &mut self.session else { return Task::none() };
@@ -500,7 +522,10 @@ impl App {
             }
             Message::DeleteProfile(id) => {
                 match self.profiles.delete(id) {
-                    Ok(()) => self.toast("Profile deleted"),
+                    Ok(()) => {
+                        self.refresh_avatars();
+                        self.toast("Profile deleted")
+                    }
                     Err(e) => self.error(format!("Couldn't delete the Profile: {e}")),
                 }
                 self.screen = Screen::Profiles(profiles::State::new(&self.profiles));
@@ -724,7 +749,7 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         let body: Element<'_, Message> = match (&self.screen, &self.session) {
-            (Screen::Profiles(state), _) => profiles::view(state, &self.profiles),
+            (Screen::Profiles(state), _) => profiles::view(state, self),
             (_, None) => text("No Profile open").into(),
             (Screen::Home(state), Some(s)) => home::view(state, s, &self.fx),
             (Screen::Library(state), Some(s)) => library::view(state, s, &self.fx),
@@ -898,7 +923,7 @@ impl App {
             right = right.push(status(ui::ACCENT, format!("Checking for new chapters {done}/{total}")));
         }
         right = right.push(runner).push(
-            button(row![ui::avatar(&s.profile.name, s.profile.color, 28.0), text(&s.profile.name).size(14)].spacing(8).align_y(Alignment::Center))
+            button(row![self.avatar(&s.profile, 28.0), text(&s.profile.name).size(14)].spacing(8).align_y(Alignment::Center))
                 .on_press(Message::SwitchProfile)
                 .padding([4, 10])
                 .style(ui::ghost),
