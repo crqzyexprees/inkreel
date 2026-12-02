@@ -257,6 +257,37 @@ impl ProfileStore {
         Ok(())
     }
 
+    /// Renames a category. `Ok(false)` when another category already has that name (names
+    /// are unique, as in Mihon); renaming to its own name, or only changing case, is fine.
+    pub fn rename_category(&self, id: i64, name: &str) -> Result<bool> {
+        let taken: bool = self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM category WHERE name = ?1 AND id != ?2)",
+            params![name, id],
+            |r| r.get(0),
+        )?;
+        if taken {
+            return Ok(false);
+        }
+        self.db.execute("UPDATE category SET name = ?1 WHERE id = ?2", params![name, id])?;
+        Ok(true)
+    }
+
+    /// Moves a category `delta` places (−1 = one up, +1 = one down), clamped to the ends.
+    /// Afterwards the sort values are dense (0, 1, 2…), whatever they were before.
+    pub fn move_category(&self, id: i64, delta: i64) -> Result<()> {
+        let mut ids: Vec<i64> = self.categories()?.into_iter().map(|c| c.id).collect();
+        let Some(from) = ids.iter().position(|&c| c == id) else { return Ok(()) };
+        let to = (from as i64 + delta).clamp(0, ids.len() as i64 - 1) as usize;
+        let moved = ids.remove(from);
+        ids.insert(to, moved);
+        let tx = self.db.unchecked_transaction()?;
+        for (sort, id) in ids.iter().enumerate() {
+            tx.execute("UPDATE category SET sort = ?1 WHERE id = ?2", params![sort as i64, id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn set_manga_categories(&self, manga_id: i64, categories: &[i64]) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
         tx.execute("DELETE FROM manga_category WHERE manga_id = ?1", [manga_id])?;
@@ -598,5 +629,31 @@ mod tests {
         let counts = store.chapter_page_counts(m).unwrap();
         assert_eq!(counts.get(&c1), Some(&32));
         assert_eq!(counts.get(&c2), None);
+    }
+
+    #[test]
+    fn rename_and_reorder_categories() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path().join("data"));
+        let p = Profiles::open(data.clone()).unwrap().create("A", None).unwrap();
+        let store = ProfileStore::open(&data, p.id).unwrap();
+        let a = store.create_category("A").unwrap();
+        store.create_category("B").unwrap();
+        let c = store.create_category("C").unwrap();
+        let names = || store.categories().unwrap().into_iter().map(|c| c.name).collect::<Vec<_>>();
+
+        assert!(!store.rename_category(a, "B").unwrap());
+        assert!(store.rename_category(a, "a").unwrap());
+        assert!(store.rename_category(a, "Reading").unwrap());
+        assert_eq!(names(), ["Reading", "B", "C"]);
+
+        store.move_category(c, -1).unwrap();
+        assert_eq!(names(), ["Reading", "C", "B"]);
+        store.move_category(a, -1).unwrap(); // already first
+        assert_eq!(names(), ["Reading", "C", "B"]);
+        store.move_category(a, 5).unwrap();
+        assert_eq!(names(), ["C", "B", "Reading"]);
+        let sorts: Vec<i64> = store.categories().unwrap().iter().map(|c| c.sort).collect();
+        assert_eq!(sorts, [0, 1, 2]);
     }
 }

@@ -18,10 +18,20 @@ use crate::{
     update::{INTERVAL_CHOICES, INTERVAL_KEY, UpdateState},
 };
 
+pub fn scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("settings-scroll")
+}
+
+fn category_name_box() -> iced::widget::Id {
+    iced::widget::Id::new("category-name")
+}
+
 pub struct State {
     pub mode: ReadingMode,
     pub interval: Interval,
     pub new_category: String,
+    /// The category being renamed and the name typed so far.
+    pub renaming: Option<(i64, String)>,
     pub new_pin: String,
     pub rename: String,
     pub delete_confirm: String,
@@ -52,6 +62,7 @@ impl State {
             mode: crate::screens::reader::effective_mode(store, None),
             interval: Interval(UpdateState::interval_hours(store)),
             new_category: String::new(),
+            renaming: None,
             new_pin: String::new(),
             rename: String::new(),
             delete_confirm: String::new(),
@@ -76,6 +87,11 @@ pub enum Msg {
     NewCategory(String),
     AddCategory,
     DeleteCategory(i64),
+    RenameCategory(i64),
+    CategoryName(String),
+    SaveCategoryName,
+    CancelCategoryName,
+    MoveCategory(i64, i64),
     CreateBackup,
     BackupSaved(Result<Option<PathBuf>, String>),
     RestoreBackup,
@@ -140,6 +156,36 @@ impl App {
             }
             Msg::DeleteCategory(id) => {
                 let _ = s.store.delete_category(id);
+                s.reload_library();
+            }
+            Msg::RenameCategory(id) => {
+                let name = s.categories.iter().find(|c| c.id == id).map(|c| c.name.trim().to_owned());
+                state.renaming = name.map(|n| (id, n));
+                return iced::widget::operation::focus(category_name_box());
+            }
+            Msg::CategoryName(v) => {
+                if let Some((_, name)) = &mut state.renaming {
+                    *name = v;
+                }
+            }
+            Msg::CancelCategoryName => state.renaming = None,
+            Msg::SaveCategoryName => {
+                let Some((id, name)) = state.renaming.clone() else { return Task::none() };
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    return Task::none();
+                }
+                match s.store.rename_category(id, &name) {
+                    Ok(true) => {
+                        state.renaming = None;
+                        s.reload_library();
+                    }
+                    Ok(false) => self.toast(format!("There's already a category called \"{name}\"")),
+                    Err(e) => self.toast(format!("Couldn't rename: {e}")),
+                }
+            }
+            Msg::MoveCategory(id, delta) => {
+                let _ = s.store.move_category(id, delta);
                 s.reload_library();
             }
             Msg::CreateBackup => {
@@ -416,14 +462,37 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     );
 
     let mut cats = column![text("Categories").size(16)].spacing(8);
-    for c in &s.categories {
-        cats = cats.push(
-            row![
-                text(c.name.trim()).size(14).width(Length::Fill),
-                button(text("Delete").size(13)).on_press(Message::Settings(Msg::DeleteCategory(c.id))).style(ui::ghost),
+    if s.categories.len() > 1 {
+        cats = cats.push(ui::muted("The Library shows category tabs in this order."));
+    }
+    let last = s.categories.len().saturating_sub(1);
+    for (i, c) in s.categories.iter().enumerate() {
+        let id = c.id;
+        let arrow = |label: &'static str, delta: i64, enabled: bool| {
+            button(text(label).size(13))
+                .on_press_maybe(enabled.then_some(Message::Settings(Msg::MoveCategory(id, delta))))
+                .style(ui::ghost)
+        };
+        let line = match &state.renaming {
+            Some((rid, name)) if *rid == id => row![
+                ui::text_input("Category name", name)
+                    .id(category_name_box())
+                    .on_input(|v| Message::Settings(Msg::CategoryName(v)))
+                    .on_submit(Message::Settings(Msg::SaveCategoryName)),
+                button(text("Save").size(13)).on_press(Message::Settings(Msg::SaveCategoryName)).style(ui::secondary),
+                button(text("Cancel").size(13)).on_press(Message::Settings(Msg::CancelCategoryName)).style(ui::ghost),
             ]
-            .align_y(Alignment::Center),
-        );
+            .spacing(6),
+            _ => row![
+                text(c.name.trim()).size(14).width(Length::Fill),
+                arrow("↑", -1, i > 0),
+                arrow("↓", 1, i < last),
+                button(text("Rename").size(13)).on_press(Message::Settings(Msg::RenameCategory(id))).style(ui::ghost),
+                button(text("Delete").size(13)).on_press(Message::Settings(Msg::DeleteCategory(id))).style(ui::ghost),
+            ]
+            .spacing(2),
+        };
+        cats = cats.push(line.align_y(Alignment::Center));
     }
     cats = cats.push(
         row![
@@ -576,6 +645,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
         .padding(20)
         .max_width(860),
     )
+    .id(scroll_id())
     .height(Length::Fill)
     .into()
 }

@@ -1,6 +1,6 @@
 # Inkreel — build progress
 
-Last updated: 2026-12-01 (night, v1.0.0 released). Goal: v1 shipped; next: gaps, Windows (see `GLOSSARY.md` and `docs/adr/` for the design).
+Last updated: 2026-12-02 (categories rename/reorder after v1.0.0). Goal: v1 shipped; next: gaps, Windows (see `GLOSSARY.md` and `docs/adr/` for the design).
 
 ## Done ✅
 
@@ -86,6 +86,8 @@ Last updated: 2026-12-01 (night, v1.0.0 released). Goal: v1 shipped; next: gaps,
 
 **Browse filters** (2026-12-01): "Filters · N" side panel (header, separator, checkbox, include/exclude chips, text, select, sort, groups) with Reset (also re-asks the Source) and Apply, with or without a query. `search_filtered` sends only what differs from the defaults; the runner keeps no filter state. Popular/Latest ignore filters, like Mihon. Verified on MangaDex and Weeb Central.
 
+**Categories: rename and reorder** (2026-12-02): Settings → Categories has ↑/↓ (greyed at the ends), Rename (inline box, focused; Enter or Save, Cancel) and Delete per row; the Library's tabs follow that order. `ProfileStore::rename_category` refuses a name another category has (toast "There's already a category called …"; case-only changes are fine), `move_category` rewrites `sort` densely, so Backups keep the order. Verified in the app with the demo backup (autopilot `category …`, `settings-scroll <fraction>` now also scrolls Settings).
+
 **Smaller gaps fixed** (2026-12-01): Mihon chapter bookmarks shown (★, Bookmark/Unbookmark) and "Mark previous read" on a manga's page; "Show 18+" toggle (`show_nsfw`) for Extensions, Browse and Search all sources; the runner's "Local source" hidden from Browse.
 
 **Autopilot screenshots fixed** (2026-12-01): stale / text-less shots were not Backup restore (it has always run in `spawn_blocking`). iced's `window::screenshot` re-renders the last drawn frame, whose text is only weakly referenced, so a capture after a UI rebuild but before the next redraw lost text. `shot` now waits for a frame drawn after the last change and after animations settle (≤1 s), retakes if anything changed, and saves off the UI thread. Before: toast text missing in 3 of 6 runs; after: 14 of 14 clean. `update` also warns (`slow update: <msg> took N ms`) for anything over 100 ms on the UI thread.
@@ -129,7 +131,6 @@ Found while building Source settings and Browse filters, by comparing against Mi
 
 | Gap | Size | Notes |
 |---|---|---|
-| Categories: no rename or reorder | 2 h | Mihon has both |
 | Library filters (unread, downloaded, started, bookmarked) | half a day | |
 | Chapter list filter/sort (scanlator, downloaded, bookmarked) | half a day | |
 | Open a manga in the system browser (Mihon's WebView) | 1–2 h | Suwayomi's `realUrl` |

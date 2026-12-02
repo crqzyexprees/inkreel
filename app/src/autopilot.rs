@@ -31,7 +31,7 @@
 //!   source-settings [name]         open a Source's settings (default: the open Browse Source)
 //!   pref <title>=<value>           change a setting: on/off, a list entry, entries joined by ",", text
 //!   back                           leave Source settings
-//!   settings-scroll end|top        scroll Source settings to the bottom / top
+//!   settings-scroll end|top|<0–1>  scroll Source settings (or Settings) to the bottom / top / a fraction
 //!   filters                        show / hide Browse's filter panel
 //!   expand <group>                 open a filter group
 //!   filter <name>[/<child>]=<value>  on/off, include/exclude/ignore, a Select entry, a Sort entry[:asc], text
@@ -41,6 +41,7 @@
 //!   ext-settings <extension name>  open an installed Extension's Source settings
 //!   nsfw on|off                    show / hide 18+ Extensions and Sources
 //!   chapter-bookmark <i> / mark-previous <i>   on a manga's page (chapters newest first)
+//!   category add <name> | rename <name>=<new> | rename-start <name> | up|down|delete <name>   (in Settings)
 //!   search-all <query>            Browse's "Search all sources"
 //!   open-result <n>
 //!   shot <path.png>              screenshot, taken from a frame drawn after the last change
@@ -662,6 +663,38 @@ impl App {
                 pkg.map_or_else(Task::none, |p| self.update_extensions(extensions::Msg::Settings(p)))
             }
             "nsfw" => self.update_extensions(extensions::Msg::ShowNsfw(arg == "on")),
+            // In Settings: category add <name> | rename <name>=<new> | up <name> | down <name> | delete <name>
+            "category" => {
+                use crate::screens::settings::Msg as S;
+                let (op, rest) = arg.split_once(' ').unwrap_or((arg.as_str(), ""));
+                let find = |name: &str| {
+                    self.session.as_ref().and_then(|s| s.categories.iter().find(|c| c.name.trim() == name.trim()).map(|c| c.id))
+                };
+                match (op, rest.split_once('=')) {
+                    ("add", _) => {
+                        let _ = self.update_settings(S::NewCategory(rest.to_owned()));
+                        self.update_settings(S::AddCategory)
+                    }
+                    ("rename", Some((old, new))) => match find(old) {
+                        Some(id) => {
+                            let _ = self.update_settings(S::RenameCategory(id));
+                            let _ = self.update_settings(S::CategoryName(new.to_owned()));
+                            self.update_settings(S::SaveCategoryName)
+                        }
+                        None => Task::none(),
+                    },
+                    ("rename-start", _) => match find(rest) {
+                        Some(id) => self.update_settings(S::RenameCategory(id)),
+                        None => Task::none(),
+                    },
+                    ("up" | "down" | "delete", _) => match find(rest) {
+                        Some(id) if op == "delete" => self.update_settings(S::DeleteCategory(id)),
+                        Some(id) => self.update_settings(S::MoveCategory(id, if op == "up" { -1 } else { 1 })),
+                        None => Task::none(),
+                    },
+                    _ => Task::none(),
+                }
+            }
             // On a manga's page: chapter <i> (newest first) — bookmark it / mark the ones before it read.
             "chapter-bookmark" | "mark-previous" => {
                 let i: usize = arg.parse().unwrap_or(0);
@@ -768,8 +801,16 @@ impl App {
             "filter-reset" => self.update_browse(browse::Msg::ResetFilters),
             "settings-scroll" => {
                 use iced::widget::{operation, scrollable::RelativeOffset};
-                let y = if arg == "end" { 1.0 } else { 0.0 };
-                operation::snap_to(crate::screens::source_settings::scroll_id(), RelativeOffset { x: 0.0, y })
+                let y = match arg.as_str() {
+                    "end" => 1.0,
+                    "top" => 0.0,
+                    f => f.parse().unwrap_or(0.0),
+                };
+                let id = match self.screen {
+                    Screen::Settings(_) => crate::screens::settings::scroll_id(),
+                    _ => crate::screens::source_settings::scroll_id(),
+                };
+                operation::snap_to(id, RelativeOffset { x: 0.0, y })
             }
             "log-results" => {
                 if let Screen::Browse(b) = &self.screen {
