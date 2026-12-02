@@ -339,7 +339,7 @@ fn series_grid<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, 
                 layers = layers.push(container(ui::badge(unfinished.to_string())).padding(6));
             }
             let sub = if missing > 0 {
-                format!("{} items · {missing} missing", items.len())
+                format!("{} item{} · {missing} missing", items.len(), if items.len() == 1 { "" } else { "s" })
             } else if items.len() == 1 {
                 kind_label(first.kind).to_owned()
             } else {
@@ -384,7 +384,7 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
         cover,
         column![
             text(series).size(26),
-            ui::muted(format!("{} items · {read} finished", items.len())),
+            ui::muted(format!("{} item{} · {read} finished", items.len(), if items.len() == 1 { "" } else { "s" })),
             button(text(if items.iter().any(|i| i.last_read > 0) { "Continue" } else { "Start reading" }).size(15))
                 .on_press(Message::Local(Msg::Continue(series.to_owned())))
                 .style(ui::primary),

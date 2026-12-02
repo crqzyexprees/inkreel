@@ -25,6 +25,8 @@ use crate::{
 pub const RUNNER_IDLE_STOP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// Page cache cap (ADR 0001): recently read pages stay instant and readable offline.
 pub const PAGE_CACHE_BYTES: u64 = 500 * 1024 * 1024;
+/// An `update` slower than this is logged: heavy work belongs in a `Task` / `spawn_blocking`.
+const SLOW_UPDATE: std::time::Duration = std::time::Duration::from_millis(100);
 
 pub struct App {
     pub data: DataDir,
@@ -191,6 +193,47 @@ pub enum Message {
     Found(u64, i64, Result<Vec<inkreel_runner::RunnerManga>, String>),
 }
 
+impl Message {
+    /// The message's name, for logs.
+    fn kind(&self) -> &'static str {
+        match self {
+            Message::Frame => "Frame",
+            Message::Hover(..) => "Hover",
+            Message::Home(_) => "Home",
+            Message::Tick => "Tick",
+            Message::Event(..) => "Event",
+            Message::CloseRequested(_) => "CloseRequested",
+            Message::DismissToast => "DismissToast",
+            Message::Nav(_) => "Nav",
+            Message::SwitchProfile => "SwitchProfile",
+            Message::RunnerStarted(_) => "RunnerStarted",
+            Message::RunnerStopped => "RunnerStopped",
+            Message::WantCover(_) => "WantCover",
+            Message::CoverLoaded(..) => "CoverLoaded",
+            Message::AcceptRepo(_) => "AcceptRepo",
+            Message::RepoAdded(_) => "RepoAdded",
+            Message::DeleteProfile(_) => "DeleteProfile",
+            Message::AppUpdate(_) => "AppUpdate",
+            Message::DismissAppUpdate => "DismissAppUpdate",
+            Message::OpenUrl(_) => "OpenUrl",
+            Message::Download(_) => "Download",
+            Message::Autopilot(_) => "Autopilot",
+            Message::Modifiers(_) => "Modifiers",
+            Message::Profiles(_) => "Profiles",
+            Message::Library(_) => "Library",
+            Message::Manga(_) => "Manga",
+            Message::Reader(_) => "Reader",
+            Message::Browse(_) => "Browse",
+            Message::Extensions(_) => "Extensions",
+            Message::Settings(_) => "Settings",
+            Message::Local(_) => "Local",
+            Message::Update(_) => "Update",
+            Message::Migrate(_) => "Migrate",
+            Message::Found(..) => "Found",
+        }
+    }
+}
+
 impl App {
     pub fn new() -> (Self, Task<Message>) {
         let data = DataDir::default_location();
@@ -269,11 +312,14 @@ impl App {
         if self.fullscreen && matches!(self.screen, Screen::Reader(_)) && self.controls_shown() {
             subs.push(iced::time::every(std::time::Duration::from_millis(400)).map(|_| Message::Frame));
         }
-        if self.autopilot.is_some() {
+        if let Some(ap) = &self.autopilot {
             subs.push(
                 iced::time::every(std::time::Duration::from_millis(300))
                     .map(|_| Message::Autopilot(crate::autopilot::Msg::Step)),
             );
+            if ap.wants_frames() {
+                subs.push(window::frames().map(|at| Message::Autopilot(crate::autopilot::Msg::Drawn(at))));
+            }
         }
         if self.toast.is_some() {
             subs.push(iced::time::every(std::time::Duration::from_secs(5)).map(|_| Message::DismissToast));
@@ -295,7 +341,7 @@ impl App {
     }
 
     /// Anything moving on screen right now (drives the frame subscription).
-    fn animating(&self, now: Instant) -> bool {
+    pub fn animating(&self, now: Instant) -> bool {
         self.fx.animating(now)
             || matches!(&self.screen, Screen::Reader(r) if r.gliding())
             || self.session.as_ref().is_some_and(|s| {
@@ -386,7 +432,21 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if let Some(ap) = &mut self.autopilot {
+            if matches!(message, Message::Frame) {
+                ap.animated();
+            } else if crate::autopilot::changes_view(&message) {
+                ap.changed();
+            }
+        }
+        // Everything here runs on the UI thread: nothing may block it (the window can't redraw).
+        let started = std::time::Instant::now();
+        let kind = message.kind();
         let task = self.update_inner(message);
+        let took = started.elapsed();
+        if took > SLOW_UPDATE {
+            tracing::warn!("slow update: {kind} took {} ms on the UI thread", took.as_millis());
+        }
         let (screen, tab) = (self.screen_id(), self.current_tab());
         self.fx.observe(screen, tab, Instant::now());
         task
