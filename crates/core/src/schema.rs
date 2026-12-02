@@ -14,6 +14,12 @@ CREATE TABLE IF NOT EXISTS pin_guard (
     locked_until INTEGER NOT NULL
 );
 
+-- Settings for this computer rather than one Profile (e.g. how novels are shown).
+CREATE TABLE IF NOT EXISTS app_setting (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+
 "#;
 
 pub const PROFILE: &str = r#"
@@ -183,5 +189,13 @@ CREATE TABLE IF NOT EXISTS local_reading (
     title          TEXT NOT NULL,
     read_duration  INTEGER NOT NULL DEFAULT 0,
     last_read      INTEGER NOT NULL DEFAULT 0
+);
+
+-- Where each EPUB novel was left (an EPUB CFI), by content like local_reading.
+CREATE TABLE IF NOT EXISTS local_novel (
+    fingerprint  TEXT PRIMARY KEY,
+    cfi          TEXT NOT NULL,
+    fraction     REAL NOT NULL DEFAULT 0,
+    updated_at   INTEGER NOT NULL
 );
 "#;

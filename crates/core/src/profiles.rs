@@ -54,6 +54,19 @@ impl Profiles {
         &self.data
     }
 
+    /// A setting for this computer as a whole (not one Profile).
+    pub fn app_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT value FROM app_setting WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_app_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO app_setting (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     pub fn list(&self) -> Result<Vec<Profile>> {
         let mut stmt = self
             .db

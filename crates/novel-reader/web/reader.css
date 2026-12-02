@@ -1,0 +1,73 @@
+/* Inkreel's novel reader chrome. The book itself is styled in reader.js (bookCSS). */
+:root {
+    --bg: #ffffff;
+    --fg: #1b1b1b;
+    --ui: #f2f1ef;
+    --ui-fg: #4a4a4a;
+    --line: rgba(0, 0, 0, .12);
+    --accent: #e8645a;
+    color-scheme: light;
+    font: 14px/1.4 system-ui, sans-serif;
+}
+:root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg); }
+body { display: grid; grid-template-rows: auto 1fr auto; }
+[hidden] { display: none !important; }
+
+button {
+    font: inherit;
+    color: var(--ui-fg);
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+    padding: 6px 10px;
+    cursor: pointer;
+}
+button:hover { background: var(--line); }
+button.on { background: var(--accent); color: #fff; }
+button.icon { font-size: 18px; min-width: 36px; padding: 4px 8px; }
+
+#bar, #foot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    background: var(--ui);
+    color: var(--ui-fg);
+    min-width: 0;
+}
+#bar { border-bottom: 1px solid var(--line); }
+#foot { border-top: 1px solid var(--line); }
+#heading { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+#book-title { font-weight: 600; }
+#chapter { opacity: .75; }
+#progress { flex: 1; accent-color: var(--accent); }
+#percent { min-width: 3.5em; text-align: end; font-variant-numeric: tabular-nums; }
+
+#stage { position: relative; min-height: 0; }
+foliate-view { display: block; width: 100%; height: 100%; }
+#message { position: absolute; inset: 0; display: grid; place-items: center; padding: 2em; text-align: center; opacity: .8; }
+
+#scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .25); z-index: 5; }
+.panel {
+    position: fixed;
+    z-index: 6;
+    background: var(--ui);
+    color: var(--ui-fg);
+    border: 1px solid var(--line);
+    box-shadow: 0 10px 40px rgba(0, 0, 0, .25);
+    overflow: auto;
+}
+.panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin: 4px 6px 10px; }
+#toc { top: 0; bottom: 0; inset-inline-start: 0; width: min(360px, 85vw); padding: 12px 8px; }
+#toc ol { list-style: none; margin: 0; padding: 0; }
+#toc ol ol { padding-inline-start: 14px; }
+#toc button { display: block; width: 100%; text-align: start; padding: 7px 10px; }
+#toc button.current { color: var(--accent); font-weight: 600; }
+#settings { top: 44px; inset-inline-end: 8px; width: min(380px, 94vw); padding: 12px; border-radius: 12px; }
+.row { display: flex; align-items: center; gap: 10px; margin: 8px 4px; }
+.label { width: 5.5em; opacity: .8; }
+.seg { display: flex; align-items: center; gap: 2px; background: var(--line); padding: 2px; border-radius: 10px; flex: 1; }
+.seg button { flex: 1; }
+#font-size { min-width: 4em; text-align: center; font-variant-numeric: tabular-nums; }

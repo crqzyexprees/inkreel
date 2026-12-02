@@ -70,6 +70,7 @@ pub enum Msg {
     Mode(ReadingMode),
     DeleteAfterRead(bool),
     CheckUpdates(bool),
+    NovelEmbed(bool),
     OpenDownloads,
     Interval(Interval),
     NewCategory(String),
@@ -113,6 +114,10 @@ impl App {
             Msg::CheckUpdates(on) => {
                 state.check_updates = on;
                 let _ = s.store.set_setting(crate::app_update::CHECK_KEY, if on { "1" } else { "0" });
+            }
+            Msg::NovelEmbed(on) => {
+                crate::novel::set_embed_wanted(&self.profiles, on);
+                self.toast("Takes effect the next time Inkreel starts");
             }
             Msg::OpenDownloads => {
                 let dir = s.store.downloads_dir();
@@ -339,6 +344,24 @@ fn human_bytes(b: i64) -> String {
     }
 }
 
+/// Linux only: novels open in their own window (native Wayland), or inside this one via XWayland.
+fn novel_window<'a>() -> Element<'a, Message> {
+    if !cfg!(target_os = "linux") {
+        return space().height(0).into();
+    }
+    column![
+        checkbox(crate::novel::embed_wanted())
+            .label("Show EPUB novels inside the main window")
+            .on_toggle(|on| Message::Settings(Msg::NovelEmbed(on))),
+        ui::muted(
+            "Off: novels open in their own window. On: Inkreel runs through XWayland so the novel can sit inside its window \
+             (text may look slightly soft with fractional scaling). Takes effect the next time Inkreel starts.",
+        ),
+    ]
+    .spacing(4)
+    .into()
+}
+
 fn today() -> String {
     let ms = inkreel_core::now_millis();
     crate::screens::manga::format_date(ms)
@@ -354,6 +377,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             ]
             .align_y(Alignment::Center),
             ui::muted("Each manga can override this from its page or inside the reader."),
+            novel_window(),
         ]
         .spacing(10),
     );

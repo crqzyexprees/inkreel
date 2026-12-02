@@ -1,0 +1,324 @@
+// Inkreel's novel reader page: foliate-js plus a small toolbar, contents and settings.
+// Book text is untrusted: it is only ever put on screen with textContent, never as HTML, and
+// the page only talks to the helper through the few messages it checks (see main.rs PageMsg).
+import './foliate-js/view.js'
+
+const $ = s => document.querySelector(s)
+const post = msg => {
+    try { window.ipc.postMessage(JSON.stringify(msg)) } catch (e) { console.error(e) }
+}
+
+const THEMES = {
+    light: { bg: '#ffffff', fg: '#1b1b1b', link: '#1c5fb8', ui: '#f2f1ef', uiFg: '#4a4a4a', line: 'rgba(0,0,0,.12)' },
+    sepia: { bg: '#f5ecd9', fg: '#43341f', link: '#8a4b12', ui: '#eadfc6', uiFg: '#5b4a31', line: 'rgba(67,52,31,.16)' },
+    dark: { bg: '#17171b', fg: '#d9d5cc', link: '#8fb8f2', ui: '#202026', uiFg: '#c4c0b8', line: 'rgba(255,255,255,.12)' },
+}
+const MARGINS = {
+    narrow: { gap: '3%', margin: '28px', inline: '960px' },
+    normal: { gap: '6%', margin: '48px', inline: '720px' },
+    wide: { gap: '11%', margin: '72px', inline: '600px' },
+}
+const FONT_STEPS = [60, 70, 80, 90, 100, 110, 120, 135, 150, 175, 200, 250]
+
+// Elements whose text colour a theme may override. Never touches writing-mode, text-orientation
+// or ruby layout, so vertical text and ruby render as the publisher set them.
+const TEXT = 'p, div, span, li, dd, dt, dl, blockquote, h1, h2, h3, h4, h5, h6, td, th, caption, figcaption, '
+    + 'em, i, b, strong, small, big, cite, q, sup, sub, ruby, rb, rt, rp, rtc, section, article, aside, header, '
+    + 'footer, nav, pre, code, font, center, label, abbr, s, u, mark, time, var, kbd, samp, hgroup, address'
+
+// Publisher styling by default: the "before" sheet loses to the book's own CSS, "after" wins.
+const bookCSS = s => {
+    const t = THEMES[s.theme] ?? THEMES.light
+    const before = `
+        html { color-scheme: ${s.theme === 'dark' ? 'dark' : 'light'}; background: ${t.bg}; color: ${t.fg}; }
+        a:any-link { color: ${t.link}; }`
+    let after = `
+        pre { white-space: pre-wrap !important; }`
+    // Scales the book's own root size (measured on load, see markBase), so 150% means 1.5×.
+    if (s.font_size !== 100) after += `
+        html[data-ink-base] { font-size: calc(var(--ink-base) * ${s.font_size / 100}) !important; }`
+    if (s.theme !== 'light') after += `
+        html, body { background: ${t.bg} !important; color: ${t.fg} !important; }
+        :is(${TEXT}) { color: inherit !important; background-color: transparent !important; }
+        a:any-link, a:any-link :is(${TEXT}) { color: ${t.link} !important; }`
+    if (!s.publisher_font) after += `
+        body, body :not(code, pre, kbd, samp, tt, code *, pre *) { font-family: serif !important; }`
+    return [before, after]
+}
+
+let view = null
+let settings = null
+let dev = false
+let pending = null
+let timer = 0
+let tocButtons = []
+let lastWheel = 0
+
+const showMessage = text => {
+    const m = $('#message')
+    m.textContent = text
+    m.hidden = !text
+}
+
+const formatTitle = x => {
+    if (!x) return ''
+    if (typeof x === 'string') return x
+    return x[Object.keys(x)[0]] ?? ''
+}
+
+// Remember the publisher's root text size before our size rule (which needs this mark) applies.
+function markBase(doc) {
+    const html = doc.documentElement
+    if (html.hasAttribute('data-ink-base')) return
+    html.style.setProperty('--ink-base', doc.defaultView.getComputedStyle(html).fontSize)
+    html.setAttribute('data-ink-base', '')
+}
+
+const paged = () => settings?.flow !== 'scrolled'
+
+function applyChrome() {
+    const t = THEMES[settings.theme] ?? THEMES.light
+    const root = document.documentElement
+    root.dataset.theme = settings.theme
+    for (const [k, v] of Object.entries({ bg: t.bg, fg: t.fg, ui: t.ui, 'ui-fg': t.uiFg, line: t.line }))
+        root.style.setProperty(`--${k}`, v)
+    $('#font-size').textContent = `${settings.font_size}%`
+    for (const seg of document.querySelectorAll('.seg[data-key]')) {
+        const value = String(settings[seg.dataset.key])
+        for (const b of seg.querySelectorAll('button')) b.classList.toggle('on', b.dataset.value === value)
+    }
+}
+
+function applySettings() {
+    applyChrome()
+    if (!view?.renderer) return
+    const r = view.renderer
+    const m = MARGINS[settings.margins] ?? MARGINS.normal
+    r.setAttribute('flow', paged() ? 'paginated' : 'scrolled')
+    r.setAttribute('gap', m.gap)
+    r.setAttribute('margin', m.margin)
+    r.setAttribute('max-inline-size', m.inline)
+    r.setStyles?.(bookCSS(settings))
+}
+
+function changeSettings(change) {
+    settings = { ...settings, ...change }
+    applySettings()
+    post({ type: 'settings', settings })
+}
+
+function flush() {
+    clearTimeout(timer)
+    if (pending) post(pending)
+    pending = null
+}
+
+function onRelocate({ detail }) {
+    const { fraction, tocItem, cfi } = detail
+    $('#percent').textContent = `${Math.round(fraction * 100)}%`
+    $('#progress').value = fraction
+    $('#chapter').textContent = tocItem?.label ? ` · ${tocItem.label.trim()}` : ''
+    for (const b of tocButtons) b.classList.toggle('current', !!tocItem && b.dataset.href === tocItem.href)
+    if (typeof cfi !== 'string') return
+    pending = { type: 'position', cfi, fraction, at_end: fraction >= 0.999, chapter: tocItem?.label?.trim() ?? null }
+    clearTimeout(timer)
+    timer = setTimeout(flush, 400)
+}
+
+// Returns true if the key was used.
+function key(k, shift = false) {
+    if (k === 'Escape') {
+        if (!closePanels()) close()
+        return true
+    }
+    if (!view) return false
+    if (k === 'ArrowLeft') view.goLeft()
+    else if (k === 'ArrowRight') view.goRight()
+    else if (k === 'PageDown' || (k === ' ' && !shift)) view.next()
+    else if (k === 'PageUp' || (k === ' ' && shift)) view.prev()
+    else if (paged() && k === 'ArrowDown') view.next()
+    else if (paged() && k === 'ArrowUp') view.prev()
+    else return false
+    return true
+}
+
+function onKeydown(e) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return
+    if (e.target?.id === 'progress' && e.key.startsWith('Arrow')) return
+    if (key(e.key, e.shiftKey)) e.preventDefault()
+}
+
+function onWheel(e) {
+    if (!paged() || !view || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return
+    e.preventDefault()
+    const now = Date.now()
+    if (now - lastWheel < 250) return
+    lastWheel = now
+    if (e.deltaY > 0) view.next()
+    else if (e.deltaY < 0) view.prev()
+}
+
+function buildTOC(items) {
+    const make = list => {
+        const ol = document.createElement('ol')
+        for (const item of list) {
+            const li = document.createElement('li')
+            const b = document.createElement('button')
+            b.textContent = (item.label ?? '').trim() || '—'
+            if (item.href) {
+                b.dataset.href = item.href
+                b.addEventListener('click', () => {
+                    view.goTo(item.href).catch(e => console.error(e))
+                    closePanels()
+                })
+            }
+            li.append(b)
+            if (item.subitems?.length) li.append(make(item.subitems))
+            ol.append(li)
+        }
+        return ol
+    }
+    const nav = $('#toc-list')
+    nav.replaceChildren(items.length ? make(items) : Object.assign(document.createElement('p'), { textContent: 'This book has no table of contents.' }))
+    tocButtons = [...nav.querySelectorAll('button[data-href]')]
+}
+
+function openPanel(id) {
+    const was = !$(id).hidden
+    closePanels()
+    if (was) return
+    $(id).hidden = false
+    $('#scrim').hidden = false
+    if (id === '#toc') (document.querySelector('#toc button.current') ?? tocButtons[0])?.scrollIntoView({ block: 'center' })
+}
+
+function closePanels() {
+    const open = !$('#toc').hidden || !$('#settings').hidden
+    $('#toc').hidden = true
+    $('#settings').hidden = true
+    $('#scrim').hidden = true
+    return open
+}
+
+function close() {
+    flush()
+    post({ type: 'close' })
+}
+
+async function open({ title, cfi, settings: s, dev: d }) {
+    settings = s
+    dev = !!d
+    applyChrome()
+    $('#book-title').textContent = title
+    document.title = title
+    try {
+        const res = await fetch('book')
+        if (!res.ok) throw new Error(`the file couldn't be read (${res.status})`)
+        const file = new File([await res.blob()], 'book.epub', { type: 'application/epub+zip' })
+        view = document.createElement('foliate-view')
+        await view.open(file)
+    } catch (e) {
+        view = null
+        const message = `This EPUB couldn't be opened: ${e?.message ?? e}`
+        showMessage(message)
+        post({ type: 'error', message })
+        return
+    }
+    showMessage('')
+    $('#stage').append(view)
+    const { book } = view
+    // A resource that fails to load shouldn't stop the section from showing.
+    book.transformTarget?.addEventListener('data', ({ detail }) => {
+        detail.data = Promise.resolve(detail.data).catch(e => {
+            console.error(e)
+            return ''
+        })
+    })
+    view.addEventListener('relocate', onRelocate)
+    view.addEventListener('load', ({ detail: { doc } }) => {
+        markBase(doc)
+        doc.addEventListener('keydown', onKeydown)
+        doc.addEventListener('wheel', onWheel, { passive: false })
+    })
+    view.addEventListener('external-link', e => {
+        e.preventDefault()
+        const url = e.detail.href_ ?? e.detail.a?.getAttribute('href')
+        if (typeof url === 'string') post({ type: 'link', url })
+    })
+    applySettings()
+    const name = formatTitle(book.metadata?.title).trim() || title
+    $('#book-title').textContent = name
+    document.title = name
+    $('#progress').dir = book.dir === 'rtl' ? 'rtl' : 'ltr'
+    buildTOC(book.toc ?? [])
+    await view.init({ lastLocation: cfi ?? undefined, showTextStart: true })
+    post({ type: 'opened', title: name })
+}
+
+// Developer autopilot only (the helper drops these unless it runs with INKREEL_NOVEL_DEV=1).
+async function devAction(action) {
+    const [cmd, arg = ''] = action.split(/:(.*)/s)
+    if (cmd === 'toc') openPanel('#toc')
+    else if (cmd === 'toc-go') tocButtons[Number(arg)]?.click()
+    else if (cmd === 'settings') openPanel('#settings')
+    else if (cmd === 'panels-close') closePanels()
+    else if (cmd === 'set') {
+        const [k, v] = arg.split('=')
+        changeSettings({ [k]: k === 'font_size' ? Number(v) : k === 'publisher_font' ? v === 'true' : v })
+    }
+    else if (cmd === 'key') key(arg === 'Space' ? ' ' : arg)
+    await new Promise(r => setTimeout(r, 600))
+    const doc = view?.renderer?.getContents?.()?.[0]?.doc
+    const body = doc?.body && doc.defaultView.getComputedStyle(doc.body)
+    return JSON.stringify({
+        cfi: view?.lastLocation?.cfi,
+        fraction: view?.lastLocation?.fraction,
+        chapter: view?.lastLocation?.tocItem?.label,
+        toc: tocButtons.length,
+        writingMode: body?.writingMode,
+        fontFamily: body?.fontFamily,
+        fontSize: doc && doc.defaultView.getComputedStyle(doc.documentElement).fontSize,
+        color: body?.color,
+        settings,
+    })
+}
+
+window.inkreel = {
+    open: args => open(args).catch(e => post({ type: 'error', message: String(e?.message ?? e) })),
+    key: k => key(k),
+    close,
+    dev: action => {
+        if (!dev) return
+        devAction(action).then(info => post({ type: 'dev_done', info }), e => post({ type: 'dev_done', info: `error: ${e}` }))
+    },
+}
+
+document.addEventListener('keydown', onKeydown)
+document.addEventListener('wheel', onWheel, { passive: false })
+$('#toc-button').addEventListener('click', () => openPanel('#toc'))
+$('#settings-button').addEventListener('click', () => openPanel('#settings'))
+$('#close-button').addEventListener('click', close)
+$('#scrim').addEventListener('click', closePanels)
+$('#left').addEventListener('click', () => view?.goLeft())
+$('#right').addEventListener('click', () => view?.goRight())
+$('#progress').addEventListener('change', e => view?.goToFraction(parseFloat(e.target.value)))
+$('#font-down').addEventListener('click', () => {
+    const smaller = FONT_STEPS.filter(x => x < settings.font_size)
+    if (smaller.length) changeSettings({ font_size: smaller.at(-1) })
+})
+$('#font-up').addEventListener('click', () => {
+    const bigger = FONT_STEPS.find(x => x > settings.font_size)
+    if (bigger) changeSettings({ font_size: bigger })
+})
+for (const seg of document.querySelectorAll('.seg[data-key]')) {
+    for (const b of seg.querySelectorAll('button')) b.addEventListener('click', () => {
+        const key = seg.dataset.key
+        const v = b.dataset.value
+        changeSettings({ [key]: key === 'publisher_font' ? v === 'true' : v })
+    })
+}
+// Buttons shouldn't keep focus, so Space keeps turning pages.
+document.addEventListener('mouseup', () => requestAnimationFrame(() => document.activeElement?.blur?.()))
+window.addEventListener('beforeunload', flush)
+
+post({ type: 'ready' })

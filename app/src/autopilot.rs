@@ -39,6 +39,11 @@
 //!   chapter-bookmark <i> / mark-previous <i>   on a manga's page (chapters newest first)
 //!   open-result <n>
 //!   shot <path.png>              screenshot, taken from a frame drawn after the last change
+//!   waitfor novel                 until the opened EPUB novel is showing (or failed)
+//!   novel <action>                a novel reader action: toc, toc-go:<n>, settings, set:<key>=<value>,
+//!                                 key:<ArrowLeft|ArrowRight|PageDown|Space|Escape…>, panels-close, info
+//!   novel-shot <path.png>         picture of the novel reader's page (its own window isn't ours to capture)
+//!   novel-close                   close the novel and wait until it has saved
 //!   quit
 
 use std::{collections::VecDeque, path::PathBuf, time::Instant};
@@ -96,6 +101,12 @@ enum Wait {
     Browse,
     Settings,
     Screenshot,
+    /// The novel reader has the book on screen (or gave up).
+    Novel,
+    /// The novel reader finished a developer action.
+    NovelDev,
+    /// The novel reader has closed.
+    NovelClosed,
 }
 
 impl Autopilot {
@@ -222,6 +233,13 @@ impl App {
                 Wait::Runner => self.session.as_ref().is_some_and(|s| !matches!(s.runner_state, RunnerState::Starting)),
                 Wait::Update => self.session.as_ref().is_some_and(|s| s.update.progress.is_none() && s.update.ran_this_launch),
                 Wait::Chapter => matches!(&self.screen, Screen::Manga(m) if !m.loading),
+                Wait::Pages if self.session.as_ref().is_some_and(|s| s.novel.is_some()) || matches!(self.screen, Screen::Novel(_)) => true,
+                Wait::Novel => {
+                    self.session.as_ref().is_some_and(|s| s.novel.as_ref().is_some_and(|n| n.shown))
+                        || matches!(&self.screen, Screen::Novel(n) if n.error.is_some())
+                }
+                Wait::NovelDev => !self.session.as_ref().is_some_and(|s| s.novel.as_ref().is_some_and(|n| n.dev_pending)),
+                Wait::NovelClosed => !self.session.as_ref().is_some_and(|s| s.novel.is_some()),
                 Wait::Pages => matches!(&self.screen, Screen::Reader(r) if !r.loading
                     && (r.error.is_some() || r.slots.get(r.current).is_some_and(|s| !matches!(s, reader::Slot::Pending | reader::Slot::Loading)))),
                 Wait::Downloads => self.session.as_ref().is_some_and(|s| !s.downloads.is_busy()),
@@ -276,6 +294,7 @@ impl App {
                     "downloads" => Wait::Downloads,
                     "browse" => Wait::Browse,
                     "settings" => Wait::Settings,
+                    "novel" => Wait::Novel,
                     _ => Wait::Pages,
                 });
                 Task::none()
@@ -285,6 +304,24 @@ impl App {
                 ap.waiting = wait(Wait::Screenshot);
                 ap.shot = Some(PendingShot { path: PathBuf::from(arg), since: Instant::now(), requested: None, retakes: 0 });
                 Task::none()
+            }
+            "novel" | "novel-shot" => {
+                let Some(open) = self.session.as_mut().and_then(|s| s.novel.as_mut()) else {
+                    tracing::warn!("autopilot: no novel open");
+                    return Task::none();
+                };
+                open.dev_pending = true;
+                open.send(if cmd == "novel" {
+                    inkreel_core::novel::ToReader::Dev { action: arg }
+                } else {
+                    inkreel_core::novel::ToReader::Snapshot { path: arg }
+                });
+                ap_wait(self, Wait::NovelDev);
+                Task::none()
+            }
+            "novel-close" => {
+                ap_wait(self, Wait::NovelClosed);
+                Task::done(Message::Novel(crate::novel::Msg::Close))
             }
             "quit" => {
                 let Some(id) = self.window_id else { return iced::exit() };

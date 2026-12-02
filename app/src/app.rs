@@ -75,6 +75,8 @@ pub struct Session {
     pub source_lang: String,
     /// Whether 18+ Sources and Extensions are listed (Profile setting `show_nsfw`).
     pub show_nsfw: bool,
+    /// The EPUB novel open in the novel reader, if any.
+    pub novel: Option<crate::novel::Open>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +125,8 @@ pub enum Screen {
     Local(local::State),
     Migrate(migrate::State),
     SourceSettings(source_settings::State),
+    /// The novel reader inside this window (embedded mode), or why a novel couldn't open.
+    Novel(crate::novel::State),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +197,7 @@ pub enum Message {
     Update(update::Msg),
     Migrate(migrate::Msg),
     SourceSettings(source_settings::Msg),
+    Novel(crate::novel::Msg),
     /// Search-all-sources results: (search generation, source, result).
     Found(u64, i64, Result<Vec<inkreel_runner::RunnerManga>, String>),
 }
@@ -234,6 +239,8 @@ impl Message {
             Message::Update(_) => "Update",
             Message::Migrate(_) => "Migrate",
             Message::Found(..) => "Found",
+            Message::SourceSettings(_) => "SourceSettings",
+            Message::Novel(_) => "Novel",
         }
     }
 }
@@ -368,6 +375,7 @@ impl App {
             Screen::Local(st) => (9, st.series.is_some() as i64),
             Screen::Migrate(m) => (10, m.from.id),
             Screen::SourceSettings(st) => (11, st.source),
+            Screen::Novel(_) => (12, 0),
         }
     }
 
@@ -407,6 +415,7 @@ impl App {
             source_lang: String::new(),
             show_nsfw: true,
             downloads: Default::default(),
+            novel: None,
         };
         session.source_lang = session.store.setting(browse::LANG_KEY).ok().flatten().unwrap_or_else(|| "en".into());
         session.show_nsfw = session.store.setting(browse::NSFW_KEY).ok().flatten().as_deref() != Some("0");
@@ -629,6 +638,7 @@ impl App {
             Message::Settings(msg) => self.update_settings(msg),
             Message::Local(msg) => self.update_local(msg),
             Message::Update(msg) => self.update_library_update(msg),
+            Message::Novel(msg) => self.update_novel(msg),
         }
     }
 
@@ -656,6 +666,7 @@ impl App {
                 self.window = size;
                 match &mut self.screen {
                     Screen::Reader(r) if changed => r.resized(size),
+                    Screen::Novel(_) if changed => self.send_bounds(size),
                     _ => Task::none(),
                 }
             }
@@ -666,6 +677,9 @@ impl App {
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 if let Screen::Reader(_) = self.screen {
                     return self.update_reader(reader::Msg::Key(key, modifiers));
+                }
+                if let Screen::Novel(_) = self.screen {
+                    return self.novel_key(&key);
                 }
                 // The way in to hidden Profiles: deliberately not shown anywhere.
                 if let Screen::Profiles(_) = self.screen {
@@ -713,6 +727,9 @@ impl App {
     pub fn navigate(&mut self, tab: Tab) -> Task<Message> {
         if let (Screen::Reader(r), Some(s)) = (&mut self.screen, &self.session) {
             r.save_progress(&s.store);
+        }
+        if let Screen::Novel(_) = self.screen {
+            let _ = self.update_novel(crate::novel::Msg::Back);
         }
         let fullscreen = if self.fullscreen { self.set_fullscreen(false) } else { Task::none() };
         let Some(s) = &mut self.session else { return fullscreen };
@@ -765,7 +782,9 @@ impl App {
             Screen::Stats(_) => Tab::Stats,
             Screen::Settings(_) => Tab::Settings,
             Screen::SourceSettings(st) => st.from,
-            Screen::Profiles(_) => return None,
+            // The embedded novel reader has the whole window.
+            Screen::Novel(n) if n.error.is_some() => Tab::Local,
+            Screen::Profiles(_) | Screen::Novel(_) => return None,
         })
     }
 
@@ -862,6 +881,7 @@ impl App {
             (Screen::Local(state), Some(s)) => local::view(state, s),
             (Screen::Migrate(state), Some(s)) => migrate::view(state, s),
             (Screen::SourceSettings(state), Some(s)) => source_settings::view(state, s),
+            (Screen::Novel(state), Some(_)) => crate::novel::view(state),
         };
         // New screens fade up into place.
         let p = self.fx.screen_progress(Instant::now());
