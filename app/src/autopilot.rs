@@ -41,6 +41,7 @@
 //!   ext-settings <extension name>  open an installed Extension's Source settings
 //!   nsfw on|off                    show / hide 18+ Extensions and Sources
 //!   chapter-bookmark <i> / mark-previous <i>   on a manga's page (chapters newest first)
+//!   web                           a manga's page → Open in browser
 //!   category add <name> | rename <name>=<new> | rename-start <name> | up|down|delete <name>   (in Settings)
 //!   search-all <query>            Browse's "Search all sources"
 //!   open-result <n>
@@ -708,6 +709,7 @@ impl App {
                     _ => Task::none(),
                 }
             }
+            "web" => self.update_manga(manga::Msg::OpenWeb),
             "filters" => self.update_browse(browse::Msg::ToggleFilters),
             "expand" => {
                 let i = match &self.screen {

@@ -90,6 +90,9 @@ pub enum Msg {
     DeleteDownload(i64),
     Bulk(Bulk),
     Migrate,
+    /// Open the manga's page on the Source's website in the system browser.
+    OpenWeb,
+    WebOpened(Result<(), String>),
 }
 
 /// The "Download…" menu on a manga's page.
@@ -194,6 +197,25 @@ impl App {
                 match result {
                     Ok(_) => state.reload(&s.store),
                     Err(e) => state.error = Some(e),
+                }
+            }
+            Msg::OpenWeb => {
+                let runner = s.runner.clone();
+                let (source, url, title) = (state.entry.source, state.entry.url.clone(), state.entry.title.clone());
+                return Task::perform(
+                    async move {
+                        let c = runner.client().await?;
+                        let m = c.resolve_manga(source, &url, &title).await.map_err(|e| e.to_string())?;
+                        let web = c.manga_web_url(m.id).await.map_err(|e| e.to_string())?;
+                        let web = web.ok_or_else(|| "This Source has no web page for it".to_owned())?;
+                        open::that_detached(&web).map_err(|e| format!("Couldn't open the browser: {e}"))
+                    },
+                    |r| Message::Manga(Msg::WebOpened(r)),
+                );
+            }
+            Msg::WebOpened(r) => {
+                if let Err(e) = r {
+                    self.toast(e);
                 }
             }
             Msg::Migrate => {
@@ -354,6 +376,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             lib_btn,
             button("Categories").on_press(Message::Manga(Msg::ShowCategories)).style(ui::secondary),
             button("Migrate").on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::Migrate))).style(ui::secondary),
+            button("Open in browser").on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::OpenWeb))).style(ui::secondary),
             button(if state.loading { "Refreshing…" } else { "Refresh" })
                 .on_press_maybe((!state.loading).then_some(Message::Manga(Msg::Refresh(true))))
                 .style(ui::secondary),

@@ -29,6 +29,10 @@ pub struct RunnerManga {
     #[serde(deserialize_with = "manga_status", default)]
     pub status: i32,
     pub thumbnail_url: Option<String>,
+    /// The manga's page on the Source's website. The runner only knows it once it has
+    /// fetched the details from the Source.
+    #[serde(default)]
+    pub real_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -98,7 +102,7 @@ pub enum Listing {
     Search,
 }
 
-pub(crate) const MANGA_FIELDS: &str = "id sourceId url title artist author description genre status thumbnailUrl";
+pub(crate) const MANGA_FIELDS: &str = "id sourceId url title artist author description genre status thumbnailUrl realUrl";
 const CHAPTER_FIELDS: &str = "id url name scanlator uploadDate chapterNumber sourceOrder";
 const EXTENSION_FIELDS: &str =
     "pkgName name lang versionName iconUrl isInstalled hasUpdate isObsolete storeIndexUrl isNsfw";
@@ -302,6 +306,22 @@ impl Client {
         };
         let chapters = normalize_order(std::mem::take(&mut p.chapters));
         Ok((p.manga, chapters))
+    }
+
+    /// The manga's page on the Source's website (Mihon's "Open in WebView"), fetching the
+    /// details from the Source if the runner hasn't yet. `None` when the Source has no web page.
+    pub async fn manga_web_url(&self, id: i64) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct W {
+            real_url: Option<String>,
+        }
+        let w: W = self.gql("query($id: Int!) { manga(id: $id) { realUrl } }", json!({ "id": id }), &["manga"]).await?;
+        let url = match w.real_url {
+            Some(u) => Some(u),
+            None => self.fetch_manga(id, true, false).await?.0.real_url,
+        };
+        Ok(url.filter(|u| u.starts_with("https://") || u.starts_with("http://")))
     }
 
     /// What the runner already knows about a manga, without contacting the Source.
