@@ -209,7 +209,7 @@ pub fn source_icon<'a>(s: &'a Session, url: &str, name: &str, size: f32) -> Elem
     if url.is_empty() {
         return inner;
     }
-    sensor(inner).on_show(move |_| Message::WantCover(key)).anticipate(300).into()
+    sensor(inner).key(key).on_show(move |_| Message::WantCover(key)).anticipate(300).into()
 }
 
 impl App {
@@ -628,7 +628,7 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
                 c = c.push(ui::muted("In Library"));
             }
             sensor(button(c).on_press(Message::Browse(Msg::Open(m.id))).padding(0).style(ui::ghost))
-                .on_show(move |_| Message::WantCover(key))
+                .key(key).on_show(move |_| Message::WantCover(key))
                 .anticipate(400)
                 .into()
         });

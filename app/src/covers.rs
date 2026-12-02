@@ -1,14 +1,29 @@
 //! Cover thumbnails: cached on disk per Profile, fetched directly from the Source's CDN when
 //! possible (no JVM needed), otherwise through the runner (which sends the Source's headers).
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 
 use iced::widget::image::Handle;
+use tokio::sync::oneshot;
 
 use crate::runner_handle::RunnerHandle;
 
 /// Covers are stored downscaled to this width.
 const COVER_WIDTH: u32 = 320;
+
+/// Covers fetched through the runner, per Source, at the same time. Extensions rate-limit every
+/// request their Source makes, covers included (Comic Asura: one per 2 s), so asking for a whole
+/// screen at once only builds a queue inside the runner that nothing can jump, not even the
+/// Source's own search, and where the last covers run out of time.
+const RUNNER_TURNS_PER_SOURCE: usize = 2;
+
+/// How long one cover may take once it is actually being fetched (waiting for a turn is free).
+const RUNNER_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct CoverRequest {
@@ -27,10 +42,24 @@ pub async fn load(req: CoverRequest, runner: RunnerHandle) -> Result<Handle, Str
     }
     let raw = match direct(&req).await {
         Some(raw) => raw,
-        // Some Sources never answer for some covers: give up rather than wait forever.
-        None => tokio::time::timeout(Duration::from_secs(45), via_runner(&req, &runner))
-            .await
-            .map_err(|_| "cover took too long".to_owned())??,
+        None => {
+            // Wait for a turn with this Source, then give the fetch itself a deadline.
+            let asked = Instant::now();
+            let _turn = gate(req.source).turn().await;
+            let started = Instant::now();
+            let raw = tokio::time::timeout(RUNNER_TIMEOUT, via_runner(&req, &runner))
+                .await
+                .unwrap_or_else(|_| Err("cover took too long".to_owned()));
+            tracing::debug!(
+                source = req.source,
+                runner_id = ?req.runner_id,
+                queued_ms = (started - asked).as_millis() as u64,
+                fetch_ms = started.elapsed().as_millis() as u64,
+                error = ?raw.as_ref().err(),
+                "runner cover"
+            );
+            raw?
+        }
     };
     let small = tokio::task::spawn_blocking(move || shrink(&raw)).await.map_err(|e| e.to_string())??;
     if let Some(dir) = req.cache_file.parent() {
@@ -62,6 +91,71 @@ async fn via_runner(req: &CoverRequest, runner: &RunnerHandle) -> Result<Vec<u8>
         None => client.resolve_manga(req.source, &req.url, &req.title).await.map_err(|e| e.to_string())?.id,
     };
     client.thumbnail(id).await.map_err(|e| e.to_string())
+}
+
+/// The turn-taking for one Source's runner covers.
+fn gate(source: i64) -> Arc<Gate> {
+    static GATES: LazyLock<Mutex<HashMap<i64, Arc<Gate>>>> = LazyLock::new(Default::default);
+    let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
+    gates.entry(source).or_insert_with(|| Arc::new(Gate::new(RUNNER_TURNS_PER_SOURCE))).clone()
+}
+
+/// Lets `limit` holders through at a time; the most recent waiter goes next, because the newest
+/// cover requests are the ones on screen now (older ones may belong to a list already left).
+struct Gate {
+    limit: usize,
+    state: Mutex<GateState>,
+}
+
+#[derive(Default)]
+struct GateState {
+    busy: usize,
+    waiting: Vec<oneshot::Sender<Turn>>,
+}
+
+/// A turn through a [`Gate`]; dropping it hands the turn on.
+struct Turn(Option<Arc<Gate>>);
+
+impl Gate {
+    fn new(limit: usize) -> Self {
+        Self { limit, state: Mutex::default() }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    async fn turn(self: Arc<Self>) -> Turn {
+        let rx = {
+            let mut st = self.lock();
+            if st.busy < self.limit {
+                st.busy += 1;
+                return Turn(Some(self.clone()));
+            }
+            let (tx, rx) = oneshot::channel();
+            st.waiting.push(tx);
+            rx
+        };
+        // A waiting sender is only dropped by sending on it (`Turn::drop`), so this succeeds. A
+        // turn sent to a waiter that has since given up is dropped with it, which hands it on.
+        rx.await.unwrap_or(Turn(None))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let Some(gate) = self.0.take() else { return };
+        let mut st = gate.lock();
+        while let Some(tx) = st.waiting.pop() {
+            match tx.send(Turn(Some(gate.clone()))) {
+                Ok(()) => return,
+                // That waiter gave up: disarm the turn it didn't take (dropping it armed would
+                // take this lock again) and try the next one.
+                Err(mut unused) => drop(unused.0.take()),
+            }
+        }
+        st.busy -= 1;
+    }
 }
 
 fn shrink(raw: &[u8]) -> Result<Vec<u8>, String> {
@@ -121,4 +215,58 @@ pub async fn load_local(cache_file: std::path::PathBuf, item: inkreel_core::loca
     }
     let _ = tokio::fs::write(&cache_file, &small).await;
     Ok(Handle::from_bytes(small))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn busy(g: &Gate) -> usize {
+        g.lock().busy
+    }
+
+    async fn queued(g: &Gate, n: usize) {
+        while g.lock().waiting.len() < n {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn gate_limits_and_serves_newest_first() {
+        let g = Arc::new(Gate::new(2));
+        let a = g.clone().turn().await;
+        let b = g.clone().turn().await;
+        assert_eq!(busy(&g), 2);
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
+        for i in 0..3 {
+            let (gate, done) = (g.clone(), done_tx.clone());
+            tokio::spawn(async move {
+                let _t = gate.turn().await;
+                done.send(i).unwrap();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            });
+            queued(&g, i + 1).await;
+        }
+        drop(a);
+        assert_eq!(done_rx.recv().await, Some(2), "the newest waiter goes first");
+        drop(b);
+        assert_eq!(done_rx.recv().await, Some(1));
+        assert_eq!(done_rx.recv().await, Some(0));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(busy(&g), 0);
+    }
+
+    #[tokio::test]
+    async fn gate_skips_waiters_that_gave_up() {
+        let g = Arc::new(Gate::new(1));
+        let a = g.clone().turn().await;
+        let gave_up = tokio::spawn(g.clone().turn());
+        queued(&g, 1).await;
+        gave_up.abort();
+        let _ = gave_up.await;
+        drop(a);
+        assert_eq!(busy(&g), 0, "the abandoned turn is not leaked");
+        let _c = tokio::time::timeout(Duration::from_secs(1), g.clone().turn()).await.expect("free again");
+        assert_eq!(busy(&g), 1);
+    }
 }

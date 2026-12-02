@@ -27,6 +27,8 @@ pub const RUNNER_IDLE_STOP: std::time::Duration = std::time::Duration::from_secs
 pub const PAGE_CACHE_BYTES: u64 = 500 * 1024 * 1024;
 /// An `update` slower than this is logged: heavy work belongs in a `Task` / `spawn_blocking`.
 const SLOW_UPDATE: std::time::Duration = std::time::Duration::from_millis(100);
+/// A cover that failed is tried again when it is next shown, after this long.
+const COVER_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub struct App {
     pub data: DataDir,
@@ -109,7 +111,8 @@ pub enum CoverState {
     Loading,
     /// The cover and when it finished loading (for the fade-in).
     Ready(Handle, Instant),
-    Failed,
+    /// When it failed: it is asked for again once it comes back into view a while later.
+    Failed(Instant),
 }
 
 pub enum Screen {
@@ -555,7 +558,7 @@ impl App {
                             Ok(h) => CoverState::Ready(h, Instant::now()),
                             Err(e) => {
                                 tracing::debug!(?key, "cover failed: {e}");
-                                CoverState::Failed
+                                CoverState::Failed(Instant::now())
                             }
                         },
                     );
@@ -790,8 +793,10 @@ impl App {
 
     fn want_cover(&mut self, key: CoverKey) -> Task<Message> {
         let Some(s) = &mut self.session else { return Task::none() };
-        if s.covers.contains_key(&key) {
-            return Task::none();
+        match s.covers.get(&key) {
+            Some(CoverState::Failed(at)) if at.elapsed() >= COVER_RETRY => {}
+            Some(_) => return Task::none(),
+            None => {}
         }
         if let CoverKey::Local(id) = key {
             let Ok(Some(item)) = s.store.local_item(id) else { return Task::none() };

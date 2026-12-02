@@ -37,6 +37,7 @@
 //!   ext-settings <extension name>  open an installed Extension's Source settings
 //!   nsfw on|off                    show / hide 18+ Extensions and Sources
 //!   chapter-bookmark <i> / mark-previous <i>   on a manga's page (chapters newest first)
+//!   search-all <query>            Browse's "Search all sources"
 //!   open-result <n>
 //!   shot <path.png>              screenshot, taken from a frame drawn after the last change
 //!   waitfor novel                 until the opened EPUB novel is showing (or failed)
@@ -757,6 +758,10 @@ impl App {
             "search" => {
                 let t = self.update_browse(browse::Msg::Query(arg));
                 Task::batch([t, self.update_browse(browse::Msg::Search)])
+            }
+            "search-all" => {
+                let t = self.update_browse(browse::Msg::GlobalQuery(arg));
+                Task::batch([t, self.update_browse(browse::Msg::GlobalSearch)])
             }
             "open-result" => {
                 let n: usize = arg.parse().unwrap_or(0);
