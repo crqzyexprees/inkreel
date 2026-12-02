@@ -5,6 +5,11 @@
 //!
 //! Opened from inside a Profile (the avatar in the top bar), the picker keeps that Profile
 //! open underneath so "Back" returns straight to it.
+//!
+//! A Profile created from a phone Backup is asked once, before it opens, whether to use the
+//! phone's Source settings (`State::PhoneSettings`). Only then are they written, and before the
+//! Profile's runner has ever started, so it can't overwrite them. Settings → Restore never
+//! applies them.
 
 use std::path::PathBuf;
 
@@ -13,6 +18,7 @@ use iced::{
     widget::{button, column, container, row, scrollable, text},
 };
 use inkreel_core::{Profile, Profiles, backup::RestoreReport};
+use tachibk::{Backup, SourcePreferences};
 
 use crate::{
     app::{App, Message, Screen},
@@ -29,6 +35,70 @@ pub enum State {
     Unlock { pin: String, error: Option<String> },
     /// The PIN opened more than one hidden Profile: pick which.
     Unlocked { profiles: Vec<Profile> },
+    /// The new Profile's Library is restored; use the phone's Source settings too?
+    PhoneSettings { id: i64, report: RestoreReport, phone: PhoneSettings, busy: bool },
+}
+
+/// The Source settings in a phone Backup, for the Sources that have any.
+#[derive(Clone, Debug, Default)]
+pub struct PhoneSettings {
+    pub prefs: Vec<SourcePreferences>,
+    /// Names of those Sources the Backup knows (it only names Sources of its manga), unique.
+    pub names: Vec<String>,
+}
+
+impl PhoneSettings {
+    pub fn from_backup(backup: &Backup) -> Self {
+        let mut prefs: Vec<SourcePreferences> = Vec::new();
+        for sp in backup.decoded_source_preferences() {
+            if sp.source_id().is_none() || sp.prefs.is_empty() {
+                continue;
+            }
+            // Mihon writes one entry per Source; if a Backup repeats one, the last wins.
+            prefs.retain(|p| p.source_key != sp.source_key);
+            prefs.push(sp);
+        }
+        let mut names: Vec<String> = Vec::new();
+        for sp in &prefs {
+            let name = backup.sources.iter().find(|s| s.source_id == sp.source_id()).map(|s| s.name.trim());
+            if let Some(name) = name.filter(|n| !n.is_empty())
+                && !names.iter().any(|n| n == name)
+            {
+                names.push(name.to_owned());
+            }
+        }
+        Self { prefs, names }
+    }
+
+    /// Sources with settings.
+    pub fn count(&self) -> usize {
+        self.prefs.len()
+    }
+
+    /// "Your phone Backup has settings for 3 Sources (MangaDex, Comick and 1 more)."
+    pub fn question(&self) -> String {
+        let n = self.count();
+        let shown: Vec<&str> = self.names.iter().take(3).map(String::as_str).collect();
+        let what = match (n, shown.as_slice()) {
+            (1, [name]) => (*name).to_owned(),
+            (1, _) => "1 Source".into(),
+            (_, []) => format!("{n} Sources"),
+            _ => {
+                let rest = n - shown.len();
+                let list = if rest > 0 {
+                    format!("{} and {rest} more", shown.join(", "))
+                } else if let [first @ .., last] = shown.as_slice()
+                    && !first.is_empty()
+                {
+                    format!("{} and {last}", first.join(", "))
+                } else {
+                    shown.join(", ")
+                };
+                format!("{n} Sources ({list})")
+            }
+        };
+        format!("Your phone Backup has settings for {what}.")
+    }
 }
 
 impl State {
@@ -57,7 +127,10 @@ pub enum Msg {
     NameInput(String),
     NewPinInput(String),
     Create,
-    Restored(i64, Result<RestoreReport, String>),
+    Restored(i64, Result<(RestoreReport, PhoneSettings), String>),
+    /// The answer to "Use your phone's source settings?".
+    UsePhoneSettings(bool),
+    PhoneSettingsWritten(i64, Result<usize, String>),
     ShowUnlock,
     UnlockPin(String),
     UnlockSubmit,
@@ -220,7 +293,8 @@ impl App {
                         tokio::task::spawn_blocking(move || {
                             let backup = tachibk::Backup::read_file(&path).map_err(|e| e.to_string())?;
                             let store = inkreel_core::ProfileStore::open(&data, id).map_err(|e| e.to_string())?;
-                            inkreel_core::backup::restore(&store, &backup).map_err(|e| e.to_string())
+                            let report = inkreel_core::backup::restore(&store, &backup).map_err(|e| e.to_string())?;
+                            Ok((report, PhoneSettings::from_backup(&backup)))
                         })
                         .await
                         .map_err(|e| e.to_string())?
@@ -228,16 +302,71 @@ impl App {
                     move |r| Message::Profiles(Msg::Restored(id, r)),
                 )
             }
+            Msg::UsePhoneSettings(yes) => {
+                let State::PhoneSettings { id, report, phone, busy } = state else { return Task::none() };
+                if *busy {
+                    return Task::none();
+                }
+                let id = *id;
+                if !yes {
+                    let report = report.clone();
+                    let Ok(profile) = self.profiles.get(id) else { return Task::none() };
+                    let summary = restore_summary(&report);
+                    return self.open_restored(profile, &report, summary);
+                }
+                *busy = true;
+                let prefs = phone.prefs.clone();
+                let data = self.data.clone();
+                // The new Profile's runner has never run (the Profile isn't open yet), so
+                // nothing can overwrite these files while they're written.
+                debug_assert!(self.session.as_ref().is_none_or(|s| s.profile.id != id));
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let store = inkreel_core::ProfileStore::open(&data, id).map_err(|e| e.to_string())?;
+                            inkreel_runner::write_phone_source_settings(&store.runner_dir(), &prefs).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    move |r| Message::Profiles(Msg::PhoneSettingsWritten(id, r)),
+                )
+            }
+            Msg::PhoneSettingsWritten(id, result) => {
+                let State::PhoneSettings { id: asked, report, .. } = state else { return Task::none() };
+                if *asked != id {
+                    return Task::none();
+                }
+                let report = report.clone();
+                let Ok(profile) = self.profiles.get(id) else { return Task::none() };
+                let summary = restore_summary(&report);
+                match result {
+                    Ok(n) => {
+                        tracing::info!("phone source settings written for {n} Sources");
+                        let sources = if n == 1 { "1 Source".to_owned() } else { format!("{n} Sources") };
+                        self.open_restored(profile, &report, format!("{summary}. Phone settings copied for {sources}"))
+                    }
+                    Err(e) => {
+                        tracing::warn!("couldn't write the phone's Source settings: {e}");
+                        let task = self.open_restored(profile, &report, summary);
+                        self.error(format!(
+                            "Your Library is restored, but your phone's source settings couldn't be copied ({e}). Sources use Inkreel's defaults."
+                        ));
+                        task
+                    }
+                }
+            }
             Msg::Restored(id, result) => {
                 let Ok(profile) = self.profiles.get(id) else { return Task::none() };
                 match result {
-                    Ok(report) => {
-                        let task = self.enter_profile(profile);
-                        if let Some(s) = &mut self.session {
-                            s.pending_repos = report.new_repos.clone();
-                        }
-                        self.toast(restore_summary(&report));
-                        task
+                    Ok((report, phone)) if phone.count() > 0 => {
+                        // Ask before the Profile opens: its runner hasn't started yet.
+                        *state = State::PhoneSettings { id, report, phone, busy: false };
+                        Task::none()
+                    }
+                    Ok((report, _)) => {
+                        let summary = restore_summary(&report);
+                        self.open_restored(profile, &report, summary)
                     }
                     Err(e) => {
                         // Keep the (empty) Profile; the person can restore again from Settings.
@@ -250,6 +379,16 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Open a Profile just created from a Backup, with the Repos it suggests and a summary toast.
+    fn open_restored(&mut self, profile: Profile, report: &RestoreReport, summary: String) -> Task<Message> {
+        let task = self.enter_profile(profile);
+        if let Some(s) = &mut self.session {
+            s.pending_repos = report.new_repos.clone();
+        }
+        self.toast(summary);
+        task
     }
 
     /// Open a Profile from the picker: back to it if it's the one already open, otherwise
@@ -449,6 +588,31 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
             buttons = buttons.push(if *busy { create } else { create.on_press(Message::Profiles(Msg::Create)) });
             col.push(buttons).into()
         }
+        State::PhoneSettings { report, phone, busy, .. } => {
+            let use_it = button(if *busy { "Copying…" } else { "Use phone settings" }).style(ui::primary);
+            let keep = button("Keep Inkreel's defaults").style(ui::secondary);
+            column![
+                ui::muted(restore_summary(report)),
+                text("Use your phone's source settings?").size(28),
+                text(phone.question()).size(16).width(Length::Fill).align_x(Alignment::Center),
+                ui::muted(
+                    "These are the choices you made in each Source's settings on your phone, like which languages to show. \
+                     Sources you haven't installed here yet get them when you install them.",
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+                row![
+                    if *busy { keep } else { keep.on_press(Message::Profiles(Msg::UsePhoneSettings(false))) },
+                    if *busy { use_it } else { use_it.on_press(Message::Profiles(Msg::UsePhoneSettings(true))) },
+                ]
+                .spacing(10),
+                ui::muted("You can change any Source's settings later with its ⚙ button in Browse."),
+            ]
+            .spacing(14)
+            .align_x(Alignment::Center)
+            .max_width(520)
+            .into()
+        }
         State::Unlocked { profiles } => column![
             text("Which profile?").size(26),
             row(profiles.iter().map(|p| -> Element<'a, Message> {
@@ -490,4 +654,55 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
         .height(Length::Fill)
         .align_y(Alignment::Center)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use tachibk::{BackupSource, PrefValue, Preference};
+
+    use super::*;
+
+    fn backup(ids: &[i64], named: &[(i64, &str)]) -> Backup {
+        let pref = |id: i64| {
+            SourcePreferences {
+                source_key: format!("source_{id}"),
+                prefs: vec![Preference { key: "k".into(), value: PrefValue::Bool(true) }],
+            }
+            .encode_raw()
+        };
+        Backup {
+            source_preferences: ids.iter().map(|id| pref(*id)).collect(),
+            sources: named.iter().map(|(id, n)| BackupSource { name: (*n).into(), source_id: Some(*id) }).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn question_names_sources() {
+        let q = |ids: &[i64], named: &[(i64, &str)]| PhoneSettings::from_backup(&backup(ids, named)).question();
+        assert_eq!(q(&[1], &[(1, "MangaDex")]), "Your phone Backup has settings for MangaDex.");
+        assert_eq!(q(&[1], &[]), "Your phone Backup has settings for 1 Source.");
+        assert_eq!(q(&[1, 2], &[]), "Your phone Backup has settings for 2 Sources.");
+        assert_eq!(
+            q(&[1, 2], &[(1, "MangaDex"), (2, "Comick")]),
+            "Your phone Backup has settings for 2 Sources (MangaDex and Comick)."
+        );
+        // MangaDex in two languages is two Sources with one name.
+        assert_eq!(
+            q(&[1, 2, 3], &[(1, "MangaDex"), (2, "MangaDex")]),
+            "Your phone Backup has settings for 3 Sources (MangaDex and 2 more)."
+        );
+        assert_eq!(
+            q(&[1, 2, 3, 4, 5], &[(1, "A"), (2, "B"), (3, "C"), (4, "D")]),
+            "Your phone Backup has settings for 5 Sources (A, B, C and 2 more)."
+        );
+    }
+
+    #[test]
+    fn no_question_without_settings() {
+        assert_eq!(PhoneSettings::from_backup(&Backup::default()).count(), 0);
+        let empty = SourcePreferences { source_key: "source_1".into(), prefs: vec![] }.encode_raw();
+        let b = Backup { source_preferences: vec![empty], ..Default::default() };
+        assert_eq!(PhoneSettings::from_backup(&b).count(), 0);
+    }
 }

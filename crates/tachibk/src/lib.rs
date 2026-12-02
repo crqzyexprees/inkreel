@@ -10,7 +10,8 @@
 //!   `false` must be written explicitly or Mihon reads it back as `true`.
 //!
 //! Lists of scalars are written unpacked, which is what kotlinx.serialization emits.
-//! Preferences are kept as raw message bytes so they survive a round trip untouched.
+//! Preferences are kept as raw message bytes so they survive a round trip untouched; per-Source
+//! preferences can also be decoded into typed values ([`SourcePreferences`]).
 
 use std::io::{Read, Write};
 
@@ -218,6 +219,172 @@ pub struct BackupExtensionRepo {
     pub icon_url: Option<String>,
 }
 
+// ---- source preferences ---------------------------------------------------------------------
+
+/// One Source's settings from the phone, decoded from a raw `BackupSourcePreferences`.
+///
+/// Mihon writes `BackupSourcePreferences { sourceKey = 1, prefs = 2 }`, each pref a
+/// `BackupPreference { key = 1, value = 2 }` whose value is a kotlinx-serialization polymorphic
+/// `PreferenceValue`: a message holding the class name (1) and that class's own message (2), whose
+/// only field (1) is the value. `sourceKey` is the Source's SharedPreferences name, `source_<id>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourcePreferences {
+    pub source_key: String,
+    pub prefs: Vec<Preference>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preference {
+    pub key: String,
+    pub value: PrefValue,
+}
+
+/// The six kinds of value Android SharedPreferences (and so Mihon's Backup) can hold.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PrefValue {
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    String(String),
+    Bool(bool),
+    StringSet(Vec<String>),
+}
+
+impl SourcePreferences {
+    /// The Source id from `source_<id>`, or `None` for any other key.
+    pub fn source_id(&self) -> Option<i64> {
+        self.source_key.strip_prefix("source_")?.parse().ok()
+    }
+
+    /// Decode one raw `BackupSourcePreferences`. Prefs of an unknown kind are skipped.
+    pub fn decode_raw(raw: &[u8]) -> Result<Self, Error> {
+        let msg = RawSourcePrefs::decode(raw)?;
+        let prefs = msg
+            .prefs
+            .into_iter()
+            .filter_map(|p| {
+                let value = p.value?;
+                Some(Preference { key: p.key, value: PrefValue::decode(&value.type_name, &value.value)? })
+            })
+            .collect();
+        Ok(Self { source_key: msg.source_key, prefs })
+    }
+
+    /// Encode as a raw `BackupSourcePreferences`, as Mihon writes it.
+    pub fn encode_raw(&self) -> Vec<u8> {
+        RawSourcePrefs {
+            source_key: self.source_key.clone(),
+            prefs: self
+                .prefs
+                .iter()
+                .map(|p| {
+                    let (name, value) = p.value.encode();
+                    RawPreference {
+                        key: p.key.clone(),
+                        value: Some(RawPrefValue { type_name: format!("{MIHON_PREF_PACKAGE}.{name}"), value }),
+                    }
+                })
+                .collect(),
+        }
+        .encode_to_vec()
+    }
+}
+
+impl Backup {
+    /// The phone's per-Source settings, decoded. Entries that don't decode are skipped; the raw
+    /// bytes in `source_preferences` stay untouched for the next Backup.
+    pub fn decoded_source_preferences(&self) -> Vec<SourcePreferences> {
+        self.source_preferences.iter().filter_map(|raw| SourcePreferences::decode_raw(raw).ok()).collect()
+    }
+}
+
+/// Where Mihon's `PreferenceValue` classes live (their serial names are fully qualified).
+const MIHON_PREF_PACKAGE: &str = "eu.kanade.tachiyomi.data.backup.models";
+
+impl PrefValue {
+    /// `type_name` is the class's serial name; only its last part is matched, so a package move
+    /// in Mihon doesn't break decoding.
+    fn decode(type_name: &str, raw: &[u8]) -> Option<Self> {
+        let class = type_name.rsplit('.').next().unwrap_or(type_name);
+        Some(match class {
+            "IntPreferenceValue" => Self::Int(IntValue::decode(raw).ok()?.value),
+            "LongPreferenceValue" => Self::Long(LongValue::decode(raw).ok()?.value),
+            "FloatPreferenceValue" => Self::Float(FloatValue::decode(raw).ok()?.value),
+            "StringPreferenceValue" => Self::String(StringValue::decode(raw).ok()?.value),
+            "BooleanPreferenceValue" => Self::Bool(BoolValue::decode(raw).ok()?.value),
+            "StringSetPreferenceValue" => Self::StringSet(StringSetValue::decode(raw).ok()?.value),
+            _ => return None,
+        })
+    }
+
+    fn encode(&self) -> (&'static str, Vec<u8>) {
+        match self {
+            Self::Int(v) => ("IntPreferenceValue", IntValue { value: *v }.encode_to_vec()),
+            Self::Long(v) => ("LongPreferenceValue", LongValue { value: *v }.encode_to_vec()),
+            Self::Float(v) => ("FloatPreferenceValue", FloatValue { value: *v }.encode_to_vec()),
+            Self::String(v) => ("StringPreferenceValue", StringValue { value: v.clone() }.encode_to_vec()),
+            Self::Bool(v) => ("BooleanPreferenceValue", BoolValue { value: *v }.encode_to_vec()),
+            Self::StringSet(v) => ("StringSetPreferenceValue", StringSetValue { value: v.clone() }.encode_to_vec()),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RawSourcePrefs {
+    #[prost(string, tag = "1")]
+    source_key: String,
+    #[prost(message, repeated, tag = "2")]
+    prefs: Vec<RawPreference>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RawPreference {
+    #[prost(string, tag = "1")]
+    key: String,
+    #[prost(message, optional, tag = "2")]
+    value: Option<RawPrefValue>,
+}
+
+/// kotlinx-serialization's polymorphic wrapper.
+#[derive(Clone, PartialEq, Message)]
+struct RawPrefValue {
+    #[prost(string, tag = "1")]
+    type_name: String,
+    #[prost(bytes = "vec", tag = "2")]
+    value: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct IntValue {
+    #[prost(int32, tag = "1")]
+    value: i32,
+}
+#[derive(Clone, PartialEq, Message)]
+struct LongValue {
+    #[prost(int64, tag = "1")]
+    value: i64,
+}
+#[derive(Clone, PartialEq, Message)]
+struct FloatValue {
+    #[prost(float, tag = "1")]
+    value: f32,
+}
+#[derive(Clone, PartialEq, Message)]
+struct StringValue {
+    #[prost(string, tag = "1")]
+    value: String,
+}
+#[derive(Clone, PartialEq, Message)]
+struct BoolValue {
+    #[prost(bool, tag = "1")]
+    value: bool,
+}
+#[derive(Clone, PartialEq, Message)]
+struct StringSetValue {
+    #[prost(string, repeated, tag = "1")]
+    value: Vec<String>,
+}
+
 impl Backup {
     /// Decode a backup from raw bytes; gzip is detected automatically.
     pub fn decode_bytes(raw: &[u8]) -> Result<Self, Error> {
@@ -315,6 +482,87 @@ mod tests {
         // tag 17, wire type 0 (varint) => key 0x88 0x01, once per element.
         let occurrences = raw.windows(2).filter(|w| w == &[0x88, 0x01]).count();
         assert_eq!(occurrences, 2);
+    }
+
+    /// Bytes as Mihon writes them: a BackupSourcePreferences with one pref of each kind, built
+    /// by hand from the wire format (not with this crate's encoder).
+    fn mihon_source_prefs() -> Vec<u8> {
+        fn field(tag: u32, wire: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = vec![((tag << 3) as u8) | wire];
+            if wire == 2 {
+                out.push(body.len() as u8);
+            }
+            out.extend_from_slice(body);
+            out
+        }
+        let pref = |key: &str, class: &str, inner: Vec<u8>| {
+            let name = format!("eu.kanade.tachiyomi.data.backup.models.{class}");
+            let value = [field(1, 2, name.as_bytes()), field(2, 2, &inner)].concat();
+            field(2, 2, &[field(1, 2, key.as_bytes()), field(2, 2, &value)].concat())
+        };
+        [
+            field(1, 2, b"source_2499283573021220255"),
+            pref("i", "IntPreferenceValue", field(1, 0, &[0x2a])),
+            pref("l", "LongPreferenceValue", field(1, 0, &[0x80, 0x80, 0x80, 0x80, 0x10])),
+            pref("f", "FloatPreferenceValue", field(1, 5, &1.5f32.to_le_bytes())),
+            pref("s", "StringPreferenceValue", field(1, 2, b".256.jpg")),
+            pref("e", "StringPreferenceValue", field(1, 2, b"")),
+            pref("b", "BooleanPreferenceValue", field(1, 0, &[1])),
+            pref("set", "StringSetPreferenceValue", [field(1, 2, b"ja"), field(1, 2, b"ko")].concat()),
+            pref("x", "SomethingNewPreferenceValue", field(1, 0, &[1])),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn decodes_source_preferences() {
+        let sp = SourcePreferences::decode_raw(&mihon_source_prefs()).unwrap();
+        assert_eq!(sp.source_id(), Some(2_499_283_573_021_220_255));
+        let got: Vec<(&str, &PrefValue)> = sp.prefs.iter().map(|p| (p.key.as_str(), &p.value)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("i", &PrefValue::Int(42)),
+                ("l", &PrefValue::Long(1 << 32)),
+                ("f", &PrefValue::Float(1.5)),
+                ("s", &PrefValue::String(".256.jpg".into())),
+                ("e", &PrefValue::String(String::new())),
+                ("b", &PrefValue::Bool(true)),
+                ("set", &PrefValue::StringSet(vec!["ja".into(), "ko".into()])),
+            ]
+        );
+        // And our own encoder writes what we read.
+        assert_eq!(SourcePreferences::decode_raw(&sp.encode_raw()).unwrap(), sp);
+    }
+
+    #[test]
+    fn source_preferences_stay_raw_in_a_roundtrip() {
+        let raw = mihon_source_prefs();
+        let backup = Backup { source_preferences: vec![raw.clone()], ..Default::default() };
+        let again = Backup::decode_bytes(&backup.encode_gzip().unwrap()).unwrap();
+        assert_eq!(again.source_preferences, vec![raw]);
+        assert_eq!(again.decoded_source_preferences().len(), 1);
+    }
+
+    #[test]
+    fn source_id_only_from_source_keys() {
+        let sp = |k: &str| SourcePreferences { source_key: k.into(), prefs: vec![] };
+        assert_eq!(sp("source_-12").source_id(), Some(-12));
+        assert_eq!(sp("source_../x").source_id(), None);
+        assert_eq!(sp("other_1").source_id(), None);
+    }
+
+    /// Every source preference in a real backup decodes, with nothing skipped.
+    #[test]
+    fn real_backup_source_preferences_decode() {
+        let Ok(path) = std::env::var("INKREEL_TEST_BACKUP") else { return };
+        let backup = Backup::read_file(&path).unwrap();
+        for raw in &backup.source_preferences {
+            let sp = SourcePreferences::decode_raw(raw).unwrap();
+            assert!(sp.source_id().is_some(), "unexpected source key {}", sp.source_key);
+            let all = RawSourcePrefs::decode(raw.as_slice()).unwrap().prefs.len();
+            assert_eq!(sp.prefs.len(), all, "a pref of an unknown kind in {}", sp.source_key);
+        }
     }
 
     /// Round-trips a real Mihon backup when `INKREEL_TEST_BACKUP` points at one.

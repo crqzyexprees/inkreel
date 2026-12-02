@@ -65,5 +65,5 @@ A Mihon-format file containing exactly one Profile's data, which can be restored
 _Avoid_: Export, snapshot
 
 **Restore**:
-Bringing a Backup into a Profile by adding whatever the Profile doesn't have yet; a Restore never removes anything, and a chapter read on either side counts as read.
+Bringing a Backup into a Profile by adding whatever the Profile doesn't have yet; a Restore never removes anything, and a chapter read on either side counts as read. A Restore leaves the Profile's Source settings alone: the phone's Source settings in a Backup are used only when a new Profile is created from that Backup, and only if the person says yes.
 _Avoid_: Import, replace, overwrite

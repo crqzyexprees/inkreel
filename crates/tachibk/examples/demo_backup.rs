@@ -4,7 +4,13 @@
 //!
 //!     cargo run -p tachibk --example demo_backup -- demo.tachibk http://127.0.0.1:8765
 
-use tachibk::{Backup, BackupCategory, BackupChapter, BackupHistory, BackupManga};
+use tachibk::{
+    Backup, BackupCategory, BackupChapter, BackupHistory, BackupManga, BackupSource, PrefValue, Preference,
+    SourcePreferences,
+};
+
+/// MangaDex (English), the Source every demo manga claims to come from.
+const MANGADEX_EN: i64 = 2_499_283_573_021_220_255;
 
 const TITLES: [&str; 18] = [
     "Moonlit Cartographer", "The Last Ink Witch", "Paper Lantern Detectives", "Salt & Static",
@@ -55,7 +61,7 @@ fn main() {
                 Vec::new()
             };
             BackupManga {
-                source: Some(2_499_283_573_021_220_255),
+                source: Some(MANGADEX_EN),
                 url: Some(url),
                 title: (*title).to_owned(),
                 author: Some("Demo Author".into()),
@@ -79,8 +85,38 @@ fn main() {
             BackupCategory { name: Some("Reading".into()), order: 0, ..Default::default() },
             BackupCategory { name: Some("Favourites".into()), order: 1, ..Default::default() },
         ],
+        sources: vec![BackupSource { name: "MangaDex".into(), source_id: Some(MANGADEX_EN) }],
+        source_preferences: phone_source_settings(),
         ..Default::default()
     };
     std::fs::write(&out, backup.encode_gzip().expect("encode")).expect("write");
     println!("wrote {out}");
+}
+
+/// Source settings as a phone would have them: MangaDex (English) set to Korean originals only,
+/// low-quality covers and data saver on (its own keys and value kinds), plus a Source that isn't
+/// installed anywhere with one value of each remaining kind.
+fn phone_source_settings() -> Vec<Vec<u8>> {
+    let pref = |key: &str, value: PrefValue| Preference { key: key.into(), value };
+    [
+        SourcePreferences {
+            source_key: format!("source_{MANGADEX_EN}"),
+            prefs: vec![
+                pref("originalLanguage_en", PrefValue::StringSet(vec!["ko".into()])),
+                pref("thumbnailQuality_en", PrefValue::String(".256.jpg".into())),
+                pref("dataSaverV5_en", PrefValue::Bool(true)),
+            ],
+        },
+        SourcePreferences {
+            source_key: "source_1234567890123456789".into(),
+            prefs: vec![
+                pref("pageSize", PrefValue::Int(40)),
+                pref("lastChecked", PrefValue::Long(1_764_500_000_000)),
+                pref("imageScale", PrefValue::Float(1.5)),
+            ],
+        },
+    ]
+    .iter()
+    .map(SourcePreferences::encode_raw)
+    .collect()
 }

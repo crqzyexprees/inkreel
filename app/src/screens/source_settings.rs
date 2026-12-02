@@ -229,10 +229,16 @@ pub fn view<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
             .padding([8, 20])
             .max_width(900),
         )
+        .id(scroll_id())
         .height(Length::Fill)
         .into()
     };
     column![container(toolbar).padding([10, 16]), body].into()
+}
+
+/// The settings list (the autopilot scrolls it for screenshots).
+pub fn scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("source-settings")
 }
 
 fn pref_row<'a>(state: &'a State, p: &'a SourcePreference) -> Element<'a, Message> {

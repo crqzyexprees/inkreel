@@ -3,6 +3,9 @@
 //!
 //! Script lines (blank lines and `#` comments ignored):
 //!   create <name> [backup-path]   create a Profile (optionally restoring a Backup)
+//!   waitfor question              until "Use your phone's source settings?" shows (or the Profile opened)
+//!   phone-settings yes|no         answer it, and wait until the Profile opens
+//!   restore <backup-path>         Settings → Restore into the open Profile, and wait for it
 //!   profile <name>                open a Profile
 //!   wait <seconds>
 //!   waitfor runner|update|chapter|pages
@@ -28,6 +31,7 @@
 //!   source-settings [name]         open a Source's settings (default: the open Browse Source)
 //!   pref <title>=<value>           change a setting: on/off, a list entry, entries joined by ",", text
 //!   back                           leave Source settings
+//!   settings-scroll end|top        scroll Source settings to the bottom / top
 //!   filters                        show / hide Browse's filter panel
 //!   expand <group>                 open a filter group
 //!   filter <name>[/<child>]=<value>  on/off, include/exclude/ignore, a Select entry, a Sort entry[:asc], text
@@ -108,6 +112,12 @@ enum Wait {
     NovelDev,
     /// The novel reader has closed.
     NovelClosed,
+    /// "Use your phone's source settings?" is showing, or the new Profile opened without it.
+    Question,
+    /// Settings → Restore finished.
+    Restored,
+    /// A Profile is open.
+    Opened,
 }
 
 impl Autopilot {
@@ -247,6 +257,12 @@ impl App {
                 Wait::Browse => matches!(&self.screen, Screen::Browse(b) if !b.loading && (b.source.is_none() || b.filters.is_some() || b.filter_error.is_some() || !b.results.is_empty() || b.error.is_some())),
                 Wait::Settings => matches!(&self.screen, Screen::SourceSettings(st) if !st.loading && !st.saving),
                 Wait::Screenshot => false,
+                Wait::Question => {
+                    matches!(&self.screen, Screen::Profiles(profiles::State::PhoneSettings { busy: false, .. }))
+                        || self.session.is_some()
+                }
+                Wait::Opened => self.session.is_some(),
+                Wait::Restored =>!matches!(&self.screen, Screen::Settings(st) if st.busy.is_some()),
             };
             if !done && !timed_out {
                 let secs = since.elapsed().as_secs();
@@ -296,6 +312,7 @@ impl App {
                     "browse" => Wait::Browse,
                     "settings" => Wait::Settings,
                     "novel" => Wait::Novel,
+                    "question" => Wait::Question,
                     _ => Wait::Pages,
                 });
                 Task::none()
@@ -350,6 +367,21 @@ impl App {
                 }
             }
             "switch" => Task::done(Message::SwitchProfile),
+            // Answer "Use your phone's source settings?" (after `create <name> <backup>`).
+            "phone-settings" => {
+                if !matches!(&self.screen, Screen::Profiles(profiles::State::PhoneSettings { .. })) {
+                    tracing::warn!("autopilot: no phone-settings question showing");
+                }
+                ap.waiting = wait(Wait::Opened);
+                Task::done(Message::Profiles(profiles::Msg::UsePhoneSettings(matches!(arg.as_str(), "yes" | "on" | "true"))))
+            }
+            // Settings → Restore a Backup into the open Profile.
+            "restore" => {
+                ap.waiting = wait(Wait::Restored);
+                let nav = self.navigate(Tab::Settings);
+                let restore = self.update_settings(crate::screens::settings::Msg::RestorePicked(Some(arg.into())));
+                Task::batch([nav, restore])
+            }
             // Profile picker steps: add | new | back | return | select <name> | hidden
             // | unlock <pin>
             "picker" => {
@@ -734,10 +766,17 @@ impl App {
                 self.update_browse(browse::Msg::ApplyFilters)
             }
             "filter-reset" => self.update_browse(browse::Msg::ResetFilters),
+            "settings-scroll" => {
+                use iced::widget::{operation, scrollable::RelativeOffset};
+                let y = if arg == "end" { 1.0 } else { 0.0 };
+                operation::snap_to(crate::screens::source_settings::scroll_id(), RelativeOffset { x: 0.0, y })
+            }
             "log-results" => {
                 if let Screen::Browse(b) = &self.screen {
                     let titles: Vec<&str> = b.results.iter().take(8).map(|m| m.title.as_str()).collect();
                     tracing::info!("autopilot: {} results, first: {titles:?}", b.results.len());
+                    let covers: Vec<&str> = b.results.iter().take(3).filter_map(|m| m.thumbnail_url.as_deref()).collect();
+                    tracing::info!("autopilot: first cover URLs: {covers:?}");
                 }
                 Task::none()
             }

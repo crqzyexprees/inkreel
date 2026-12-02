@@ -6,12 +6,14 @@
 //! runs at a time, for the open Profile.
 
 mod api;
+mod phone_settings;
 mod process;
 mod repo;
 mod runtime;
 mod source_config;
 
 pub use api::*;
+pub use phone_settings::{source_settings_file, write_phone_source_settings};
 pub use process::{Runner, RunnerConfig};
 pub use repo::{RepoExtension, repo_extensions};
 pub use runtime::{Runtime, SUWAYOMI_VERSION};
