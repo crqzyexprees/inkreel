@@ -1,9 +1,10 @@
 //! EPUB comics: the pictures of each spine document, in spine order. EPUBs that are mostly text
-//! (novels) are refused here; they will open in the novel reader instead.
+//! (novels) are refused here; they open in the novel reader instead (`crate::novel`).
 
 use std::{collections::HashMap, io::Read, path::Path};
 
-pub const NOVEL: &str = "This EPUB is a novel (text). The novel reader is coming soon";
+/// Returned by [`pages`] for novels; the reader then hands the book to the novel reader.
+pub const NOVEL: &str = "This EPUB is a novel (text), so it opens in the novel reader";
 
 /// A spine document counts as a comic page if it has a picture and little text.
 const MAX_PAGE_TEXT: usize = 300;
@@ -17,8 +18,8 @@ fn read(zip: &mut Zip, name: &str) -> Result<String, String> {
     Ok(s)
 }
 
-/// Picture entries in reading order.
-pub fn pages(path: &Path) -> Result<Vec<String>, String> {
+/// The zip and its package document (path, text).
+fn package(path: &Path) -> Result<(Zip, String, String), String> {
     let file = std::fs::File::open(path).map_err(|e| format!("couldn't open {}: {e}", path.display()))?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| format!("not a valid EPUB: {e}"))?;
     let container = read(&mut zip, "META-INF/container.xml")?;
@@ -29,6 +30,56 @@ pub fn pages(path: &Path) -> Result<Vec<String>, String> {
         .map(str::to_owned)
         .ok_or("the EPUB has no package file")?;
     let opf_src = read(&mut zip, &opf_path)?;
+    Ok((zip, opf_path, opf_src))
+}
+
+/// A novel's cover picture: the EPUB 3 `cover-image`, else the EPUB 2 `<meta name="cover">`.
+pub fn cover(path: &Path) -> Result<Vec<u8>, String> {
+    let (mut zip, opf_path, opf_src) = package(path)?;
+    let opf = xml(&opf_src)?;
+    let base = parent(&opf_path);
+    let items: Vec<_> = opf.descendants().filter(|n| n.has_tag_name_local("item")).collect();
+    let by_property =
+        items.iter().find(|n| n.attribute("properties").is_some_and(|p| p.split_whitespace().any(|p| p == "cover-image")));
+    let meta_id = opf
+        .descendants()
+        .find(|n| n.has_tag_name_local("meta") && n.attribute("name") == Some("cover"))
+        .and_then(|n| n.attribute("content"));
+    let by_meta = meta_id.and_then(|id| items.iter().find(|n| n.attribute("id") == Some(id)));
+    let declared = by_property
+        .or(by_meta)
+        .filter(|n| n.attribute("media-type").is_some_and(|m| m.starts_with("image/")))
+        .and_then(|n| n.attribute("href"))
+        .map(|href| resolve(&base, href));
+    let name = match declared {
+        Some(name) => name,
+        // No declared cover: the first picture in the first few spine documents.
+        None => {
+            let docs: HashMap<&str, String> = items
+                .iter()
+                .filter_map(|n| Some((n.attribute("id")?, resolve(&base, n.attribute("href")?))))
+                .collect();
+            let spine: Vec<String> = opf
+                .descendants()
+                .filter(|n| n.has_tag_name_local("itemref"))
+                .filter_map(|n| docs.get(n.attribute("idref")?).cloned())
+                .take(3)
+                .collect();
+            spine
+                .iter()
+                .find_map(|href| read(&mut zip, href).ok().and_then(|doc| pictures(&doc, &parent(href)).into_iter().next()))
+                .ok_or("this EPUB has no cover picture")?
+        }
+    };
+    let mut entry = zip.by_name(&name).map_err(|e| format!("{name}: {e}"))?;
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes).map_err(|e| format!("{name}: {e}"))?;
+    Ok(bytes)
+}
+
+/// Picture entries in reading order.
+pub fn pages(path: &Path) -> Result<Vec<String>, String> {
+    let (mut zip, opf_path, opf_src) = package(path)?;
     let opf = xml(&opf_src)?;
     let base = parent(&opf_path);
 
@@ -248,6 +299,8 @@ mod tests {
         let long = "word ".repeat(400);
         let novel = epub(&dir, "novel.epub", &[("c.xhtml", r#"<img src="cover.jpg"/>"#), ("1.xhtml", &long), ("2.xhtml", &long)], &[("OEBPS/cover.jpg", b"1")]);
         assert_eq!(pages(&novel).unwrap_err(), NOVEL);
+        // No declared cover: the first picture of the opening pages.
+        assert_eq!(cover(&novel).unwrap(), b"1");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

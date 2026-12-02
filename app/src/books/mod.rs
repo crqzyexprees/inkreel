@@ -1,5 +1,5 @@
 //! Comic files read from disk: CBZ (also used for Downloads), image folders, CBR/CB7/CBT, PDF and
-//! EPUB comics.
+//! EPUB comics. EPUB novels only give their cover here; `crate::novel` shows them.
 //! Each book lists its pages by name; the reader and the cover loader ask for pages by that name.
 //! All functions except [`Book::prepare`] block, so call them from `spawn_blocking`.
 
@@ -71,7 +71,13 @@ impl Book {
             Book::Archive(p) => return image::load_from_memory(&archive::first_page(p)?).map_err(|e| format!("bad cover image: {e}")),
             _ => {}
         }
-        let first = self.pages()?.into_iter().next().ok_or("this book has no pages")?;
+        let pages = match (self, self.pages()) {
+            (Book::Epub(p), Err(e)) if e == epub::NOVEL => {
+                return image::load_from_memory(&epub::cover(p)?).map_err(|e| format!("bad cover image: {e}"));
+            }
+            (_, r) => r?,
+        };
+        let first = pages.into_iter().next().ok_or("this book has no pages")?;
         image::load_from_memory(&self.raw(&first)?).map_err(|e| format!("bad cover image: {e}"))
     }
 

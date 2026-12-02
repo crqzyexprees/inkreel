@@ -15,7 +15,8 @@ tracing-subscriber.workspace = true
 serde_json.workspace = true
 iced = { version = "0.14", features = ["image", "tokio", "advanced"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "avif-native"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "process", "io-util", "macros"] }
+raw-window-handle = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 open = "5"

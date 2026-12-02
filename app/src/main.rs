@@ -8,6 +8,7 @@ mod covers;
 mod downloads;
 mod fx;
 mod mode;
+mod novel;
 mod pages;
 mod runner_handle;
 mod screens;
@@ -15,6 +16,10 @@ mod ui;
 mod update;
 
 fn main() -> iced::Result {
+    // Before anything else (it may switch this process to X11 for embedded novels).
+    if let Ok(profiles) = inkreel_core::Profiles::open(inkreel_core::DataDir::default_location()) {
+        novel::startup(&profiles);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

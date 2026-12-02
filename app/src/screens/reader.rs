@@ -674,6 +674,17 @@ impl App {
                         }
                         return load;
                     }
+                    // An EPUB novel: hand it to the novel reader and go back to where it was opened.
+                    Err(e) if e == crate::books::epub::NOVEL && state.local.is_some() => {
+                        let item = state.chapter.id;
+                        let Screen::Reader(r) = std::mem::replace(&mut self.screen, Screen::Library(Default::default())) else {
+                            unreachable!()
+                        };
+                        if let Some(l) = r.local {
+                            self.screen = *l.back;
+                        }
+                        return self.open_novel(item);
+                    }
                     Err(e) => state.error = Some(e),
                 }
             }

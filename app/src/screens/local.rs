@@ -98,7 +98,7 @@ impl App {
                                 .unwrap_or_default()
                         } else {
                             d.set_title("Add comics to the Local Library")
-                                .add_filter("Comics", &["cbz", "zip", "cbr", "rar", "cb7", "7z", "cbt", "pdf", "epub"])
+                                .add_filter("Comics and books", &["cbz", "zip", "cbr", "rar", "cb7", "7z", "cbt", "pdf", "epub"])
                                 .pick_files()
                                 .await
                                 .map(|v| v.into_iter().map(|f| f.path().to_path_buf()).collect())
@@ -313,7 +313,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let body: Element<'a, Message> = if state.items.is_empty() {
         ui::empty_state(
             "Nothing here yet",
-            "Add comic files (CBZ, ZIP) or folders of images. They're read where they are — nothing is copied or moved.",
+            "Add comics (CBZ, CBR, PDF, EPUB), EPUB novels, or folders of images. They're read where they are — nothing is copied or moved.",
         )
     } else if let Some(series) = &state.series {
         series_view(state, s, series)
@@ -396,8 +396,15 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
     for it in items {
         let id = it.id;
         let mut sub = vec![kind_label(it.kind).to_owned()];
+        let reading_now = s.novel.as_ref().is_some_and(|n| n.item_id == it.id);
+        if reading_now {
+            sub.push("open in the novel reader".into());
+        }
         if it.finished {
             sub.push("finished".into());
+        } else if let Some(pos) = (it.kind == Kind::Epub).then(|| s.store.novel_position(&it.fingerprint).ok().flatten()).flatten() {
+            // Novels keep their place as an EPUB CFI; show how far through the book that is.
+            sub.push(format!("{}% read", (pos.fraction * 100.0).round()));
         } else if it.last_page > 0 {
             sub.push(if it.pages > 0 { format!("page {} of {}", it.last_page + 1, it.pages) } else { format!("page {}", it.last_page + 1) });
         }
