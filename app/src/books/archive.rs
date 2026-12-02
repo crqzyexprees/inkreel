@@ -207,6 +207,25 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Real comics (not in the repo):
+    /// `INKREEL_DATA_DIR=<scratch> INKREEL_TEST_ARCHIVES=a.cbr:b.cbr cargo test -p inkreel -- --ignored real_archives`
+    #[test]
+    #[ignore]
+    fn real_archives() {
+        let Some(list) = std::env::var_os("INKREEL_TEST_ARCHIVES") else { return };
+        for path in std::env::split_paths(&list) {
+            let cover = first_page(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let pages = pages(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(!pages.is_empty());
+            assert_eq!(cover, read(&path, &pages[0]).unwrap(), "{}: cover isn't page 1", path.display());
+            for p in &pages {
+                let img = image::load_from_memory(&read(&path, p).unwrap()).unwrap_or_else(|e| panic!("{} {p}: {e}", path.display()));
+                assert!(img.width() > 100 && img.height() > 100);
+            }
+            eprintln!("{}: {} pages", path.display(), pages.len());
+        }
+    }
+
     #[test]
     fn trim_removes_oldest_but_keeps_current() {
         let root = std::env::temp_dir().join(format!("inkreel-trim-{}", std::process::id()));

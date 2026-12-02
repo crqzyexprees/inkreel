@@ -25,7 +25,7 @@
 //!   source <name>                 open a Source in Browse
 //!   search <query>
 //!   open-result <n>
-//!   shot <path.png>
+//!   shot <path.png>              screenshot, taken from a frame drawn after the last change
 //!   quit
 
 use std::{collections::VecDeque, path::PathBuf, time::Instant};
@@ -40,7 +40,38 @@ use crate::{
 pub struct Autopilot {
     steps: VecDeque<String>,
     waiting: Option<(Wait, Instant)>,
+    /// When something last changed what's on screen (any message but animation frames and
+    /// the autopilot's own bookkeeping). A screenshot is only good if drawn after this.
+    last_change: Instant,
+    /// The last animation frame (these move things too, see `PendingShot`).
+    last_anim: Instant,
+    shot: Option<PendingShot>,
 }
+
+/// A screenshot waiting for a clean frame.
+///
+/// iced's `window::screenshot` doesn't draw: it re-renders the layers the window last drew,
+/// and those only hold *weak* references to their text. Any message rebuilds the UI, and a
+/// rebuild that changes a text's content or bounds (a new screen, a toast or status line
+/// appearing, an animation moving it) replaces that text, so a capture after it shows the
+/// older frame with that text missing. So a shot waits for a frame drawn after the last
+/// change and after animations stop (up to `ANIM_PATIENCE`: a held key glides for as long
+/// as it's held), and is retaken if anything changed between that frame and the capture.
+struct PendingShot {
+    path: PathBuf,
+    since: Instant,
+    /// The frame the requested capture will show.
+    requested: Option<Instant>,
+    retakes: u32,
+}
+
+/// Give up waiting for a frame after the last change after this long (a hidden window may
+/// never redraw).
+const SHOT_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+/// Stop waiting for animations to end after this long (anything that animates longer, like
+/// the reader's glide while a key is held, is shot mid-move).
+const ANIM_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+const SHOT_RETAKES: u32 = 20;
 
 enum Wait {
     Until(Instant),
@@ -57,28 +88,113 @@ impl Autopilot {
         let path = std::env::var_os("INKREEL_AUTOPILOT")?;
         let text = std::fs::read_to_string(path).ok()?;
         let steps = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
-        Some(Self { steps, waiting: None })
+        let now = Instant::now();
+        Some(Self { steps, waiting: None, last_change: now, last_anim: now, shot: None })
     }
+
+    /// Note that something on screen may have changed.
+    pub fn changed(&mut self) {
+        self.last_change = Instant::now();
+    }
+
+    /// Note an animation frame.
+    pub fn animated(&mut self) {
+        self.last_anim = Instant::now();
+    }
+
+    /// Whether the frame drawn `at` shows the screen as it is now. Once the shot has waited
+    /// `ANIM_PATIENCE`, animation frames no longer count, and if the app is still animating
+    /// (`moving`: the screen changes every frame, like a glide) any frame will do.
+    fn shows_now(&self, at: Instant, waited: std::time::Duration, moving: bool) -> bool {
+        let patient = waited >= ANIM_PATIENCE;
+        (patient && moving) || (at > self.last_change && (at > self.last_anim || patient))
+    }
+
+    /// The pending shot's frame (if requested) and how long it has waited.
+    fn shot_timing(&self) -> Option<(Option<Instant>, std::time::Duration)> {
+        self.shot.as_ref().map(|s| (s.requested, s.since.elapsed()))
+    }
+
+    /// Frames are only needed while a screenshot waits for one.
+    pub fn wants_frames(&self) -> bool {
+        self.shot.is_some()
+    }
+}
+
+/// Whether a message may change what's on screen, other than an animation frame.
+pub fn changes_view(message: &Message) -> bool {
+    !matches!(message, Message::Frame | Message::Autopilot(_) | Message::Modifiers(_))
+        && !matches!(message, Message::Event(iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }), _))
 }
 
 #[derive(Clone, Debug)]
 pub enum Msg {
     Step,
-    Shot(PathBuf, window::Screenshot),
+    /// A frame was drawn (at this time).
+    Drawn(Instant),
+    Shot(window::Screenshot),
+    Saved(PathBuf, Result<(), String>),
 }
 
 impl App {
     pub fn update_autopilot(&mut self, msg: Msg) -> Task<Message> {
+        let moving = self.animating(iced::time::Instant::now());
+        let Some(ap) = &mut self.autopilot else { return Task::none() };
         match msg {
-            Msg::Shot(path, shot) => {
-                let _ = image::save_buffer(&path, &shot.rgba, shot.size.width, shot.size.height, image::ColorType::Rgba8);
-                tracing::info!("autopilot: saved {}", path.display());
-                if let Some(ap) = &mut self.autopilot {
-                    ap.waiting = None;
+            Msg::Step => self.autopilot_step(),
+            Msg::Drawn(at) => {
+                let Some((None, waited)) = ap.shot_timing() else { return Task::none() };
+                let fresh = ap.shows_now(at, waited, moving);
+                if !fresh && waited < SHOT_PATIENCE {
+                    return Task::none();
                 }
+                if !fresh {
+                    tracing::warn!("autopilot: the screen didn't settle within {SHOT_PATIENCE:?}; this shot may be stale or miss text");
+                }
+                let (Some(id), Some(shot)) = (self.window_id, &mut ap.shot) else { return Task::none() };
+                shot.requested = Some(at);
+                window::screenshot(id).map(|s| Message::Autopilot(Msg::Shot(s)))
+            }
+            Msg::Shot(img) => {
+                let Some((requested, waited)) = ap.shot_timing() else { return Task::none() };
+                // Something changed between the frame and the capture: the capture may show
+                // the old frame with its text gone. Take it again from the next frame.
+                let changed = requested.is_none_or(|frame| !ap.shows_now(frame, waited, moving));
+                let Some(shot) = &mut ap.shot else { return Task::none() };
+                shot.requested = None;
+                if changed && shot.retakes < SHOT_RETAKES && waited < SHOT_PATIENCE {
+                    shot.retakes += 1;
+                    tracing::debug!("autopilot: screen changed during the shot, retaking");
+                    return Task::none();
+                }
+                let Some(shot) = ap.shot.take() else { return Task::none() };
+                let retakes = if shot.retakes > 0 { format!(", {} retakes", shot.retakes) } else { String::new() };
+                tracing::info!("autopilot: captured {} after {} ms{retakes}", shot.path.display(), shot.since.elapsed().as_millis());
+                // PNG encoding takes ~100 ms in a debug build: not on the UI thread. The script
+                // carries on once it's written (Saved).
+                let path = shot.path;
+                Task::perform(
+                    async move {
+                        let p = path.clone();
+                        let r = tokio::task::spawn_blocking(move || {
+                            image::save_buffer(&p, &img.rgba, img.size.width, img.size.height, image::ColorType::Rgba8).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .flatten();
+                        (path, r)
+                    },
+                    |(path, r)| Message::Autopilot(Msg::Saved(path, r)),
+                )
+            }
+            Msg::Saved(path, r) => {
+                match r {
+                    Ok(()) => tracing::info!("autopilot: saved {}", path.display()),
+                    Err(e) => tracing::warn!("autopilot: couldn't save {}: {e}", path.display()),
+                }
+                ap.waiting = None;
                 Task::none()
             }
-            Msg::Step => self.autopilot_step(),
         }
     }
 
@@ -126,6 +242,7 @@ impl App {
         }
         let Some(line) = ap.steps.pop_front() else { return Task::none() };
         tracing::info!("autopilot: {line}");
+        ap.changed();
         let (cmd, arg) = line.split_once(' ').map(|(c, a)| (c, a.trim().to_owned())).unwrap_or((line.as_str(), String::new()));
         let wait = |w: Wait| Some((w, Instant::now()));
         match cmd {
@@ -144,11 +261,11 @@ impl App {
                 });
                 Task::none()
             }
+            // Taken from the next frame drawn after the last change (see `PendingShot`).
             "shot" => {
                 ap.waiting = wait(Wait::Screenshot);
-                let Some(id) = self.window_id else { return Task::none() };
-                let path = PathBuf::from(arg);
-                window::screenshot(id).map(move |s| Message::Autopilot(Msg::Shot(path.clone(), s)))
+                ap.shot = Some(PendingShot { path: PathBuf::from(arg), since: Instant::now(), requested: None, retakes: 0 });
+                Task::none()
             }
             "quit" => {
                 let Some(id) = self.window_id else { return iced::exit() };
