@@ -419,7 +419,7 @@ fn ext_row<'a>(state: &'a State, s: &'a crate::app::Session, e: &'a Extension) -
         tags.push("update available".into());
     }
     if e.is_nsfw {
-        tags.push("18+".into());
+        tags.push("may be 18+".into());
     }
     if e.is_obsolete {
         tags.push("obsolete".into());

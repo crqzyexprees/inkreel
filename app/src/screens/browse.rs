@@ -439,7 +439,8 @@ pub fn view<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
 }
 
 fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
-    if s.sources.is_empty() {
+    // The runner's own "Local source" (id 0) is left out: Inkreel has its Local tab.
+    if !s.sources.iter().any(|x| x.id != 0) {
         let msg = match &s.runner_state {
             RunnerState::Starting => "Starting Sources…",
             RunnerState::Failed(_) => "Sources couldn't start. Check that Java 21+ is installed.",
@@ -458,7 +459,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
     let chosen = s.source_lang.as_str();
     // One row per Source name (MangaDex has dozens of languages), in the chosen language.
     let mut groups: std::collections::BTreeMap<String, Vec<&inkreel_runner::SourceInfo>> = Default::default();
-    for src in s.sources.iter().filter(|x| lang_matches(&x.lang, chosen) && (s.show_nsfw || !x.is_nsfw())) {
+    for src in s.sources.iter().filter(|x| x.id != 0 && lang_matches(&x.lang, chosen) && (s.show_nsfw || !x.is_nsfw())) {
         if f.is_empty() || src.name.to_lowercase().contains(&f) {
             groups.entry(src.name.to_lowercase()).or_default().push(src);
         }
@@ -508,7 +509,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         }
     });
     let mut list = column(rows).spacing(2);
-    if !chosen.is_empty() && !s.sources.iter().any(|x| lang_matches(&x.lang, chosen)) {
+    if !chosen.is_empty() && !s.sources.iter().any(|x| x.id != 0 && lang_matches(&x.lang, chosen)) {
         list = list.push(ui::muted("No installed Sources in this language. Pick another language, or install one in Extensions."));
     }
     let choices = lang_choices(s.sources.iter().map(|x| x.lang.as_str()));

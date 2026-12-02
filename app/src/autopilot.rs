@@ -34,6 +34,9 @@
 //!   filter-apply / filter-reset
 //!   log-results                    write the first Browse results to the log
 //!   restart-runner                 stop the runner and start it again
+//!   ext-settings <extension name>  open an installed Extension's Source settings
+//!   nsfw on|off                    show / hide 18+ Extensions and Sources
+//!   chapter-bookmark <i> / mark-previous <i>   on a manga's page (chapters newest first)
 //!   open-result <n>
 //!   shot <path.png>
 //!   quit
@@ -454,13 +457,37 @@ impl App {
                 }
             }
             "back" => match &self.screen {
-                Screen::SourceSettings(_) => {
-                    ap_wait(self, Wait::Browse);
+                Screen::SourceSettings(st) => {
+                    if matches!(*st.back, Screen::Browse(_)) {
+                        ap_wait(self, Wait::Browse);
+                    }
                     self.update_source_settings(crate::screens::source_settings::Msg::Back)
                 }
                 Screen::Manga(_) => self.update_manga(manga::Msg::Back),
                 _ => Task::none(),
             },
+            "ext-settings" => {
+                let pkg = match &self.screen {
+                    Screen::Extensions(state) => state.extensions.iter().find(|e| e.name == arg).map(|e| e.pkg_name.clone()),
+                    _ => None,
+                };
+                ap_wait(self, Wait::Settings);
+                pkg.map_or_else(Task::none, |p| self.update_extensions(extensions::Msg::Settings(p)))
+            }
+            "nsfw" => self.update_extensions(extensions::Msg::ShowNsfw(arg == "on")),
+            // On a manga's page: chapter <i> (newest first) — bookmark it / mark the ones before it read.
+            "chapter-bookmark" | "mark-previous" => {
+                let i: usize = arg.parse().unwrap_or(0);
+                let found = match &self.screen {
+                    Screen::Manga(m) => m.chapters.get(i).map(|c| (c.id, c.bookmark)),
+                    _ => None,
+                };
+                match (found, cmd) {
+                    (Some((id, on)), "chapter-bookmark") => self.update_manga(manga::Msg::Bookmark(id, !on)),
+                    (Some((id, _)), _) => self.update_manga(manga::Msg::MarkPreviousRead(id)),
+                    _ => Task::none(),
+                }
+            }
             "filters" => self.update_browse(browse::Msg::ToggleFilters),
             "expand" => {
                 let i = match &self.screen {
