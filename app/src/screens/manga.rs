@@ -4,7 +4,10 @@ use iced::{
     Alignment, Element, Length, Task, Theme,
     widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text},
 };
-use inkreel_core::{ChapterInfo, LibraryEntry, ProfileStore, library::{MangaDetails, SourceChapter}};
+use inkreel_core::{
+    ChapterFilter, ChapterInfo, ChapterSort, ChapterView, LibraryEntry, ProfileStore,
+    library::{MangaDetails, SourceChapter},
+};
 
 use crate::{
     app::{App, CoverKey, Message, Screen},
@@ -20,7 +23,12 @@ pub struct State {
     pub loading: bool,
     pub error: Option<String>,
     pub show_categories: bool,
-    pub newest_first: bool,
+    /// Sort and filters for the chapter list (Mihon's `chapterFlags`, saved per manga).
+    pub view: ChapterView,
+    pub show_chapter_filters: bool,
+    /// Every scanlator with chapters here, and the ones hidden. `chapters` leaves out the hidden.
+    pub scanlators: Vec<String>,
+    pub hidden_scanlators: Vec<String>,
     pub downloaded: std::collections::HashSet<i64>,
     /// Known page counts per chapter id.
     pub page_counts: std::collections::HashMap<i64, i64>,
@@ -30,7 +38,10 @@ pub struct State {
 
 impl State {
     pub fn new(entry: LibraryEntry, back: Box<Screen>, store: &ProfileStore) -> Self {
-        let chapters = store.chapters(entry.id).unwrap_or_default();
+        let chapters = store.chapters_shown(entry.id).unwrap_or_default();
+        let view = store.chapter_view(entry.id).unwrap_or_default();
+        let scanlators = all_scanlators(store, entry.id);
+        let hidden_scanlators = store.excluded_scanlators(entry.id).unwrap_or_default();
         let downloaded = store.downloaded_chapters(entry.id).unwrap_or_default();
         let page_counts = store.chapter_page_counts(entry.id).unwrap_or_default();
         let bookmarks = store.manga_page_bookmarks(entry.id).unwrap_or_default();
@@ -41,7 +52,10 @@ impl State {
             loading: false,
             error: None,
             show_categories: false,
-            newest_first: true,
+            view,
+            show_chapter_filters: false,
+            scanlators,
+            hidden_scanlators,
             downloaded,
             page_counts,
             bookmarks,
@@ -52,10 +66,31 @@ impl State {
         if let Ok(Some(e)) = store.manga(self.entry.id) {
             self.entry = e;
         }
-        self.chapters = store.chapters(self.entry.id).unwrap_or_default();
+        self.chapters = store.chapters_shown(self.entry.id).unwrap_or_default();
+        self.scanlators = all_scanlators(store, self.entry.id);
+        self.hidden_scanlators = store.excluded_scanlators(self.entry.id).unwrap_or_default();
         self.downloaded = store.downloaded_chapters(self.entry.id).unwrap_or_default();
         self.page_counts = store.chapter_page_counts(self.entry.id).unwrap_or_default();
         self.bookmarks = store.manga_page_bookmarks(self.entry.id).unwrap_or_default();
+    }
+
+    /// For an empty page (a local series in the reader).
+    pub fn bare(entry: LibraryEntry, chapters: Vec<ChapterInfo>) -> Self {
+        Self {
+            entry,
+            chapters,
+            back: Box::new(Screen::Library(Default::default())),
+            loading: false,
+            error: None,
+            show_categories: false,
+            view: ChapterView::default(),
+            show_chapter_filters: false,
+            scanlators: Vec::new(),
+            hidden_scanlators: Vec::new(),
+            downloaded: Default::default(),
+            page_counts: Default::default(),
+            bookmarks: Vec::new(),
+        }
     }
 
     /// The chapter "Continue" / "Start" should open: the oldest unread one.
@@ -84,7 +119,13 @@ pub enum Msg {
     /// Mihon's chapter bookmark (kept in Backups both ways).
     Bookmark(i64, bool),
     MarkAllRead,
-    ToggleOrder,
+    FlipOrder,
+    SortBy(ChapterSort),
+    ShowChapterFilters,
+    ChapterFilter(ChapterFilter),
+    /// Show (true) or hide a scanlator's chapters.
+    Scanlator(String, bool),
+    ClearChapterFilters,
     Download(i64),
     CancelDownload(i64),
     DeleteDownload(i64),
@@ -288,7 +329,29 @@ impl App {
                 let _ = s.store.set_chapters_read(&ids, true);
                 state.reload(&s.store);
             }
-            Msg::ToggleOrder => state.newest_first = !state.newest_first,
+            Msg::FlipOrder | Msg::SortBy(_) | Msg::ChapterFilter(_) | Msg::ClearChapterFilters => {
+                state.view = match msg {
+                    Msg::FlipOrder => state.view.flip(),
+                    Msg::SortBy(sort) => state.view.with_sort(sort),
+                    Msg::ChapterFilter(f) => state.view.cycle(f),
+                    _ => state.view.clear_filters(),
+                };
+                let _ = s.store.set_chapter_view(state.entry.id, state.view);
+                if matches!(msg, Msg::ClearChapterFilters) && !state.hidden_scanlators.is_empty() {
+                    let _ = s.store.set_excluded_scanlators(state.entry.id, &[]);
+                    state.reload(&s.store);
+                }
+            }
+            Msg::ShowChapterFilters => state.show_chapter_filters = !state.show_chapter_filters,
+            Msg::Scanlator(name, show) => {
+                let mut hidden = state.hidden_scanlators.clone();
+                hidden.retain(|h| *h != name);
+                if !show {
+                    hidden.push(name);
+                }
+                let _ = s.store.set_excluded_scanlators(state.entry.id, &hidden);
+                state.reload(&s.store);
+            }
             Msg::Download(id) => return self.enqueue_downloads(&[id]),
             Msg::CancelDownload(id) => return self.cancel_download(id),
             Msg::DeleteDownload(id) => {
@@ -427,11 +490,28 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let header = row![cover, meta.width(Length::Fill)].spacing(24);
 
     let unread = state.chapters.iter().filter(|c| !c.read).count();
+    let shown = state.view.apply(&state.chapters, &state.downloaded);
+    let mut counts = row![text(format!("{} chapters", state.chapters.len())).size(18), ui::muted(format!("{unread} unread"))]
+        .spacing(12)
+        .align_y(Alignment::Center);
+    if shown.len() < state.chapters.len() {
+        counts = counts.push(ui::muted(format!("{} shown", shown.len())));
+    }
+    if !state.hidden_scanlators.is_empty() {
+        let n = state.hidden_scanlators.len();
+        counts = counts.push(ui::muted(if n == 1 { "1 scanlator hidden".to_owned() } else { format!("{n} scanlators hidden") }));
+    }
+    let filters_on = state.view.filtered() || !state.hidden_scanlators.is_empty();
     let chapters_header = row![
-        text(format!("{} chapters", state.chapters.len())).size(18),
-        ui::muted(format!("{unread} unread")),
+        counts,
         space().width(Length::Fill),
-        ui::link_button(if state.newest_first { "Newest first" } else { "Oldest first" }, Message::Manga(Msg::ToggleOrder)),
+        button(text(if filters_on { "Filter ●" } else { "Filter" }).size(14))
+            .on_press(Message::Manga(Msg::ShowChapterFilters))
+            .style(if state.show_chapter_filters || filters_on { ui::secondary } else { ui::ghost }),
+        pick_list(&ChapterSort::ALL[..], Some(state.view.sort()), |v| Message::Manga(Msg::SortBy(v)))
+            .style(ui::select)
+            .text_size(14),
+        ui::link_button(order_label(state.view), Message::Manga(Msg::FlipOrder)),
         ui::link_button("Mark all read", Message::Manga(Msg::MarkAllRead)),
         pick_list(&Bulk::ALL[..], None::<Bulk>, |b| Message::Manga(Msg::Bulk(b))).style(ui::select)
             .placeholder(if state.downloaded.is_empty() {
@@ -445,9 +525,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     .align_y(Alignment::Center);
 
     let mut list = column![].spacing(2);
-    let ordered: Box<dyn Iterator<Item = &ChapterInfo>> =
-        if state.newest_first { Box::new(state.chapters.iter()) } else { Box::new(state.chapters.iter().rev()) };
-    for c in ordered {
+    for c in shown.iter().copied() {
         let dl = if state.downloaded.contains(&c.id) {
             Dl::Done
         } else {
@@ -462,13 +540,71 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     }
     if state.chapters.is_empty() {
         list = list.push(ui::muted(if state.loading { "Loading chapters…" } else { "No chapters found on this Source." }));
+    } else if shown.is_empty() {
+        list = list.push(ui::muted("No chapters match these filters."));
+    }
+    let mut chapters_block = column![chapters_header].spacing(12);
+    if state.show_chapter_filters {
+        chapters_block = chapters_block.push(chapter_filters(state));
     }
 
     column![
         container(row![button("← Back").on_press(Message::Manga(Msg::Back)).style(ui::ghost)]).padding([8, 12]),
-        scrollable(column![header, chapters_header, list].spacing(18).padding([8, 28])).height(Length::Fill),
+        scrollable(column![header, chapters_block, list].spacing(18).padding([8, 28])).height(Length::Fill),
     ]
     .into()
+}
+
+fn all_scanlators(store: &ProfileStore, manga_id: i64) -> Vec<String> {
+    let mut names: Vec<String> = store
+        .chapters(manga_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|c| c.scanlator.filter(|s| !s.trim().is_empty()))
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    names
+}
+
+fn order_label(view: ChapterView) -> &'static str {
+    match (view.sort(), view.descending()) {
+        (ChapterSort::Source | ChapterSort::UploadDate, true) => "Newest first",
+        (ChapterSort::Source | ChapterSort::UploadDate, false) => "Oldest first",
+        (ChapterSort::Number, true) => "Highest first",
+        (ChapterSort::Number, false) => "Lowest first",
+        (ChapterSort::Name, true) => "Z–A",
+        (ChapterSort::Name, false) => "A–Z",
+    }
+}
+
+/// Unread / Downloaded / Bookmarked chips (plain → ✓ only → ✕ not) and, when chapters come
+/// from more than one scanlator, a checkbox per scanlator.
+fn chapter_filters<'a>(state: &'a State) -> Element<'a, Message> {
+    let mut chips = row![ui::muted("Show")].spacing(6).align_y(Alignment::Center);
+    for f in ChapterFilter::ALL {
+        let b = match state.view.filter(f) {
+            1 => button(text(format!("✓ {}", f.label())).size(13)).style(ui::chip(true)),
+            -1 => button(text(format!("✕ {}", f.label())).size(13)).style(ui::chip_excluded),
+            _ => button(text(f.label()).size(13)).style(ui::chip(false)),
+        };
+        chips = chips.push(b.on_press(Message::Manga(Msg::ChapterFilter(f))).padding([4, 10]));
+    }
+    if state.view.filtered() || !state.hidden_scanlators.is_empty() {
+        chips = chips.push(
+            button(text("Clear").size(13)).on_press(Message::Manga(Msg::ClearChapterFilters)).padding([4, 10]).style(ui::ghost),
+        );
+    }
+    let mut body = column![chips].spacing(12);
+    if state.scanlators.len() > 1 || !state.hidden_scanlators.is_empty() {
+        let boxes = state.scanlators.iter().map(|name| -> Element<'a, Message> {
+            let shown = !state.hidden_scanlators.contains(name);
+            let n = name.clone();
+            checkbox(shown).label(name.as_str()).on_toggle(move |on| Message::Manga(Msg::Scanlator(n.clone(), on))).into()
+        });
+        body = body.push(column![ui::muted("Scanlators"), row(boxes).spacing(16).wrap()].spacing(8));
+    }
+    ui::card(body).into()
 }
 
 #[derive(Clone, Copy)]

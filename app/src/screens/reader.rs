@@ -169,7 +169,15 @@ impl State {
         (state, task)
     }
 
-    fn shell(manga: manga::State, chapter_id: i64, mode: ReadingMode, s: &Session, window: Size) -> Self {
+    fn shell(mut manga: manga::State, chapter_id: i64, mode: ReadingMode, s: &Session, window: Size) -> Self {
+        // A chapter left out of the list (its scanlator is hidden) can still be opened, e.g.
+        // from a page bookmark: put it back in its place for this visit.
+        if !manga.chapters.iter().any(|c| c.id == chapter_id)
+            && let Ok(Some(c)) = s.store.chapter(chapter_id)
+        {
+            let at = manga.chapters.partition_point(|x| x.source_order < c.source_order);
+            manga.chapters.insert(at, c);
+        }
         let chapter = manga
             .chapters
             .iter()
@@ -273,18 +281,7 @@ impl State {
             bookmarked_chapters: 0,
             started: false,
         };
-        let manga = manga::State {
-            entry,
-            chapters,
-            back: Box::new(Screen::Library(Default::default())),
-            loading: false,
-            error: None,
-            show_categories: false,
-            newest_first: true,
-            downloaded: Default::default(),
-            page_counts: Default::default(),
-            bookmarks: Vec::new(),
-        };
+        let manga = manga::State::bare(entry, chapters);
         let mut state = Self::shell(manga, item_id, mode, s, window);
         state.local = Some(LocalCtx { series: series.to_owned(), back });
         let task = state.list_pages(s);
@@ -942,7 +939,7 @@ impl App {
             Some(l) => State::open_local(&l.series, target, l.back, s, window),
             None => {
                 let mut manga = old.manga;
-                manga.chapters = s.store.chapters(manga.entry.id).unwrap_or_default();
+                manga.chapters = s.store.chapters_shown(manga.entry.id).unwrap_or_default();
                 State::open(manga, target, old.mode, s, window)
             }
         };

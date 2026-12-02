@@ -42,6 +42,7 @@
 //!   nsfw on|off                    show / hide 18+ Extensions and Sources
 //!   chapter-bookmark <i> / mark-previous <i>   on a manga's page (chapters newest first)
 //!   web                           a manga's page → Open in browser
+//!   chapters panel|flip|clear|sort <source|number|date|name>|filter <unread|downloaded|bookmarked>|scanlator <name>=on|off
 //!   library-filter <unread|started|downloaded|bookmarked|completed|clear>   cycle one (ignored → ✓ → ✕)
 //!   category add <name> | rename <name>=<new> | rename-start <name> | up|down|delete <name>   (in Settings)
 //!   search-all <query>            Browse's "Search all sources"
@@ -711,6 +712,34 @@ impl App {
                 }
             }
             "web" => self.update_manga(manga::Msg::OpenWeb),
+            // On a manga's page: chapters panel | flip | sort <source|number|date|name>
+            //   | filter <unread|downloaded|bookmarked> | clear | scanlator <name>=on|off
+            "chapters" => {
+                use inkreel_core::{ChapterFilter, ChapterSort};
+                let (op, rest) = arg.split_once(' ').unwrap_or((arg.as_str(), ""));
+                let msg = match op {
+                    "panel" => Some(manga::Msg::ShowChapterFilters),
+                    "flip" => Some(manga::Msg::FlipOrder),
+                    "clear" => Some(manga::Msg::ClearChapterFilters),
+                    "sort" => match rest {
+                        "number" => Some(ChapterSort::Number),
+                        "date" => Some(ChapterSort::UploadDate),
+                        "name" => Some(ChapterSort::Name),
+                        _ => Some(ChapterSort::Source),
+                    }
+                    .map(manga::Msg::SortBy),
+                    "filter" => ChapterFilter::ALL
+                        .into_iter()
+                        .find(|f| f.label().eq_ignore_ascii_case(rest))
+                        .map(manga::Msg::ChapterFilter),
+                    "scanlator" => rest.split_once('=').map(|(n, v)| manga::Msg::Scanlator(n.to_owned(), v == "on")),
+                    _ => None,
+                };
+                match msg {
+                    Some(m) => self.update_manga(m),
+                    None => Task::none(),
+                }
+            }
             "library-filter" => match library::Filter::ALL.into_iter().find(|f| format!("{f:?}").eq_ignore_ascii_case(&arg)) {
                 Some(f) => self.update_library(library::Msg::Filter(f)),
                 None => self.update_library(library::Msg::ClearFilters),

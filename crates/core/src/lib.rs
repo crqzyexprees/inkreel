@@ -10,6 +10,7 @@
 //! ```
 
 pub mod backup;
+pub mod chapter_view;
 pub mod library;
 pub mod local;
 pub mod migrate;
@@ -19,6 +20,7 @@ mod schema;
 
 use std::path::{Path, PathBuf};
 
+pub use chapter_view::{ChapterFilter, ChapterSort, ChapterView};
 pub use library::{Category, ChapterInfo, LibraryEntry, ProfileStore};
 pub use profiles::{Profile, Profiles};
 

@@ -88,19 +88,27 @@ pub struct SourceChapter {
     pub source_order: i64,
 }
 
+// Chapter counts leave out scanlators the manga hides (Mihon does the same).
 const LIBRARY_SELECT: &str = r#"
 SELECT m.id, m.source, s.name, m.url, m.title, m.author, m.description, m.genre, m.status,
        m.thumbnail_url, m.favorite, m.viewer_flags,
-       (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id),
-       (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND c.read = 0),
+       (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND #SHOWN#),
+       (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND c.read = 0 AND #SHOWN#),
        (SELECT group_concat(category_id) FROM manga_category mc WHERE mc.manga_id = m.id),
        (SELECT COALESCE(MAX(last_read), 0) FROM history h WHERE h.manga_id = m.id),
        m.date_added,
-       (SELECT COUNT(*) FROM download d JOIN chapter c ON c.id = d.chapter_id WHERE c.manga_id = m.id),
-       (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND c.bookmark = 1),
-       EXISTS (SELECT 1 FROM chapter c WHERE c.manga_id = m.id AND (c.read = 1 OR c.last_page_read > 0))
+       (SELECT COUNT(*) FROM download d JOIN chapter c ON c.id = d.chapter_id WHERE c.manga_id = m.id AND #SHOWN#),
+       (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND c.bookmark = 1 AND #SHOWN#),
+       EXISTS (SELECT 1 FROM chapter c WHERE c.manga_id = m.id AND (c.read = 1 OR c.last_page_read > 0) AND #SHOWN#)
 FROM manga m LEFT JOIN source s ON s.id = m.source
 "#;
+
+fn library_select() -> String {
+    LIBRARY_SELECT.replace(
+        "#SHOWN#",
+        "(m.excluded_scanlators = '[]' OR c.scanlator IS NULL OR c.scanlator NOT IN (SELECT value FROM json_each(m.excluded_scanlators)))",
+    )
+}
 
 fn entry_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryEntry> {
     let genre: String = r.get(7)?;
@@ -317,14 +325,14 @@ impl ProfileStore {
 
     /// Manga in the Library (favorites), newest first within the UI's chosen sort.
     pub fn library(&self) -> Result<Vec<LibraryEntry>> {
-        let sql = format!("{LIBRARY_SELECT} WHERE m.favorite = 1 ORDER BY m.title COLLATE NOCASE");
+        let sql = format!("{} WHERE m.favorite = 1 ORDER BY m.title COLLATE NOCASE", library_select());
         let mut stmt = self.db.prepare(&sql)?;
         let rows = stmt.query_map([], entry_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn manga(&self, id: i64) -> Result<Option<LibraryEntry>> {
-        let sql = format!("{LIBRARY_SELECT} WHERE m.id = ?1");
+        let sql = format!("{} WHERE m.id = ?1", library_select());
         Ok(self.db.query_row(&sql, [id], entry_from_row).optional()?)
     }
 
@@ -392,6 +400,44 @@ impl ProfileStore {
         let mut stmt = self.db.prepare(&sql)?;
         let rows = stmt.query_map([manga_id], chapter_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// [`Self::chapters`] without the scanlators this manga hides (Mihon's "Filter scanlators").
+    /// This is the list to read from: Continue, the reader and Home all skip hidden ones.
+    pub fn chapters_shown(&self, manga_id: i64) -> Result<Vec<ChapterInfo>> {
+        let hidden = self.excluded_scanlators(manga_id)?;
+        let mut list = self.chapters(manga_id)?;
+        if !hidden.is_empty() {
+            list.retain(|c| c.scanlator.as_ref().is_none_or(|s| !hidden.contains(s)));
+        }
+        Ok(list)
+    }
+
+    /// Scanlators whose chapters this manga hides (kept in Backups as `excludedScanlators`).
+    pub fn excluded_scanlators(&self, manga_id: i64) -> Result<Vec<String>> {
+        let json: Option<String> = self
+            .db
+            .query_row("SELECT excluded_scanlators FROM manga WHERE id = ?1", [manga_id], |r| r.get(0))
+            .optional()?;
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
+    }
+
+    pub fn set_excluded_scanlators(&self, manga_id: i64, scanlators: &[String]) -> Result<()> {
+        let json = serde_json::to_string(scanlators).unwrap_or_else(|_| "[]".into());
+        self.db.execute("UPDATE manga SET excluded_scanlators = ?1 WHERE id = ?2", params![json, manga_id])?;
+        Ok(())
+    }
+
+    /// Mihon's `chapterFlags`: how the chapter list is sorted and filtered (see [`crate::ChapterView`]).
+    pub fn chapter_view(&self, manga_id: i64) -> Result<crate::ChapterView> {
+        let flags: Option<i64> =
+            self.db.query_row("SELECT chapter_flags FROM manga WHERE id = ?1", [manga_id], |r| r.get(0)).optional()?;
+        Ok(crate::ChapterView(flags.unwrap_or(0)))
+    }
+
+    pub fn set_chapter_view(&self, manga_id: i64, view: crate::ChapterView) -> Result<()> {
+        self.db.execute("UPDATE manga SET chapter_flags = ?1 WHERE id = ?2", params![view.0, manga_id])?;
+        Ok(())
     }
 
     pub fn chapter(&self, id: i64) -> Result<Option<ChapterInfo>> {
@@ -487,8 +533,9 @@ impl ProfileStore {
     /// Recently read manga (history), newest first.
     pub fn recent(&self, limit: i64) -> Result<Vec<(LibraryEntry, i64)>> {
         let sql = format!(
-            "{LIBRARY_SELECT} WHERE EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id)
-             ORDER BY (SELECT MAX(last_read) FROM history h WHERE h.manga_id = m.id) DESC LIMIT ?1"
+            "{} WHERE EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id)
+             ORDER BY (SELECT MAX(last_read) FROM history h WHERE h.manga_id = m.id) DESC LIMIT ?1",
+            library_select()
         );
         let mut stmt = self.db.prepare(&sql)?;
         let rows = stmt.query_map([limit], |r| {
@@ -672,6 +719,14 @@ mod tests {
         store.record_download(ids[0], &dir.path().join("x.cbz"), 10, 100).unwrap();
         let e = entry();
         assert_eq!((e.downloaded_chapters, e.bookmarked_chapters, e.unread_chapters), (1, 2, 3));
+
+        // Hiding a scanlator takes its chapters out of every count.
+        store.db.execute("UPDATE chapter SET scanlator = 'B' WHERE id = ?1", [ids[0]]).unwrap();
+        store.set_excluded_scanlators(m, &["B".into()]).unwrap();
+        let e = entry();
+        assert_eq!((e.total_chapters, e.unread_chapters, e.downloaded_chapters, e.bookmarked_chapters), (2, 2, 0, 1));
+        assert_eq!(store.chapters_shown(m).unwrap().len(), 2);
+        assert_eq!(store.chapters(m).unwrap().len(), 3);
     }
 
         #[test]

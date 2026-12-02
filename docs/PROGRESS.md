@@ -92,6 +92,12 @@ Last updated: 2026-12-02 (categories rename/reorder after v1.0.0). Goal: v1 ship
 
 **Library filters** (2026-12-02): a "Show" row under the category tabs has Unread, Started (any chapter read or opened), Downloaded, Bookmarked (Mihon chapter bookmark) and Completed (status). Each one cycles plain → ✓ only → ✕ not, like Browse filters, and "Clear" resets them. The filters are saved per Profile (`library_filter` = `unread=1,started=-1`) and kept in `Session.library_filters`, so they stay through screen changes and restarts. Category tab counts follow the filters but not the search. `LibraryEntry` gained `downloaded_chapters`, `bookmarked_chapters` and `started`. Verified e2e with the demo backup: ✓Unread → 14, plus ✕Started → 4 (matches SQL), and the same after a restart (autopilot `library-filter`).
 
+**Chapter list sort & filters** (2026-12-02): a manga's chapter header has a sort dropdown (Source order, Chapter number, Upload date, Name with natural numbers) and a direction link (Newest/Oldest first, Highest/Lowest first, A–Z/Z–A). Its "Filter" panel has Unread / Downloaded / Bookmarked tri-state chips, a checkbox per scanlator when there are two or more, and Clear.
+- **Stored in Mihon's own fields**, so the choice round-trips through Backups with the phone. `chapter_flags` uses Mihon's bits (`inkreel_core::chapter_view`: 0x1 asc, 0x2/0x4 unread/read, 0x8/0x10 downloaded, 0x20/0x40 bookmarked, 0x300 sort; other bits kept), and `excluded_scanlators` is the hidden list.
+- **Hidden scanlators** leave the manga's chapter list everywhere, as in Mihon (`ProfileStore::chapters_shown`): the count, Continue, progress, the reader's chapter rail, Home, and the Library's unread/total/downloaded/bookmarked counts (SQL `json_each`). If one of their chapters is opened anyway (e.g. from a page bookmark), the reader puts it back in place for that visit instead of failing.
+- **Verified e2e** with demo data given two scanlators: hiding one → 7 chapters, Continue = the next unread of the other group; ✓Bookmarked → only that group's bookmark; Name ascending → Chapter 1, 3, 5…; still set after a restart (`chapter_flags` = 0x301). Autopilot `chapters …`.
+- **Not verified**: the hidden-chapter-from-bookmark path (needs a live Source); a real phone Backup carrying these flags.
+
 **Smaller gaps fixed** (2026-12-01): Mihon chapter bookmarks shown (★, Bookmark/Unbookmark) and "Mark previous read" on a manga's page; "Show 18+" toggle (`show_nsfw`) for Extensions, Browse and Search all sources; the runner's "Local source" hidden from Browse.
 
 **Autopilot screenshots fixed** (2026-12-01): stale / text-less shots were not Backup restore (it has always run in `spawn_blocking`). iced's `window::screenshot` re-renders the last drawn frame, whose text is only weakly referenced, so a capture after a UI rebuild but before the next redraw lost text. `shot` now waits for a frame drawn after the last change and after animations settle (≤1 s), retakes if anything changed, and saves off the UI thread. Before: toast text missing in 3 of 6 runs; after: 14 of 14 clean. `update` also warns (`slow update: <msg> took N ms`) for anything over 100 ms on the UI thread.
@@ -135,7 +141,6 @@ Found while building Source settings and Browse filters, by comparing against Mi
 
 | Gap | Size | Notes |
 |---|---|---|
-| Chapter list filter/sort (scanlator, downloaded, bookmarked) | half a day | |
 | History screen like Mihon's | half a day | Home only has Continue reading |
 | Source settings in Backup create | half a day | Backup create still writes the phone's raw copy of the source prefs, not settings changed in Inkreel (read `runner/settings/source_<id>.xml` back into `BackupSourcePreferences`; types are lost in the file, so the Source's preference screen or the phone's copy would have to supply them). The other direction is done: a new Profile from a phone Backup offers the phone's settings (above) |
 | Cloudflare-protected Sources fail | ~1 day now, or via the slim runner | the runner's built-in browser is off and Suwayomi's Cloudflare handling needs an external FlareSolverr |

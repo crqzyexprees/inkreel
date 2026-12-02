@@ -38,7 +38,7 @@ impl State {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(entry, _)| {
-                let chapters = store.chapters(entry.id).ok()?;
+                let chapters = store.chapters_shown(entry.id).ok()?;
                 // Chapters are newest first; continue from the oldest unread one.
                 let next = chapters.iter().rev().find(|c| !c.read)?.clone();
                 let read = chapters.iter().filter(|c| c.read).count();
