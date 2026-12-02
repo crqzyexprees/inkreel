@@ -79,6 +79,10 @@ pub enum Msg {
     RemoveBookmark(i64, i64),
     Continue,
     MarkRead(i64, bool),
+    /// Mark every chapter before this one read (Mihon's "Mark previous as read").
+    MarkPreviousRead(i64),
+    /// Mihon's chapter bookmark (kept in Backups both ways).
+    Bookmark(i64, bool),
     MarkAllRead,
     ToggleOrder,
     Download(i64),
@@ -245,6 +249,16 @@ impl App {
             }
             Msg::MarkRead(id, read) => {
                 let _ = s.store.set_chapters_read(&[id], read);
+                state.reload(&s.store);
+            }
+            Msg::MarkPreviousRead(id) => {
+                // Chapters are newest first, so the ones before this are the ones after it.
+                let ids: Vec<i64> = state.chapters.iter().skip_while(|c| c.id != id).skip(1).map(|c| c.id).collect();
+                let _ = s.store.set_chapters_read(&ids, true);
+                state.reload(&s.store);
+            }
+            Msg::Bookmark(id, on) => {
+                let _ = s.store.set_bookmark(id, on);
                 state.reload(&s.store);
             }
             Msg::MarkAllRead => {
@@ -487,7 +501,12 @@ fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl, pages: Option<i64>, bookmarks: us
     let dim = move |t: &Theme| text::Style {
         color: Some(t.extended_palette().background.base.text.scale_alpha(if read { 0.45 } else { 1.0 })),
     };
-    let mut info = column![text(&c.name).size(15).style(dim)].spacing(2);
+    let title: Element<'a, Message> = if c.bookmark {
+        row![text("★").size(14).color(ui::WARNING), text(&c.name).size(15).style(dim)].spacing(6).align_y(Alignment::Center).into()
+    } else {
+        text(&c.name).size(15).style(dim).into()
+    };
+    let mut info = column![title].spacing(2);
     let mut sub = Vec::new();
     if c.date_upload > 0 {
         sub.push(format_date(c.date_upload));
@@ -530,9 +549,11 @@ fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl, pages: Option<i64>, bookmarks: us
         button(info).on_press(Message::Manga(Msg::Read(c.id))).style(ui::ghost).width(Length::Fill),
         state_col,
         download,
+        small(if c.bookmark { "Unbookmark".into() } else { "Bookmark".into() }, Msg::Bookmark(id, !c.bookmark)),
         button(text(if c.read { "Mark unread" } else { "Mark read" }).size(12))
             .on_press(Message::Manga(Msg::MarkRead(c.id, !c.read)))
             .style(ui::ghost),
+        small("Mark previous read".into(), Msg::MarkPreviousRead(id)),
     ]
     .align_y(Alignment::Center)
     .into()

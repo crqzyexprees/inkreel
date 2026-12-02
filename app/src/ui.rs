@@ -117,6 +117,14 @@ pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
     }
 }
 
+/// A pill for something excluded (a filter's "not this").
+pub fn chip_excluded(_: &Theme, status: button::Status) -> button::Style {
+    let bg = if matches!(status, button::Status::Hovered) { DANGER.scale_alpha(0.24) } else { DANGER.scale_alpha(0.14) };
+    let mut st = button_base(Some(bg), lighten(DANGER, 0.1), DANGER.scale_alpha(0.45));
+    st.border.radius = 999.0.into();
+    st
+}
+
 /// A top-bar tab; the moving highlight behind the active one is drawn separately.
 pub fn nav_tab(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {

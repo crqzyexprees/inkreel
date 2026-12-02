@@ -16,7 +16,7 @@ use crate::{
     covers::{self, CoverRequest},
     runner_handle::RunnerHandle,
     fx::{Fx, TAB_WIDTH},
-    screens::{browse, extensions, home, library, local, manga, migrate, profiles, reader, settings, stats},
+    screens::{browse, extensions, home, library, local, manga, migrate, profiles, reader, settings, source_settings, stats},
     ui,
     update::{self, UpdateState},
 };
@@ -73,6 +73,8 @@ pub struct Session {
     pub icon_urls: HashMap<u64, String>,
     /// Language shown in Browse and Extensions (a code like "en", or "" for all languages).
     pub source_lang: String,
+    /// Whether 18+ Sources and Extensions are listed (Profile setting `show_nsfw`).
+    pub show_nsfw: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +122,7 @@ pub enum Screen {
     Settings(settings::State),
     Local(local::State),
     Migrate(migrate::State),
+    SourceSettings(source_settings::State),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,6 +192,7 @@ pub enum Message {
     Local(local::Msg),
     Update(update::Msg),
     Migrate(migrate::Msg),
+    SourceSettings(source_settings::Msg),
     /// Search-all-sources results: (search generation, source, result).
     Found(u64, i64, Result<Vec<inkreel_runner::RunnerManga>, String>),
 }
@@ -363,6 +367,7 @@ impl App {
             Screen::Settings(_) => (8, 0),
             Screen::Local(st) => (9, st.series.is_some() as i64),
             Screen::Migrate(m) => (10, m.from.id),
+            Screen::SourceSettings(st) => (11, st.source),
         }
     }
 
@@ -400,9 +405,11 @@ impl App {
             extension_updates: 0,
             icon_urls: HashMap::new(),
             source_lang: String::new(),
+            show_nsfw: true,
             downloads: Default::default(),
         };
         session.source_lang = session.store.setting(browse::LANG_KEY).ok().flatten().unwrap_or_else(|| "en".into());
+        session.show_nsfw = session.store.setting(browse::NSFW_KEY).ok().flatten().as_deref() != Some("0");
         session.reload_library();
         let check_updates = !self.app_update_checked
             && session.store.setting(crate::app_update::CHECK_KEY).ok().flatten().as_deref() != Some("0");
@@ -613,6 +620,7 @@ impl App {
             Message::Reader(msg) => self.update_reader(msg),
             Message::Browse(msg) => self.update_browse(msg),
             Message::Migrate(msg) => self.update_migrate(msg),
+            Message::SourceSettings(msg) => self.update_source_settings(msg),
             Message::Found(generation, source, result) => {
                 self.found(generation, source, result);
                 Task::none()
@@ -756,6 +764,7 @@ impl App {
             Screen::Extensions(_) => Tab::Extensions,
             Screen::Stats(_) => Tab::Stats,
             Screen::Settings(_) => Tab::Settings,
+            Screen::SourceSettings(st) => st.from,
             Screen::Profiles(_) => return None,
         })
     }
@@ -852,6 +861,7 @@ impl App {
             (Screen::Settings(state), Some(s)) => settings::view(state, s, self),
             (Screen::Local(state), Some(s)) => local::view(state, s),
             (Screen::Migrate(state), Some(s)) => migrate::view(state, s),
+            (Screen::SourceSettings(state), Some(s)) => source_settings::view(state, s),
         };
         // New screens fade up into place.
         let p = self.fx.screen_progress(Instant::now());

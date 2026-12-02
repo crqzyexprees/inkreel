@@ -9,11 +9,13 @@ mod api;
 mod process;
 mod repo;
 mod runtime;
+mod source_config;
 
 pub use api::*;
 pub use process::{Runner, RunnerConfig};
 pub use repo::{RepoExtension, repo_extensions};
 pub use runtime::{Runtime, SUWAYOMI_VERSION};
+pub use source_config::*;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
