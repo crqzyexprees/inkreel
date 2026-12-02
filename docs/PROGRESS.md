@@ -90,6 +90,8 @@ Last updated: 2026-12-02 (categories rename/reorder after v1.0.0). Goal: v1 ship
 
 **Open in browser** (2026-12-02): a manga's page has "Open in browser" (Mihon's WebView), which opens the Source's own page for it in the system browser. `Client::manga_web_url` reads Suwayomi's `realUrl`, which it only fills in after fetching details; if it's empty, it fetches them first. Only http(s) URLs are opened, and errors show as a toast. Disabled for Local. It doesn't help with Cloudflare, because the browser's cookies aren't shared with the runner. Verified e2e: MangaDex → `https://mangadex.org/title/<uuid>/<slug>`, using a stub `xdg-open` on PATH so no real browser opened (autopilot `web`).
 
+**Library filters** (2026-12-02): a "Show" row under the category tabs has Unread, Started (any chapter read or opened), Downloaded, Bookmarked (Mihon chapter bookmark) and Completed (status). Each one cycles plain → ✓ only → ✕ not, like Browse filters, and "Clear" resets them. The filters are saved per Profile (`library_filter` = `unread=1,started=-1`) and kept in `Session.library_filters`, so they stay through screen changes and restarts. Category tab counts follow the filters but not the search. `LibraryEntry` gained `downloaded_chapters`, `bookmarked_chapters` and `started`. Verified e2e with the demo backup: ✓Unread → 14, plus ✕Started → 4 (matches SQL), and the same after a restart (autopilot `library-filter`).
+
 **Smaller gaps fixed** (2026-12-01): Mihon chapter bookmarks shown (★, Bookmark/Unbookmark) and "Mark previous read" on a manga's page; "Show 18+" toggle (`show_nsfw`) for Extensions, Browse and Search all sources; the runner's "Local source" hidden from Browse.
 
 **Autopilot screenshots fixed** (2026-12-01): stale / text-less shots were not Backup restore (it has always run in `spawn_blocking`). iced's `window::screenshot` re-renders the last drawn frame, whose text is only weakly referenced, so a capture after a UI rebuild but before the next redraw lost text. `shot` now waits for a frame drawn after the last change and after animations settle (≤1 s), retakes if anything changed, and saves off the UI thread. Before: toast text missing in 3 of 6 runs; after: 14 of 14 clean. `update` also warns (`slow update: <msg> took N ms`) for anything over 100 ms on the UI thread.
@@ -133,7 +135,6 @@ Found while building Source settings and Browse filters, by comparing against Mi
 
 | Gap | Size | Notes |
 |---|---|---|
-| Library filters (unread, downloaded, started, bookmarked) | half a day | |
 | Chapter list filter/sort (scanlator, downloaded, bookmarked) | half a day | |
 | History screen like Mihon's | half a day | Home only has Continue reading |
 | Source settings in Backup create | half a day | Backup create still writes the phone's raw copy of the source prefs, not settings changed in Inkreel (read `runner/settings/source_<id>.xml` back into `BackupSourcePreferences`; types are lost in the file, so the Source's preference screen or the phone's copy would have to supply them). The other direction is done: a new Profile from a phone Backup offers the phone's settings (above) |

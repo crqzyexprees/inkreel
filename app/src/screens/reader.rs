@@ -269,6 +269,9 @@ impl State {
             categories: Vec::new(),
             last_read: 0,
             date_added: 0,
+            downloaded_chapters: 0,
+            bookmarked_chapters: 0,
+            started: false,
         };
         let manga = manga::State {
             entry,

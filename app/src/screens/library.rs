@@ -4,7 +4,7 @@ use iced::{
     Alignment, Element, Length, Task, Theme,
     widget::{button, column, container, grid, image, mouse_area, row, scrollable, sensor, space, stack, text},
 };
-use inkreel_core::LibraryEntry;
+use inkreel_core::{LibraryEntry, ProfileStore};
 
 use crate::{
     app::{App, CoverKey, CoverState, Message, Screen, Session},
@@ -29,8 +29,108 @@ pub enum Sort {
     Added,
 }
 
+/// Profile setting holding the Library filters, like `unread=1,downloaded=-1`.
+pub const FILTER_KEY: &str = "library_filter";
+
+/// Mihon's Library filters, each ignored, required (✓) or excluded (✕).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    Unread,
+    Started,
+    Downloaded,
+    Bookmarked,
+    Completed,
+}
+
+impl Filter {
+    pub const ALL: [Filter; 5] = [Filter::Unread, Filter::Started, Filter::Downloaded, Filter::Bookmarked, Filter::Completed];
+
+    fn key(self) -> &'static str {
+        match self {
+            Filter::Unread => "unread",
+            Filter::Started => "started",
+            Filter::Downloaded => "downloaded",
+            Filter::Bookmarked => "bookmarked",
+            Filter::Completed => "completed",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Filter::Unread => "Unread",
+            Filter::Started => "Started",
+            Filter::Downloaded => "Downloaded",
+            Filter::Bookmarked => "Bookmarked",
+            Filter::Completed => "Completed",
+        }
+    }
+
+    fn holds(self, m: &LibraryEntry) -> bool {
+        match self {
+            Filter::Unread => m.unread_chapters > 0,
+            Filter::Started => m.started,
+            Filter::Downloaded => m.downloaded_chapters > 0,
+            Filter::Bookmarked => m.bookmarked_chapters > 0,
+            Filter::Completed => m.status == 2,
+        }
+    }
+}
+
+/// Per filter: 0 = ignored, 1 = only manga it holds for, -1 = only manga it doesn't.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Filters([i8; 5]);
+
+impl Filters {
+    pub fn load(store: &ProfileStore) -> Self {
+        let mut f = Self::default();
+        let saved = store.setting(FILTER_KEY).ok().flatten().unwrap_or_default();
+        for part in saved.split(',') {
+            if let Some((k, v)) = part.split_once('=')
+                && let Some(i) = Filter::ALL.iter().position(|x| x.key() == k)
+            {
+                f.0[i] = v.parse::<i8>().unwrap_or(0).clamp(-1, 1);
+            }
+        }
+        f
+    }
+
+    fn save(&self, store: &ProfileStore) {
+        let v: Vec<String> =
+            Filter::ALL.iter().zip(self.0).filter(|(_, v)| *v != 0).map(|(f, v)| format!("{}={v}", f.key())).collect();
+        let _ = store.set_setting(FILTER_KEY, &v.join(","));
+    }
+
+    pub fn get(&self, f: Filter) -> i8 {
+        self.0[f as usize]
+    }
+
+    /// Ignored → ✓ → ✕ → ignored.
+    fn cycle(&mut self, f: Filter) {
+        let v = &mut self.0[f as usize];
+        *v = match *v {
+            0 => 1,
+            1 => -1,
+            _ => 0,
+        };
+    }
+
+    pub fn active(&self) -> bool {
+        self.0.iter().any(|v| *v != 0)
+    }
+
+    pub fn matches(&self, m: &LibraryEntry) -> bool {
+        Filter::ALL.iter().all(|&f| match self.get(f) {
+            1 => f.holds(m),
+            -1 => !f.holds(m),
+            _ => true,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Msg {
+    Filter(Filter),
+    ClearFilters,
     Category(Option<i64>),
     Search(String),
     Sort(Sort),
@@ -42,6 +142,18 @@ impl App {
     pub fn update_library(&mut self, msg: Msg) -> Task<Message> {
         let Screen::Library(state) = &mut self.screen else { return Task::none() };
         match msg {
+            Msg::Filter(f) => {
+                if let Some(s) = &mut self.session {
+                    s.library_filters.cycle(f);
+                    s.library_filters.save(&s.store);
+                }
+            }
+            Msg::ClearFilters => {
+                if let Some(s) = &mut self.session {
+                    s.library_filters = Filters::default();
+                    s.library_filters.save(&s.store);
+                }
+            }
             Msg::Category(c) => state.category = c,
             Msg::Search(s) => state.search = s,
             Msg::Sort(s) => state.sort = s,
@@ -71,6 +183,7 @@ fn visible<'a>(state: &State, s: &'a Session) -> Vec<&'a LibraryEntry> {
         .library
         .iter()
         .filter(|m| state.category.is_none_or(|c| m.categories.contains(&c)))
+        .filter(|m| s.library_filters.matches(m))
         .filter(|m| q.is_empty() || m.title.to_lowercase().contains(&q))
         .collect();
     match state.sort {
@@ -83,9 +196,11 @@ fn visible<'a>(state: &State, s: &'a Session) -> Vec<&'a LibraryEntry> {
 }
 
 pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Element<'a, Message> {
-    let mut tabs = row![category_button("All".into(), None, state.category, s.library.len())].spacing(6);
+    // Counts follow the filters (not the search), so they show where the unread etc. are.
+    let shown: Vec<&LibraryEntry> = s.library.iter().filter(|m| s.library_filters.matches(m)).collect();
+    let mut tabs = row![category_button("All".into(), None, state.category, shown.len())].spacing(6);
     for c in &s.categories {
-        let count = s.library.iter().filter(|m| m.categories.contains(&c.id)).count();
+        let count = shown.iter().filter(|m| m.categories.contains(&c.id)).count();
         tabs = tabs.push(category_button(c.name.trim().to_owned(), Some(c.id), state.category, count));
     }
     let sort_btn = |label: &'static str, sort: Sort| {
@@ -112,6 +227,15 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
     ]
     .spacing(6)
     .align_y(Alignment::Center);
+    let mut filter_row = row![ui::muted("Show")].spacing(6).align_y(Alignment::Center);
+    for f in Filter::ALL {
+        filter_row = filter_row.push(filter_chip(f, s.library_filters.get(f)));
+    }
+    if s.library_filters.active() {
+        filter_row = filter_row.push(
+            button(text("Clear").size(13)).on_press(Message::Library(Msg::ClearFilters)).padding([4, 10]).style(ui::ghost),
+        );
+    }
 
     let items = visible(state, s);
     let body: Element<'a, Message> = if s.library.is_empty() {
@@ -120,16 +244,26 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
             "Find manga in Browse, or restore a phone Backup in Settings.",
         )
     } else if items.is_empty() {
-        ui::empty_state("Nothing here", "No manga match this category or search.")
+        ui::empty_state("Nothing here", "No manga match this category, search or filters.")
     } else {
         let cards = items.into_iter().map(|m| cover_card(s, fx, m, Message::Library(Msg::Open(m.id))));
         scrollable(container(grid(cards).fluid(170).spacing(18).height(grid::aspect_ratio(2, 3.7))).padding([8, 32]))
             .height(Length::Fill)
             .into()
     };
-    column![column![header, filters].spacing(16).padding(iced::Padding { top: 28.0, right: 32.0, bottom: 12.0, left: 32.0 }), body]
+    column![column![header, filters, filter_row].spacing(12).padding(iced::Padding { top: 28.0, right: 32.0, bottom: 12.0, left: 32.0 }), body]
         .height(Length::Fill)
         .into()
+}
+
+/// Plain = ignored, ✓ = only these, ✕ = all but these (click to cycle), like Browse filters.
+fn filter_chip<'a>(f: Filter, v: i8) -> Element<'a, Message> {
+    let b = match v {
+        1 => button(text(format!("✓ {}", f.label())).size(13)).style(ui::chip(true)),
+        -1 => button(text(format!("✕ {}", f.label())).size(13)).style(ui::chip_excluded),
+        _ => button(text(f.label()).size(13)).style(ui::chip(false)),
+    };
+    b.on_press(Message::Library(Msg::Filter(f))).padding([4, 10]).into()
 }
 
 fn category_button<'a>(label: String, id: Option<i64>, active: Option<i64>, count: usize) -> Element<'a, Message> {

@@ -42,6 +42,7 @@
 //!   nsfw on|off                    show / hide 18+ Extensions and Sources
 //!   chapter-bookmark <i> / mark-previous <i>   on a manga's page (chapters newest first)
 //!   web                           a manga's page → Open in browser
+//!   library-filter <unread|started|downloaded|bookmarked|completed|clear>   cycle one (ignored → ✓ → ✕)
 //!   category add <name> | rename <name>=<new> | rename-start <name> | up|down|delete <name>   (in Settings)
 //!   search-all <query>            Browse's "Search all sources"
 //!   open-result <n>
@@ -710,6 +711,10 @@ impl App {
                 }
             }
             "web" => self.update_manga(manga::Msg::OpenWeb),
+            "library-filter" => match library::Filter::ALL.into_iter().find(|f| format!("{f:?}").eq_ignore_ascii_case(&arg)) {
+                Some(f) => self.update_library(library::Msg::Filter(f)),
+                None => self.update_library(library::Msg::ClearFilters),
+            },
             "filters" => self.update_browse(browse::Msg::ToggleFilters),
             "expand" => {
                 let i = match &self.screen {

@@ -39,6 +39,12 @@ pub struct LibraryEntry {
     /// Last time any chapter was read (epoch millis), 0 if never.
     pub last_read: i64,
     pub date_added: i64,
+    /// Chapters with a Download.
+    pub downloaded_chapters: i64,
+    /// Chapters with Mihon's chapter bookmark.
+    pub bookmarked_chapters: i64,
+    /// Any chapter read or opened (Mihon's "Started").
+    pub started: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,7 +95,10 @@ SELECT m.id, m.source, s.name, m.url, m.title, m.author, m.description, m.genre,
        (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND c.read = 0),
        (SELECT group_concat(category_id) FROM manga_category mc WHERE mc.manga_id = m.id),
        (SELECT COALESCE(MAX(last_read), 0) FROM history h WHERE h.manga_id = m.id),
-       m.date_added
+       m.date_added,
+       (SELECT COUNT(*) FROM download d JOIN chapter c ON c.id = d.chapter_id WHERE c.manga_id = m.id),
+       (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND c.bookmark = 1),
+       EXISTS (SELECT 1 FROM chapter c WHERE c.manga_id = m.id AND (c.read = 1 OR c.last_page_read > 0))
 FROM manga m LEFT JOIN source s ON s.id = m.source
 "#;
 
@@ -116,6 +125,9 @@ fn entry_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryEntry> {
             .unwrap_or_default(),
         last_read: r.get(15)?,
         date_added: r.get(16)?,
+        downloaded_chapters: r.get(17)?,
+        bookmarked_chapters: r.get(18)?,
+        started: r.get(19)?,
     })
 }
 
@@ -632,6 +644,37 @@ mod tests {
     }
 
     #[test]
+    fn library_filter_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path().join("data"));
+        let p = Profiles::open(data.clone()).unwrap().create("A", None).unwrap();
+        let store = ProfileStore::open(&data, p.id).unwrap();
+        let m = store.upsert_manga(&MangaDetails { source: 1, url: "/m".into(), title: "M".into(), ..Default::default() }).unwrap();
+        store.set_favorite(m, true).unwrap();
+        let ch = |url: &str, order| SourceChapter {
+            url: url.into(),
+            name: url.into(),
+            scanlator: None,
+            date_upload: 0,
+            chapter_number: 0.0,
+            source_order: order,
+        };
+        store.sync_chapters(m, &[ch("c3", 0), ch("c2", 1), ch("c1", 2)]).unwrap();
+        let ids: Vec<i64> = store.chapters(m).unwrap().iter().map(|c| c.id).collect();
+        let entry = || store.library().unwrap().into_iter().find(|e| e.id == m).unwrap();
+        let e = entry();
+        assert_eq!((e.downloaded_chapters, e.bookmarked_chapters, e.started), (0, 0, false));
+
+        store.record_progress(ids[2], 3, false, 1000).unwrap();
+        assert!(entry().started, "a chapter opened part-way counts as started");
+        store.set_bookmark(ids[0], true).unwrap();
+        store.set_bookmark(ids[1], true).unwrap();
+        store.record_download(ids[0], &dir.path().join("x.cbz"), 10, 100).unwrap();
+        let e = entry();
+        assert_eq!((e.downloaded_chapters, e.bookmarked_chapters, e.unread_chapters), (1, 2, 3));
+    }
+
+        #[test]
     fn rename_and_reorder_categories() {
         let dir = tempfile::tempdir().unwrap();
         let data = DataDir::new(dir.path().join("data"));

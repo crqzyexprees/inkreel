@@ -79,6 +79,8 @@ pub struct Session {
     pub show_nsfw: bool,
     /// The EPUB novel open in the novel reader, if any.
     pub novel: Option<crate::novel::Open>,
+    /// The Library's filters (saved per Profile).
+    pub library_filters: crate::screens::library::Filters,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -419,7 +421,9 @@ impl App {
             show_nsfw: true,
             downloads: Default::default(),
             novel: None,
+            library_filters: Default::default(),
         };
+        session.library_filters = crate::screens::library::Filters::load(&session.store);
         session.source_lang = session.store.setting(browse::LANG_KEY).ok().flatten().unwrap_or_else(|| "en".into());
         session.show_nsfw = session.store.setting(browse::NSFW_KEY).ok().flatten().as_deref() != Some("0");
         session.reload_library();
