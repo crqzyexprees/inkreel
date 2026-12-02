@@ -1,6 +1,6 @@
 # Inkreel — build progress
 
-Last updated: 2026-12-01 (night, AppImage v1.0). Goal: a working beta (see `GLOSSARY.md` and `docs/adr/` for the design).
+Last updated: 2026-12-01 (night, v1.0.0 released). Goal: v1 shipped; next: gaps, Windows (see `GLOSSARY.md` and `docs/adr/` for the design).
 
 ## Done ✅
 
@@ -66,7 +66,7 @@ Last updated: 2026-12-01 (night, AppImage v1.0). Goal: a working beta (see `GLOS
 
 **Closing fix**: closing no longer waits for a runner that is downloading or starting (it used to hang until the ~100 MB engine download finished); on Linux Java gets `PR_SET_PDEATHSIG` so it can never outlive Inkreel. Verified: close during download → exits, `.part` kept; close during Java boot → exits in ~3 s, no Java left.
 
-**App update check**: `app/src/app_update.rs` asks GitHub Releases on launch (banner + "Download page", Settings toggle). Dormant until `RELEASES_REPO` is set.
+**App update check**: `app/src/app_update.rs` asks GitHub Releases on launch (banner + "Download page", Settings toggle). Live since the v1.0.0 Release.
 
 **EPUB novels** (verified e2e 2026-12-01, ADR 0007): EPUBs the comic detector calls novels open in `inkreel-novel`, a separate helper program (`crates/novel-reader`: tao + wry + foliate-js pinned at `78914aef`, served from the binary via `inkreel://app/`), so Inkreel never links WebKitGTK and still starts without it (a missing-WebKit page gives install commands).
 - Linux default: its own native Wayland window, Inkreel stays usable. Settings → "Show EPUB novels inside the main window" runs Inkreel via XWayland from the next start; the helper embeds as an X11 child (`--embed <xid>`), keys forwarded.
@@ -105,12 +105,12 @@ New autopilot commands (2026-12-01): `search-all`, `source-settings`, `pref`, `b
 
 ## Next step (resume here) ▶️
 
-Repo: **https://github.com/crqzyexprees/inkreel** (public, created 2026-12-01; CI builds + tests on Ubuntu 24.04). `RELEASES_REPO` is set, so the update check is live once a Release exists.
+Repo: **https://github.com/crqzyexprees/inkreel** (public, created 2026-12-01; CI builds + tests on Ubuntu 24.04, ~2 min since apt skips recommends and caches the .debs).
+
+**v1.0.0 released 2026-12-01**: https://github.com/crqzyexprees/inkreel/releases/tag/v1.0.0 (tag on `9abee8a`; assets `Inkreel-v1.0-x86_64.AppImage` + `.sha256`, built locally with `packaging/appimage/build.sh`). App id `io.github.crqzyexprees.inkreel` (user confirmed). The update check is live: the next Release with a higher tag shows the banner. For the next release: bump the workspace version, the AppStream `<release>` date in `packaging/appimage/`, tag `vX.Y.Z` (the AppImage workflow checks the tag matches Cargo and uploads the AppImage as an artifact; verified on v1.0.0: ~10 min), then create the Release.
 
 Waiting on the user for:
-- Merging the local `integration` branch (2026-12-01: bug fixes, EPUB novels, Source settings, Browse filters) into `main` and pushing.
-
-- Publishing v1.0: push a `v1.0.0` tag (the AppImage workflow builds it as an artifact) and create a GitHub Release with the AppImage attached; the update check goes live with it.
+- Nothing blocking.
 
 Can build without input: the small gaps below, then the Windows installer.
 
