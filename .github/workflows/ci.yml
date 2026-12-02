@@ -14,7 +14,20 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # The .deb downloads are kept between runs: Ubuntu's mirror often takes over 10 minutes
+      # for the ~60 MB WebKitGTK pulls in, while installing from the cache takes under a minute.
+      - name: Cache system library downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-cache
+          key: apt-ubuntu-24.04-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: System libraries
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libdav1d-dev libarchive-dev libwebkit2gtk-4.1-dev pkg-config
+        run: |
+          mkdir -p ~/apt-cache/partial
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/apt-cache" \
+            libxkbcommon-dev libwayland-dev libdav1d-dev libarchive-dev libwebkit2gtk-4.1-dev pkg-config
+          sudo rm -f ~/apt-cache/lock
+          sudo chown -R "$(id -u):$(id -g)" ~/apt-cache
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked

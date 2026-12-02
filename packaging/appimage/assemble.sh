@@ -33,8 +33,8 @@ if [[ ! -f "$stamp" ]]; then
     mkdir -p "$work/deps-src" "$deps/share/licenses"
     verify "$dl/dav1d-$DAV1D_VERSION.tar.xz" "$DAV1D_SHA256"
     verify "$dl/libarchive-$LIBARCHIVE_VERSION.tar.xz" "$LIBARCHIVE_SHA256"
-    tar -xf "$dl/dav1d-$DAV1D_VERSION.tar.xz" -C "$work/deps-src"
-    tar -xf "$dl/libarchive-$LIBARCHIVE_VERSION.tar.xz" -C "$work/deps-src"
+    tar --no-same-owner -xf "$dl/dav1d-$DAV1D_VERSION.tar.xz" -C "$work/deps-src"
+    tar --no-same-owner -xf "$dl/libarchive-$LIBARCHIVE_VERSION.tar.xz" -C "$work/deps-src"
 
     d="$work/deps-src/dav1d-$DAV1D_VERSION"
     meson setup "$d/build" "$d" --prefix="$deps" --libdir=lib --buildtype=release \
@@ -82,7 +82,7 @@ strip --strip-unneeded "$appdir/usr/lib/"*.so*
 # PDFium (looked up at <exe>/../lib by app/src/books/pdf.rs).
 verify "$dl/$PDFIUM_FILE" "$PDFIUM_SHA256"
 rm -rf "$work/pdfium" && mkdir -p "$work/pdfium"
-tar -xzf "$dl/$PDFIUM_FILE" -C "$work/pdfium" lib/libpdfium.so LICENSE licenses
+tar --no-same-owner -xzf "$dl/$PDFIUM_FILE" -C "$work/pdfium" lib/libpdfium.so LICENSE licenses
 install -m755 "$work/pdfium/lib/libpdfium.so" "$appdir/usr/lib/"
 
 # Suwayomi-Server, unmodified (looked up at <exe>/../lib/inkreel by crates/runner).
@@ -94,7 +94,7 @@ verify "$dl/$JDK_FILE" "$JDK_SHA256"
 jdk="$work/jdk-$JDK_VERSION"
 if [[ ! -x "$jdk/bin/jlink" ]]; then
     rm -rf "$jdk" && mkdir -p "$jdk"
-    tar -xzf "$dl/$JDK_FILE" -C "$jdk" --strip-components=1
+    tar --no-same-owner -xzf "$dl/$JDK_FILE" -C "$jdk" --strip-components=1
 fi
 "$jdk/bin/jlink" --add-modules "$JLINK_MODULES" --strip-debug --no-man-pages --no-header-files \
     --generate-cds-archive --output "$appdir/usr/lib/inkreel/runtime"
