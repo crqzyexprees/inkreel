@@ -60,7 +60,7 @@ impl Global {
         let mut sources: Vec<_> = s
             .sources
             .iter()
-            .filter(|x| x.id != 0 && Some(x.id) != skip && lang_matches(&x.lang, &s.source_lang))
+            .filter(|x| x.id != 0 && Some(x.id) != skip && lang_matches(&x.lang, &s.source_lang) && (s.show_nsfw || !x.is_nsfw()))
             .collect();
         sources.sort_by_key(|x| x.name.to_lowercase());
         let gate = Arc::new(tokio::sync::Semaphore::new(AT_ONCE));

@@ -1,6 +1,6 @@
 # Inkreel — build progress
 
-Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/` for the design).
+Last updated: 2026-12-01 (evening). Goal: a working beta (see `GLOSSARY.md` and `docs/adr/` for the design).
 
 ## Done ✅
 
@@ -14,7 +14,7 @@ Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/
 | `app` (iced 0.14) | Profile picker (PIN, new Profile, new from phone Backup), Library (category tabs, search, sorts, lazy covers, unread badges), manga page, **reader** (5 Mihon modes, laptop controls, zoom, fullscreen, memory window, ≤4096 px slices, 500 MB page cache, offline re-reading, progress + Reading Time), Browse, Extensions (per-Profile repos incl. Keiyoushi `index.pb`, install/uninstall/update/Update all, **"Your Library needs N Extensions" + Install all** from the Repo index), Stats, Settings, Library Update (skips manga whose Source isn't installed), runner idle stop, Repo confirm banner, **Downloads** (per chapter / next 5 unread / all unread / all; CBZ with ComicInfo.xml at `downloads/<Source>/<Manga>/<Chapter>.cbz`; `.part` then rename; queue with cancel; reuses cached pages; reader reads CBZ offline; delete-after-read toggle; counts in Settings + Stats) | **Verified end to end 2026-12-01** with the real backup (screenshots via autopilot) |
 | `app/src/autopilot.rs` | Dev-only scripted driver + in-app screenshots (`INKREEL_AUTOPILOT=<script>`); commands listed at the top of the file | Working |
 
-**Local Library** (verified e2e 2026-12-01): `Local` tab; add files / folders (rfd), series = containing folder, covers from first page, CBZ/ZIP + image folders open in the normal reader (series items act as chapters), progress + per-series Reading Mode, rescans added folders whenever the tab opens, moved/renamed files keep progress (content fingerprint), "File missing — Locate…" (only accepts same content), Remove never touches files and is remembered, local Reading Time kept by fingerprint and shown separately in Stats. **PDF and EPUB comics** (verified e2e 2026-12-01, synthetic fixtures): `app/src/books/` is one `Book` type (CBZ, folder, PDF, EPUB) used by the reader and covers. PDF = PDFium via `pdfium-render` 0.9.6, loaded at runtime from `INKREEL_PDFIUM`, next to the exe, `../lib` (AppImage), else downloaded once (8 MB) from pinned bblanchon/pdfium-binaries **chromium/8125** with a SHA-256 check into `<data>/pdfium/`; rendered straight to the page width (sharp on zoom), password PDFs get a clear message. EPUB comics = spine order, pictures from `<img>`/SVG `<image>`; an EPUB counts as a novel unless ≥70% of spine docs are picture pages (or it's `pre-paginated`), and novels show "novel reader is coming soon". Also fixed: `zip` had no deflate support, so real-world compressed CBZs wouldn't open. **CBR/CB7/CBT** (2026-12-01, ADR 0006): libarchive via `compress-tools`; first open unpacks pictures to `<data>/cache/archives/` (2 GB cap, LRU), covers decompress only to the first picture; ZIP-in-disguise CBRs open as CBZ. Verified: RAR5 decode (compress-tools' `tree.rar` fixture), CB7 (solid 7z) + CBT e2e in the app. No real image CBR tested yet (no RAR creator on this machine). Build needs `libarchive-devel`.
+**Local Library** (verified e2e 2026-12-01): `Local` tab; add files / folders (rfd), series = containing folder, covers from first page, CBZ/ZIP + image folders open in the normal reader (series items act as chapters), progress + per-series Reading Mode, rescans added folders whenever the tab opens, moved/renamed files keep progress (content fingerprint), "File missing — Locate…" (only accepts same content), Remove never touches files and is remembered, local Reading Time kept by fingerprint and shown separately in Stats. **PDF and EPUB comics** (verified e2e 2026-12-01, synthetic fixtures): `app/src/books/` is one `Book` type (CBZ, folder, PDF, EPUB) used by the reader and covers. PDF = PDFium via `pdfium-render` 0.9.6, loaded at runtime from `INKREEL_PDFIUM`, next to the exe, `../lib` (AppImage), else downloaded once (8 MB) from pinned bblanchon/pdfium-binaries **chromium/8125** with a SHA-256 check into `<data>/pdfium/`; rendered straight to the page width (sharp on zoom), password PDFs get a clear message. EPUB comics = spine order, pictures from `<img>`/SVG `<image>`; an EPUB counts as a novel unless ≥70% of spine docs are picture pages (or it's `pre-paginated`), and novels open in the novel reader (below). Also fixed: `zip` had no deflate support, so real-world compressed CBZs wouldn't open. **CBR/CB7/CBT** (2026-12-01, ADR 0006): libarchive via `compress-tools`; first open unpacks pictures to `<data>/cache/archives/` (2 GB cap, LRU), covers decompress only to the first picture; ZIP-in-disguise CBRs open as CBZ. Verified: RAR5 decode (compress-tools' `tree.rar` fixture), CB7 (solid 7z) + CBT e2e in the app. Real image CBRs verified e2e 2026-12-01 with public-domain archive.org comics: RAR4 (Wow Comics 051), RAR5 (Babacan 1928, Karinca; with comment + recovery record), ZIP named .cbr (Exciting Comics 10): covers, reading, progress across a restart. Re-check with `INKREEL_TEST_ARCHIVES=a.cbr:b.cbr cargo test -p inkreel -- --ignored real_archives`; public-domain RAR comics: archive.org search `format:"Comic Book RAR" AND licenseurl:*publicdomain*`. Not tested: solid RAR, password CBRs. Build needs `libarchive-devel`.
 
 **UI refresh** (2026-12-01, user asked for a modern look with animations): own theme + widget styles in `app/src/ui.rs` (dark, coral "ink" accent, rounded surfaces; screens use `ui::primary/secondary/ghost/chip/text_input/select`, not iced's stock styles). Motion in `app/src/fx.rs`: sliding tab highlight, screens fade/lift in, covers fade in on load and zoom on hover, toast slides up; a frame subscription runs only while something moves. **Home** (`screens/home.rs`) is where a Profile opens and where the Inkreel wordmark leads: Continue reading (resume straight into the next chapter), New chapters, On your computer (Local). Verified by screenshots with the demo backup.
 
@@ -37,7 +37,9 @@ Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/
 - **Migrate** (a manga's page → Migrate): searches the other Sources for the title, you pick the match, then choose **Migrate** (swap in the Library) or **Copy** (keep both).
   - `ProfileStore::migrate_manga` matches chapters by number, like Mihon: everything ≤ the highest chapter read is marked read. Bookmarks, the page reached, page bookmarks and history go to the same-numbered chapter; categories, Trackers, reading mode and date added carry over.
   - The toast counts chapters marked read and read chapters with no match.
-- **Known issue.** Comic Asura's *search* results never get covers: the runner request hangs, though its Popular list loads fine. Cover loads now give up after 45 s.
+- **Missing covers in Search all sources (fixed 2026-12-01).** Not a runner hang: cover sensors had no `.key()`, so when rows reordered as Sources answered, a card took over an already-shown card's widget state and never fired `WantCover`. Every cover sensor (search, browse, home, library, local) is now keyed by its `CoverKey`.
+- **Rate-limited Sources.** Extensions rate-limit every request, covers included (Comic Asura: `rateLimit(1, 2.seconds)`; Suwayomi fetches thumbnails through `source.client`). `covers.rs` gives each Source 2 runner-cover turns, newest first, with a 30 s deadline from when the fetch starts; failed covers retry when shown after 60 s (`COVER_RETRY`). `RUST_LOG=inkreel::covers=debug` logs wait/fetch times.
+- **Runner temp folder.** Each runner runs with `-Djava.io.tmpdir=<runner root>/tmp`, emptied at start: Suwayomi's `/tmp/Tachidesk` cover/page cache is named by its own manga id, so runners used to serve each other's covers. Search all sources also follows the "Show 18+" toggle.
 
 **Profiles** (2026-12-01, user requests):
 - **Picker.** It only picks: a "+ Add profile" tile asks start fresh / from a phone Backup.
@@ -66,25 +68,62 @@ Last updated: 2026-12-01. Goal: a working beta (see `GLOSSARY.md` and `docs/adr/
 
 **App update check**: `app/src/app_update.rs` asks GitHub Releases on launch (banner + "Download page", Settings toggle). Dormant until `RELEASES_REPO` is set.
 
+**EPUB novels** (verified e2e 2026-12-01, ADR 0007): EPUBs the comic detector calls novels open in `inkreel-novel`, a separate helper program (`crates/novel-reader`: tao + wry + foliate-js pinned at `78914aef`, served from the binary via `inkreel://app/`), so Inkreel never links WebKitGTK and still starts without it (a missing-WebKit page gives install commands).
+- Linux default: its own native Wayland window, Inkreel stays usable. Settings → "Show EPUB novels inside the main window" runs Inkreel via XWayland from the next start; the helper embeds as an X11 child (`--embed <xid>`), keys forwarded.
+- Reader: publisher styling plus overrides (size, light/sepia/dark, margins, book or default font, pages or scroll), contents panel, ←/→/PageUp/PageDown/Space/Esc, wheel paging; settings per Profile (`novel_settings`). Vertical text and ruby verified with Kusamakura.
+- Position = EPUB CFI per content fingerprint (`local_novel`), saved on each page turn with Reading Time; Local shows "N% read", Home shows the bar; covers from the EPUB cover image.
+- Security: CSP (no book scripts; only inkreel:/blob:/data:), dead HTTP proxy, navigation limited, six checked page messages, only http(s)/mailto links, opened in the system browser. Verified with a hostile EPUB: no script ran, zero network requests.
+- Build: needs `webkit2gtk4.1-devel` / `libwebkit2gtk-4.1-dev`; `cargo build --workspace` builds the helper (plain `cargo run` doesn't). Packaging must ship `inkreel-novel` next to `inkreel`.
+- Not verified: real keypresses in the pop-out (driven through the same `key()` the page uses), clicking an external link live, embedded mode with fractional scaling. Rough: text size only scales books that don't set px sizes; "finished" = 99.9% (back matter counts); pop-out has the generic Wayland icon. Not built: Windows embedding.
+- Autopilot: `waitfor novel`, `novel <action>`, `novel-shot <png>` (WebKit snapshot), `novel-close`.
+
+**Source settings** (2026-12-01): ⚙ on Browse Source rows, in a Source's toolbar and on installed Extensions opens `screens/source_settings.rs`: the Source's own settings (switch, checkbox, text, list, multi-select) through `Client::source_preferences` / `set_source_preference` (`crates/runner/src/source_config.rs`). Stored by the runner in `profiles/<id>/runner/settings/source_<id>.xml`, so per Profile and kept across restarts. Verified: MangaDex "Filter original languages = Korean" changed Popular, and still applied after `restart-runner`.
+
+**Browse filters** (2026-12-01): "Filters · N" side panel (header, separator, checkbox, include/exclude chips, text, select, sort, groups) with Reset (also re-asks the Source) and Apply, with or without a query. `search_filtered` sends only what differs from the defaults; the runner keeps no filter state. Popular/Latest ignore filters, like Mihon. Verified on MangaDex and Weeb Central.
+
+**Smaller gaps fixed** (2026-12-01): Mihon chapter bookmarks shown (★, Bookmark/Unbookmark) and "Mark previous read" on a manga's page; "Show 18+" toggle (`show_nsfw`) for Extensions, Browse and Search all sources; the runner's "Local source" hidden from Browse.
+
+**Autopilot screenshots fixed** (2026-12-01): stale / text-less shots were not Backup restore (it has always run in `spawn_blocking`). iced's `window::screenshot` re-renders the last drawn frame, whose text is only weakly referenced, so a capture after a UI rebuild but before the next redraw lost text. `shot` now waits for a frame drawn after the last change and after animations settle (≤1 s), retakes if anything changed, and saves off the UI thread. Before: toast text missing in 3 of 6 runs; after: 14 of 14 clean. `update` also warns (`slow update: <msg> took N ms`) for anything over 100 ms on the UI thread.
+
+**Testing without the user's screens**: the user needs both monitors, so every app run goes in an invisible virtual KDE display: `dbus-run-session -- kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --socket <name> --width 1800 --height 1125 --exit-with-session <script>`; inside it `spectacle -b -n -f -o shot.png` captures the whole virtual display (incl. the novel pop-out). Redirect its output to a file: piping into `tail` hangs (portal daemons keep stdout open). It renders through GLES, not Vulkan.
+
+New autopilot commands (2026-12-01): `search-all`, `source-settings`, `pref`, `back`, `filters`, `expand`, `filter`, `filter-apply`, `filter-reset`, `waitfor browse|settings|novel`, `log-results`, `restart-runner`, `ext-settings`, `nsfw`, `chapter-bookmark`, `mark-previous`, plus the novel ones above. Live runner test: `INKREEL_TEST_RUNNER=http://127.0.0.1:<port> cargo test -p inkreel-runner -- --ignored live`.
+
 ## Next step (resume here) ▶️
 
 Repo: **https://github.com/crqzyexprees/inkreel** (public, created 2026-12-01; CI builds + tests on Ubuntu 24.04). `RELEASES_REPO` is set, so the update check is live once a Release exists.
 
 Waiting on the user for:
-- Nothing blocking. (CBR decided 2026-12-01: libarchive, ADR 0006.)
+- The Backup source-settings question in "Gaps found" below.
+- Merging the local `integration` branch (2026-12-01: bug fixes, EPUB novels, Source settings, Browse filters) into `main` and pushing.
 
-Can build without input: EPUB novels (foliate-js + wry pop-out), AppImage packaging (jlink runtime; bundle `libpdfium.so` + its licence next to the binary).
+Can build without input: AppImage packaging (jlink runtime; bundle `libpdfium.so` + its licence and `inkreel-novel` next to the binary), then the small gaps below.
 
 Known quirks seen in e2e:
-- Twice, screenshots came out stale (an earlier frame, header text missing); not reproducible on rerun. The app itself wasn't hung (all threads idle). 2026-12-01: reproduced once with *all* text missing in a shot taken right after `create <name> <backup>` — so it likely happens while the UI thread is busy (the Backup restore seems to run on it). Next lead: move the restore off the UI thread, then recheck.
 - Autopilot: `create <name>` fails if that Profile already exists, so later steps go nowhere — use a fresh `INKREEL_DATA_DIR` per run. Long waits now log what they're waiting on every 5 s.
 
 ## Left to build (agreed v1 scope)
 
-- **Local Library formats**: all comic formats done; EPUB novels remain (below).
-- **EPUB novel reader** (ADR 0005): foliate-js (pinned commit) in the system webview via `wry`; publisher styling by default with user overrides (size/theme/margins; font toggle); vertical text + ruby. Linux: native Wayland pop-out window by default, XWayland embedded as an option. Paged or scroll, table of contents, remembers position.
-- **Packaging**: Linux AppImage (uses the system WebKitGTK), Windows EXE installer (maybe MSI), trimmed Java runtime (jlink), ~250 MB size accepted.
-- **After v1**: a slim extension runner to replace Suwayomi (smaller, faster).
+- **Local Library formats**: all done, EPUB novels included.
+- **Packaging**: Linux AppImage (uses the system WebKitGTK; ships `inkreel-novel` next to `inkreel`), Windows EXE installer (maybe MSI), trimmed Java runtime (jlink), ~250 MB size accepted.
+- **After v1**: a slim extension runner to replace Suwayomi (smaller, faster). Research summary: `docs/research/slim-extension-runner.md`.
+
+### Gaps found 2026-12-01 (not built yet)
+
+Found while building Source settings and Browse filters, by comparing against Mihon and the glossary. Sizes are estimates.
+
+| Gap | Size | Notes |
+|---|---|---|
+| Categories: no rename or reorder | 2 h | Mihon has both |
+| Library filters (unread, downloaded, started, bookmarked) | half a day | |
+| Chapter list filter/sort (scanlator, downloaded, bookmarked) | half a day | |
+| Open a manga in the system browser (Mihon's WebView) | 1–2 h | Suwayomi's `realUrl` |
+| History screen like Mihon's | half a day | Home only has Continue reading |
+| Source settings in Backups, both directions | ~1 day | Restore ignores the phone's source prefs (Suwayomi v2.4.2373 does too); Backup create writes the phone's raw copy, not settings changed in Inkreel. **Decision needed:** apply phone settings only when a Profile is created from a Backup (or only for Sources with no settings file yet), so a Restore never overwrites settings changed in Inkreel |
+| Cloudflare-protected Sources fail | ~1 day now, or via the slim runner | the runner's built-in browser is off and Suwayomi's Cloudflare handling needs an external FlareSolverr |
+| Saved filter presets in Browse | half a day | |
+| Trust prompt before installing an unofficial Extension | half a day, debatable | Mihon has one; Suwayomi installs anything |
+| Browse filters forgotten after leaving a Source | — | Mihon doesn't keep them either |
 
 Name: **Inkreel** (chosen 2026-12-01; "ink" = manga/comics, "reel" = anime/film). The working name Mangadesk collided with darylhjd/mangadesk, and "Anidesk" with theDesConnet/AniDesk + AnyDesk. The repo folder was renamed to `~/Documents/projects/Inkreel` on 2026-12-01.
 
