@@ -1,0 +1,38 @@
+name: AppImage
+
+# Builds the Linux AppImage when a version tag (v1.0.0, …) is pushed, and uploads it as a
+# workflow artifact. It doesn't create a GitHub Release: attach the artifact to one by hand.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the Cargo version
+        if: github.ref_type == 'tag'
+        run: |
+          norm() { echo "$1" | sed -E 's/^v//; s/(\.0)+$//'; }
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+          if [ "$(norm "$GITHUB_REF_NAME")" != "$(norm "$version")" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match the workspace version $version (the update check compares them)"
+            exit 1
+          fi
+      - uses: actions/cache@v4
+        with:
+          path: target/appimage/downloads
+          key: appimage-downloads-${{ hashFiles('packaging/appimage/pins.sh') }}
+      - name: Build in Ubuntu 22.04 and check its libraries
+        env:
+          CONTAINER_ENGINE: docker
+        run: packaging/appimage/build.sh --check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Inkreel-${{ github.ref_name }}-x86_64-AppImage
+          path: |
+            dist/*.AppImage
+            dist/*.AppImage.sha256
+          if-no-files-found: error

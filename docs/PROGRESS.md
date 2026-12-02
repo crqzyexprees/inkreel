@@ -1,6 +1,6 @@
 # Inkreel — build progress
 
-Last updated: 2026-12-01 (evening). Goal: a working beta (see `GLOSSARY.md` and `docs/adr/` for the design).
+Last updated: 2026-12-01 (night, AppImage v1.0). Goal: a working beta (see `GLOSSARY.md` and `docs/adr/` for the design).
 
 ## Done ✅
 
@@ -90,6 +90,15 @@ Last updated: 2026-12-01 (evening). Goal: a working beta (see `GLOSSARY.md` and 
 
 **Autopilot screenshots fixed** (2026-12-01): stale / text-less shots were not Backup restore (it has always run in `spawn_blocking`). iced's `window::screenshot` re-renders the last drawn frame, whose text is only weakly referenced, so a capture after a UI rebuild but before the next redraw lost text. `shot` now waits for a frame drawn after the last change and after animations settle (≤1 s), retakes if anything changed, and saves off the UI thread. Before: toast text missing in 3 of 6 runs; after: 14 of 14 clean. `update` also warns (`slow update: <msg> took N ms`) for anything over 100 ms on the UI thread.
 
+**Packaging: Linux AppImage v1.0** (2026-12-01, user asked for "an appimage called v 1.0"): workspace version is **1.0.0** (so the update check compares against a `v1.0.0` Release tag); `packaging/appimage/build.sh` → `dist/Inkreel-v1.0-x86_64.AppImage` (**230 MB / 219 MiB**, zstd squashfs, static type-2 runtime, so no libfuse2 needed) + `.sha256`.
+- **Built in an Ubuntu 22.04 container** (podman or docker, `packaging/appimage/Containerfile`, Rust 1.99.1): needs **glibc 2.35** (newest `GLIBC_` symbol of any shipped ELF, printed by the build). `build.sh --check` runs `check-libs.sh` in a plain `ubuntu:22.04`: bare, everything resolves except the desktop libraries we deliberately don't ship (WebKitGTK/GTK for `inkreel-novel`, X11/ALSA for Java's unused AWT/sound libs); after installing those, every ELF resolves.
+- **Contents**: `usr/bin/inkreel` (RUNPATH `$ORIGIN/../lib`) + `inkreel-novel`; `usr/lib/` libpdfium.so (chromium/8125), libdav1d.so.7 (1.5.5, built from source: 22.04's is too old for dav1d-sys), libarchive.so.13 (3.8.11 from source without xml2/crypto/acl, so no libxml2/ICU/nettle; zlib/xz/zstd/lz4 come from the system), libbz2.so.1.0 (Fedora only has libbz2.so.1); `usr/lib/inkreel/` the Suwayomi v2.4.2373 jar (183 MB, SHA-256 checked at build) + a jlink'd **Temurin 25.0.5.1+2** runtime (25 modules, `--generate-cds-archive`, ~140 MB unpacked; modules list + reasons in `pins.sh`); desktop file, AppStream metainfo, 256 px PNG + SVG icon (`assets/`, the in-app "i" mark), `usr/share/licenses/inkreel/` (THIRD-PARTY-NOTICES.md with source links, Suwayomi MPL-2.0, OpenJDK LICENSE/ADDITIONAL_LICENSE_INFO/ASSEMBLY_EXCEPTION + `runtime/legal/`, PDFium + its third-party notices, libarchive, dav1d, bzip2, foliate-js, zip.js, and every Rust crate's licence files with `CRATES.txt`; two crates are MPL-2.0: mp4parse, option-ext). WebKitGTK/GTK/glib/glibc are not bundled.
+- **Lookups**: `Runtime::locate` now prefers `<exe>/runtime/bin/java` or `<exe>/../lib/inkreel/runtime/bin/java` over PATH, and `<exe>/../lib/inkreel/<jar>` over the download (env overrides still win; dev runs unchanged). PDFium (`<exe>/../lib`) and `inkreel-novel` (next to the exe) already worked. The window's Wayland app_id is now `io.github.crqzyexprees.inkreel` (= desktop file name; KDE then shows the icon) and it has a window icon for X11.
+- **AppCDS across mounts**: the mount path changes every launch, but JDK 25 checks the jar by size/mtime, not path: second launch reused `runner.jsa` unchanged (runner ready in ~2 s).
+- **Verified 2026-12-01** with the AppImage itself, fresh `INKREEL_DATA_DIR`, PATH without Java, no other `INKREEL_*`: runner ran `/tmp/.mount_*/usr/lib/inkreel/runtime/bin/java … -jar /tmp/.mount_*/usr/lib/inkreel/Suwayomi-Server-v2.4.2373.jar`; nothing downloaded (data dir has no jar, no `pdfium/`); Keiyoushi repo → MangaDex installed → Browse with covers → a MangaDex chapter's pages; CBZ, PDF (bundled PDFium) and CBT (bundled libarchive) opened; Pride and Prejudice opened in `inkreel-novel`; no ClassNotFound/UnsatisfiedLink in `runner.log`.
+- **Not verified**: running on another distro's desktop (only ldd in Ubuntu 22.04 and a GUI run on this Fedora), Sources other than MangaDex with the trimmed runtime (a Source that needs a module we dropped would show NoClassDefFoundError in `runner.log`; add it to `JLINK_MODULES`), the GitHub workflow itself (never run: no tag pushed), the novel pop-out's icon (still generic). The AppStream `<release date>` is fixed at 2026-12-01: bump it with the version.
+- **CI**: `.github/workflows/appimage.yml` runs `build.sh --check` (docker) on a `v*` tag push or by hand, fails if the tag doesn't match the Cargo version, and uploads the AppImage + `.sha256` as a workflow artifact. It doesn't create a Release.
+
 **Testing without the user's screens**: the user needs both monitors, so every app run goes in an invisible virtual KDE display: `dbus-run-session -- kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --socket <name> --width 1800 --height 1125 --exit-with-session <script>`; inside it `spectacle -b -n -f -o shot.png` captures the whole virtual display (incl. the novel pop-out). Redirect its output to a file: piping into `tail` hangs (portal daemons keep stdout open). It renders through GLES, not Vulkan.
 
 New autopilot commands (2026-12-01): `search-all`, `source-settings`, `pref`, `back`, `filters`, `expand`, `filter`, `filter-apply`, `filter-reset`, `waitfor browse|settings|novel`, `log-results`, `restart-runner`, `ext-settings`, `nsfw`, `chapter-bookmark`, `mark-previous`, plus the novel ones above. Live runner test: `INKREEL_TEST_RUNNER=http://127.0.0.1:<port> cargo test -p inkreel-runner -- --ignored live`.
@@ -101,7 +110,9 @@ Repo: **https://github.com/crqzyexprees/inkreel** (public, created 2026-12-01; C
 Waiting on the user for:
 - Merging the local `integration` branch (2026-12-01: bug fixes, EPUB novels, Source settings, Browse filters) into `main` and pushing.
 
-Can build without input: AppImage packaging (jlink runtime; bundle `libpdfium.so` + its licence and `inkreel-novel` next to the binary), then the small gaps below.
+- Publishing v1.0: push a `v1.0.0` tag (the AppImage workflow builds it as an artifact) and create a GitHub Release with the AppImage attached; the update check goes live with it.
+
+Can build without input: the small gaps below, then the Windows installer.
 
 Known quirks seen in e2e:
 - Autopilot: `create <name>` fails if that Profile already exists, so later steps go nowhere — use a fresh `INKREEL_DATA_DIR` per run. Long waits now log what they're waiting on every 5 s.
@@ -109,7 +120,7 @@ Known quirks seen in e2e:
 ## Left to build (agreed v1 scope)
 
 - **Local Library formats**: all done, EPUB novels included.
-- **Packaging**: Linux AppImage (uses the system WebKitGTK; ships `inkreel-novel` next to `inkreel`), Windows EXE installer (maybe MSI), trimmed Java runtime (jlink), ~250 MB size accepted.
+- **Packaging**: Linux AppImage done (above). Left: Windows EXE installer (maybe MSI) with the same jlink runtime.
 - **After v1**: a slim extension runner to replace Suwayomi (smaller, faster). Research summary: `docs/research/slim-extension-runner.md`.
 
 ### Gaps found 2026-12-01 (not built yet)

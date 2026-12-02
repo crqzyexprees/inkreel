@@ -2,7 +2,22 @@
 
 A fast desktop manga reader for Linux that uses [Mihon](https://mihon.app)'s sources and stays compatible with Mihon backups, so your reading carries between your phone and a shared computer.
 
-> **Status: early beta.** Not released yet; build from source.
+> **Status: 1.0.** Linux AppImage below; a Windows installer comes later.
+
+## Install (Linux AppImage)
+
+Download `Inkreel-v1.0-x86_64.AppImage` from the [Releases page](https://github.com/crqzyexprees/inkreel/releases), then:
+
+```sh
+chmod +x Inkreel-v1.0-x86_64.AppImage
+./Inkreel-v1.0-x86_64.AppImage
+```
+
+It runs on x86_64 distributions with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, current Arch, openSUSE Tumbleweed and the like). It brings everything else it needs: a trimmed OpenJDK runtime (Eclipse Temurin, cut down with jlink) and the pinned Suwayomi-Server jar for Extensions, PDFium for PDFs, and libarchive and dav1d. Nothing is downloaded on first run. Your data goes in `~/.local/share/inkreel`, as with a source build.
+
+- **EPUB novels** use your system's WebKitGTK 4.1, which the AppImage deliberately doesn't contain. Most desktops have it; if yours doesn't, opening a novel tells you the package to install, and everything else works without it.
+- **FUSE**: AppImages mount themselves with FUSE (`fusermount3` or `fusermount`, present on most desktops; no `libfuse2` needed). Without it, run `./Inkreel-v1.0-x86_64.AppImage --appimage-extract-and-run`.
+- To add it to your app menu, use a tool such as Gear Lever or AppImageLauncher, or copy the desktop file and icon from `--appimage-extract`.
 
 ## Features
 
@@ -30,10 +45,19 @@ cargo run --release
 
 The novel reader is a separate program (`inkreel-novel`, next to `inkreel`) so that Inkreel itself never links WebKitGTK; see [ADR 0007](docs/adr/0007-novel-reader-helper-process.md).
 
-On first use Inkreel downloads the pinned Suwayomi-Server jar and, when you first open a PDF, the PDFium library; both are checked against SHA-256 sums.
+A source build uses the system's Java. On first use it downloads the pinned Suwayomi-Server jar and, when you first open a PDF, the PDFium library; both are checked against SHA-256 sums. (The AppImage ships both, so it downloads neither.)
 
-Useful environment variables: `INKREEL_DATA_DIR`, `INKREEL_JAVA`, `INKREEL_SUWAYOMI_JAR`, `INKREEL_PDFIUM`, `INKREEL_NOVEL_READER` (path to `inkreel-novel`).
+Useful environment variables: `INKREEL_DATA_DIR`, `INKREEL_JAVA`, `INKREEL_SUWAYOMI_JAR`, `INKREEL_PDFIUM`, `INKREEL_NOVEL_READER` (path to `inkreel-novel`). They win over the bundled copies in the AppImage too.
+
+### Building the AppImage
+
+```sh
+packaging/appimage/build.sh           # → dist/Inkreel-v<version>-x86_64.AppImage (+ .sha256)
+packaging/appimage/build.sh --check   # also checks every bundled library resolves in a clean Ubuntu 22.04
+```
+
+Needs `podman` (or `docker`) and network access the first time. It compiles everything in an Ubuntu 22.04 container (`packaging/appimage/Containerfile`) so the result needs only glibc 2.35, builds dav1d and a slim libarchive from source, cuts the Java runtime with `jlink`, and packs it with appimagetool. Every download (Temurin JDK, Suwayomi-Server, PDFium, dav1d, libarchive, appimagetool and its runtime) is pinned with a SHA-256 in `packaging/appimage/pins.sh` and cached in `target/appimage/downloads`. Pushing a `v*` tag runs the same script in GitHub Actions (`.github/workflows/appimage.yml`) and uploads the AppImage as a workflow artifact; it doesn't publish a Release.
 
 ## License
 
-[Apache-2.0](LICENSE). Bundled or downloaded components keep their own licences (Suwayomi-Server: MPL-2.0; PDFium: BSD-3-Clause; libarchive: BSD-2-Clause; foliate-js: MIT; zip.js: BSD-3-Clause; WebKitGTK, used from the system: LGPL).
+[Apache-2.0](LICENSE). Bundled or downloaded components keep their own licences (Suwayomi-Server: MPL-2.0; the OpenJDK runtime in the AppImage: GPL-2.0 with the Classpath Exception; PDFium: BSD-3-Clause; libarchive: BSD-2-Clause; dav1d: BSD-2-Clause; foliate-js: MIT; zip.js: BSD-3-Clause; WebKitGTK, used from the system: LGPL). The AppImage carries all their licence texts and source links in `usr/share/licenses/inkreel/` ([`THIRD-PARTY-NOTICES.md`](packaging/appimage/THIRD-PARTY-NOTICES.md)).

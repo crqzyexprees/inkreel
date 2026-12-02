@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.crqzyexprees.inkreel</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Inkreel</name>
+  <summary>Desktop manga reader compatible with Mihon</summary>
+  <description>
+    <p>
+      Inkreel reads manga from Mihon's extension Sources and your own comic files, and stays
+      compatible with Mihon backups, so your reading carries between your phone and a shared computer.
+    </p>
+    <ul>
+      <li>Profiles: everyone on the computer gets their own Library, progress, Downloads and Extensions, with an optional PIN</li>
+      <li>Create a Profile from a Mihon backup, and export a backup the phone can restore</li>
+      <li>Mihon's five Reading Modes, Downloads as CBZ, Library Update and Stats</li>
+      <li>Local Library: CBZ, CBR, CB7, CBT, image folders, PDF and EPUB comics, plus EPUB novels</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.crqzyexprees.inkreel.desktop</launchable>
+  <url type="homepage">https://github.com/crqzyexprees/inkreel</url>
+  <url type="bugtracker">https://github.com/crqzyexprees/inkreel/issues</url>
+  <developer id="io.github.crqzyexprees">
+    <name>The Inkreel developers</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="2026-12-01"/>
+  </releases>
+</component>

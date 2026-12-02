@@ -1,0 +1,23 @@
+# Build environment for the Linux AppImage. Ubuntu 22.04 = glibc 2.35, so the result runs on
+# Ubuntu 22.04+, Debian 12+, Fedora 36+ and other distributions of that age or newer, and it
+# still has WebKitGTK 4.1 for the novel reader helper. Used by build.sh; nothing here is
+# shipped except what assemble.sh copies out.
+FROM docker.io/library/ubuntu:22.04
+
+ARG RUST_VERSION=1.99.1
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl xz-utils file jq git build-essential pkg-config \
+        meson ninja-build nasm \
+        libxkbcommon-dev libwayland-dev libwebkit2gtk-4.1-dev \
+        zlib1g-dev libbz2-dev liblzma-dev libzstd-dev liblz4-dev \
+        desktop-file-utils appstream patchelf \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION" \
+    && rustc --version

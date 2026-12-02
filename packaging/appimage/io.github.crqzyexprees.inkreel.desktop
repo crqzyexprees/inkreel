@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Inkreel
+GenericName=Manga Reader
+Comment=Read manga from Mihon sources and your own comics, with a Profile for everyone
+Exec=inkreel
+Icon=io.github.crqzyexprees.inkreel
+Terminal=false
+Categories=Graphics;Viewer;
+Keywords=manga;comics;mihon;tachiyomi;reader;cbz;cbr;pdf;epub;
+StartupWMClass=io.github.crqzyexprees.inkreel

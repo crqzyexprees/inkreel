@@ -31,7 +31,22 @@ fn main() -> iced::Result {
         .title(app::App::title)
         .subscription(app::App::subscription)
         .theme(app::App::theme)
+        .window(window_settings())
         .window_size((1280.0, 820.0))
         .exit_on_close_request(false)
         .run()
+}
+
+/// The desktop entry's name (without `.desktop`) and AppStream id: Wayland desktops find the
+/// window's icon and name through it. Must match `packaging/appimage/`.
+pub const APP_ID: &str = "io.github.crqzyexprees.inkreel";
+
+fn window_settings() -> iced::window::Settings {
+    iced::window::Settings {
+        // Used where the desktop file isn't (X11, XWayland, dev runs).
+        icon: iced::window::icon::from_file_data(include_bytes!("../../assets/inkreel-256.png"), None).ok(),
+        #[cfg(target_os = "linux")]
+        platform_specific: iced::window::settings::PlatformSpecific { application_id: APP_ID.into(), ..Default::default() },
+        ..Default::default()
+    }
 }

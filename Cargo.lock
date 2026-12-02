@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "inkreel"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "compress-tools",
@@ -2794,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "inkreel-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "argon2",
  "directories",
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "inkreel-novel"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cairo-rs",
  "inkreel-core",
@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "inkreel-runner"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "hex",
@@ -5557,7 +5557,7 @@ dependencies = [
 
 [[package]]
 name = "tachibk"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "prost",

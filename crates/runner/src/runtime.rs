@@ -18,17 +18,20 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Find Java and the jar. `INKREEL_JAVA` / `INKREEL_SUWAYOMI_JAR` override the defaults
-    /// (`java` on PATH, or a bundled `runtime/bin/java`; the jar in `<data>/runtime/`).
+    /// Find Java and the jar. `INKREEL_JAVA` / `INKREEL_SUWAYOMI_JAR` win; then what a packaged
+    /// build ships with the executable (see [`bundled`]); then `java` on PATH and the jar
+    /// downloaded into `<data>/runtime/`.
     pub fn locate(data_dir: &Path) -> Result<Self> {
         let runtime_dir = data_dir.join("runtime");
+        let java_name = if cfg!(windows) { "java.exe" } else { "java" };
         let java = std::env::var_os("INKREEL_JAVA")
             .map(PathBuf::from)
-            .or_else(|| bundled_java())
+            .or_else(|| bundled(&Path::new("runtime").join("bin").join(java_name)))
             .or_else(|| which("java"))
             .ok_or(Error::JavaMissing)?;
         let jar = std::env::var_os("INKREEL_SUWAYOMI_JAR")
             .map(PathBuf::from)
+            .or_else(|| bundled(Path::new(&jar_name())))
             .unwrap_or_else(|| runtime_dir.join(jar_name()));
         Ok(Self { java, jar, cds_archive: runtime_dir.join("runner.jsa") })
     }
@@ -81,12 +84,13 @@ fn jar_name() -> String {
     format!("Suwayomi-Server-{SUWAYOMI_VERSION}.jar")
 }
 
-/// A Java runtime shipped next to the executable (`<exe dir>/runtime/bin/java`), used by packaged builds.
-fn bundled_java() -> Option<PathBuf> {
+/// A file shipped with a packaged build: `<exe dir>/<rel>` (Windows layout) or
+/// `<exe dir>/../lib/inkreel/<rel>` (the AppImage's `usr/bin` + `usr/lib/inkreel`).
+/// A dev build (`target/<profile>/inkreel`) has neither, so it falls through to the defaults.
+fn bundled(rel: &Path) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let name = if cfg!(windows) { "java.exe" } else { "java" };
-    let candidate = exe.parent()?.join("runtime").join("bin").join(name);
-    candidate.is_file().then_some(candidate)
+    let dir = exe.parent()?;
+    [dir.join(rel), dir.join("..").join("lib").join("inkreel").join(rel)].into_iter().find(|p| p.is_file()).map(|p| p.canonicalize().unwrap_or(p))
 }
 
 fn which(cmd: &str) -> Option<PathBuf> {
