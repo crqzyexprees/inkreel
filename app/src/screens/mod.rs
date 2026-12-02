@@ -9,4 +9,5 @@ pub mod profiles;
 pub mod reader;
 pub mod search;
 pub mod settings;
+pub mod source_settings;
 pub mod stats;

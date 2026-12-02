@@ -24,6 +24,16 @@
 //!   install <extension name>
 //!   source <name>                 open a Source in Browse
 //!   search <query>
+//!   waitfor browse|settings        a Browse list / Source settings finished loading
+//!   source-settings [name]         open a Source's settings (default: the open Browse Source)
+//!   pref <title>=<value>           change a setting: on/off, a list entry, entries joined by ",", text
+//!   back                           leave Source settings
+//!   filters                        show / hide Browse's filter panel
+//!   expand <group>                 open a filter group
+//!   filter <name>[/<child>]=<value>  on/off, include/exclude/ignore, a Select entry, a Sort entry[:asc], text
+//!   filter-apply / filter-reset
+//!   log-results                    write the first Browse results to the log
+//!   restart-runner                 stop the runner and start it again
 //!   open-result <n>
 //!   shot <path.png>
 //!   quit
@@ -49,6 +59,8 @@ enum Wait {
     Chapter,
     Pages,
     Downloads,
+    Browse,
+    Settings,
     Screenshot,
 }
 
@@ -94,6 +106,8 @@ impl App {
                 Wait::Pages => matches!(&self.screen, Screen::Reader(r) if !r.loading
                     && (r.error.is_some() || r.slots.get(r.current).is_some_and(|s| !matches!(s, reader::Slot::Pending | reader::Slot::Loading)))),
                 Wait::Downloads => self.session.as_ref().is_some_and(|s| !s.downloads.is_busy()),
+                Wait::Browse => matches!(&self.screen, Screen::Browse(b) if !b.loading && (b.source.is_none() || b.filters.is_some() || b.filter_error.is_some() || !b.results.is_empty() || b.error.is_some())),
+                Wait::Settings => matches!(&self.screen, Screen::SourceSettings(st) if !st.loading && !st.saving),
                 Wait::Screenshot => false,
             };
             if !done && !timed_out {
@@ -140,6 +154,8 @@ impl App {
                     "update" => Wait::Update,
                     "chapter" => Wait::Chapter,
                     "downloads" => Wait::Downloads,
+                    "browse" => Wait::Browse,
+                    "settings" => Wait::Settings,
                     _ => Wait::Pages,
                 });
                 Task::none()
@@ -378,11 +394,184 @@ impl App {
                 }
             }
             "source" => {
-                let id = self.session.as_ref().and_then(|s| s.sources.iter().find(|x| x.display_name == arg || x.name == arg).map(|x| x.id));
+                let id = self.session.as_ref().and_then(|s| {
+                    s.sources
+                        .iter()
+                        .find(|x| x.display_name == arg)
+                        .or_else(|| s.sources.iter().find(|x| x.name == arg && x.lang == s.source_lang))
+                        .or_else(|| s.sources.iter().find(|x| x.name == arg))
+                        .map(|x| x.id)
+                });
                 match id {
                     Some(id) => self.update_browse(browse::Msg::PickSource(id)),
                     None => Task::none(),
                 }
+            }
+            "source-settings" => {
+                let id = match (&self.screen, &self.session) {
+                    (Screen::Browse(b), _) if arg.is_empty() => b.source,
+                    (_, Some(s)) => s
+                        .sources
+                        .iter()
+                        .find(|x| x.display_name == arg)
+                        .or_else(|| s.sources.iter().find(|x| x.name == arg && x.lang == s.source_lang))
+                        .or_else(|| s.sources.iter().find(|x| x.name == arg))
+                        .map(|x| x.id),
+                    _ => None,
+                };
+                ap_wait(self, Wait::Settings);
+                id.map_or_else(Task::none, |id| self.update_browse(browse::Msg::Settings(id)))
+            }
+            "pref" => {
+                use inkreel_runner::{PrefChange, PrefKind};
+                let (title, value) = arg.split_once('=').map(|(a, b)| (a.trim().to_lowercase(), b.trim().to_owned())).unwrap_or_default();
+                let on = matches!(value.as_str(), "on" | "true" | "yes");
+                let label_values = |entries: &[String], values: &[String]| -> Vec<String> {
+                    let wanted: Vec<String> = value.split(',').map(|v| v.trim().to_lowercase()).filter(|v| !v.is_empty()).collect();
+                    entries.iter().zip(values).filter(|(e, _)| wanted.contains(&e.to_lowercase())).map(|(_, v)| v.clone()).collect()
+                };
+                let change = match &self.screen {
+                    Screen::SourceSettings(st) => st.prefs.iter().find(|p| p.title.to_lowercase().contains(&title)).and_then(|p| {
+                        Some((p.position, match &p.kind {
+                            PrefKind::Switch(_) => PrefChange::Switch(on),
+                            PrefKind::CheckBox(_) => PrefChange::CheckBox(on),
+                            PrefKind::Text { .. } => PrefChange::Text(value.clone()),
+                            PrefKind::List { entries, values, .. } => PrefChange::List(label_values(entries, values).into_iter().next()?),
+                            PrefKind::MultiSelect { entries, values, .. } => PrefChange::MultiSelect(label_values(entries, values)),
+                        }))
+                    }),
+                    _ => None,
+                };
+                match change {
+                    Some((pos, c)) => {
+                        ap_wait(self, Wait::Settings);
+                        self.update_source_settings(crate::screens::source_settings::Msg::Set(pos, c))
+                    }
+                    None => {
+                        tracing::warn!("autopilot: no setting matches {arg}");
+                        Task::none()
+                    }
+                }
+            }
+            "back" => match &self.screen {
+                Screen::SourceSettings(_) => {
+                    ap_wait(self, Wait::Browse);
+                    self.update_source_settings(crate::screens::source_settings::Msg::Back)
+                }
+                Screen::Manga(_) => self.update_manga(manga::Msg::Back),
+                _ => Task::none(),
+            },
+            "filters" => self.update_browse(browse::Msg::ToggleFilters),
+            "expand" => {
+                let i = match &self.screen {
+                    Screen::Browse(b) => b.filters.as_ref().and_then(|l| {
+                        l.filters.iter().position(|f| matches!(f, inkreel_runner::Filter::Group { name, .. } if name.eq_ignore_ascii_case(&arg)))
+                    }),
+                    _ => None,
+                };
+                i.map_or_else(Task::none, |i| self.update_browse(browse::Msg::Expand(i)))
+            }
+            "filter" => {
+                use inkreel_runner::{Filter, TriState};
+                let (path, value) = arg.split_once('=').map(|(a, b)| (a.trim().to_owned(), b.trim().to_owned())).unwrap_or_default();
+                let (top, child) = match path.split_once('/') {
+                    Some((a, b)) => (a.to_owned(), Some(b.to_owned())),
+                    None => (path.clone(), None),
+                };
+                let name_of = |f: &Filter| match f {
+                    Filter::Header(n)
+                    | Filter::CheckBox { name: n, .. }
+                    | Filter::TriState { name: n, .. }
+                    | Filter::Text { name: n, .. }
+                    | Filter::Select { name: n, .. }
+                    | Filter::Sort { name: n, .. }
+                    | Filter::Group { name: n, .. } => n.clone(),
+                    Filter::Separator => String::new(),
+                };
+                let found = match &self.screen {
+                    Screen::Browse(b) => b.filters.as_ref().and_then(|l| {
+                        let i = l.filters.iter().position(|f| name_of(f).eq_ignore_ascii_case(&top))?;
+                        match (&child, &l.filters[i]) {
+                            (Some(c), Filter::Group { filters, .. }) => {
+                                let j = filters.iter().position(|f| name_of(f).eq_ignore_ascii_case(c))?;
+                                Some(((i, Some(j)), filters[j].clone()))
+                            }
+                            (None, f) => Some(((i, None), f.clone())),
+                            _ => None,
+                        }
+                    }),
+                    _ => None,
+                };
+                let Some((pos, f)) = found else {
+                    tracing::warn!("autopilot: no filter {path}");
+                    return Task::none();
+                };
+                let index_of = |values: &[String], v: &str| values.iter().position(|x| x.eq_ignore_ascii_case(v));
+                let inputs: Vec<browse::FilterInput> = match &f {
+                    Filter::CheckBox { .. } => vec![browse::FilterInput::Check(matches!(value.as_str(), "on" | "true" | "yes"))],
+                    Filter::TriState { state, .. } => {
+                        let want = match value.as_str() {
+                            "include" => TriState::Include,
+                            "exclude" => TriState::Exclude,
+                            _ => TriState::Ignore,
+                        };
+                        let mut s = *state;
+                        let mut v = Vec::new();
+                        while s != want {
+                            s = s.next();
+                            v.push(browse::FilterInput::CycleTri);
+                        }
+                        v
+                    }
+                    Filter::Text { .. } => vec![browse::FilterInput::Text(value.clone())],
+                    Filter::Select { values, .. } => index_of(values, &value).map(browse::FilterInput::Select).into_iter().collect(),
+                    Filter::Sort { values, state, .. } => {
+                        let (v, asc) = match value.strip_suffix(":asc") {
+                            Some(v) => (v, true),
+                            None => (value.as_str(), false),
+                        };
+                        match index_of(values, v) {
+                            Some(i) => {
+                                let mut out = vec![browse::FilterInput::Sort(i)];
+                                // Picking a new sort starts descending; picking it again flips it.
+                                let first_asc = matches!(state, Some(s) if s.index == i && !s.ascending);
+                                if first_asc != asc {
+                                    out.push(browse::FilterInput::Sort(i));
+                                }
+                                out
+                            }
+                            None => vec![],
+                        }
+                    }
+                    _ => vec![],
+                };
+                Task::batch(inputs.into_iter().map(|inp| self.update_browse(browse::Msg::SetFilter(pos, inp))).collect::<Vec<_>>())
+            }
+            "filter-apply" => {
+                ap_wait(self, Wait::Browse);
+                self.update_browse(browse::Msg::ApplyFilters)
+            }
+            "filter-reset" => self.update_browse(browse::Msg::ResetFilters),
+            "log-results" => {
+                if let Screen::Browse(b) = &self.screen {
+                    let titles: Vec<&str> = b.results.iter().take(8).map(|m| m.title.as_str()).collect();
+                    tracing::info!("autopilot: {} results, first: {titles:?}", b.results.len());
+                }
+                Task::none()
+            }
+            "restart-runner" => {
+                ap_wait(self, Wait::Runner);
+                let Some(s) = &mut self.session else { return Task::none() };
+                s.runner_state = RunnerState::Starting;
+                let runner = s.runner.clone();
+                Task::perform(
+                    async move {
+                        runner.stop().await;
+                        let c = runner.client().await?;
+                        c.sources().await.map_err(|e| e.to_string())
+                    },
+                    Message::RunnerStarted,
+                )
             }
             "search" => {
                 let t = self.update_browse(browse::Msg::Query(arg));

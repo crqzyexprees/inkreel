@@ -5,13 +5,16 @@ use std::collections::HashSet;
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, column, container, pick_list, row, scrollable, space, text},
+    widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text},
 };
 use inkreel_runner::Extension;
 
 use crate::{
     app::{App, Message, Screen},
-    screens::browse::{self, LangChoice, lang_choices, lang_matches, lang_name, source_icon},
+    screens::{
+        browse::{self, LangChoice, lang_choices, lang_matches, lang_name, source_icon},
+        source_settings,
+    },
     ui,
 };
 
@@ -38,6 +41,7 @@ pub enum Msg {
     Done(Vec<String>, Result<Vec<inkreel_runner::SourceInfo>, String>),
     Filter(String),
     Lang(LangChoice),
+    ShowNsfw(bool),
     RepoInput(String),
     AddRepo,
     RepoAdded(String, Result<(), String>),
@@ -45,10 +49,17 @@ pub enum Msg {
     UpdatesCounted(Result<usize, String>),
     RepoIndex(Result<Vec<inkreel_runner::RepoExtension>, String>),
     InstallNeeded,
+    /// Open the settings of an installed Extension's Sources.
+    Settings(String),
 }
 
 impl App {
     pub fn update_extensions(&mut self, msg: Msg) -> Task<Message> {
+        if let (Msg::Settings(pkg), Some(s)) = (&msg, &self.session) {
+            let list = source_settings::configurable(s, s.sources.iter().filter(|x| &x.pkg_name == pkg).map(|x| x.id));
+            let Some(first) = list.first().copied() else { return Task::none() };
+            return self.open_source_settings(list, first);
+        }
         let Some(s) = &mut self.session else { return Task::none() };
         if let Msg::UpdatesCounted(r) = &msg {
             if let Ok(n) = r {
@@ -130,6 +141,10 @@ impl App {
                 let _ = s.store.set_setting(browse::LANG_KEY, &l);
                 s.source_lang = l;
             }
+            Msg::ShowNsfw(on) => {
+                let _ = s.store.set_setting(browse::NSFW_KEY, if on { "1" } else { "0" });
+                s.show_nsfw = on;
+            }
             Msg::RepoInput(v) => state.repo_input = v,
             Msg::AddRepo => {
                 let url = state.repo_input.trim().to_owned();
@@ -162,7 +177,7 @@ impl App {
                 // The runner keeps the repo's listing until restarted; our list is what counts.
                 let _ = s.store.remove_extension_repo(&url);
             }
-            Msg::UpdatesCounted(_) => {}
+            Msg::UpdatesCounted(_) | Msg::Settings(_) => {}
             Msg::RepoIndex(Ok(list)) => {
                 state.source_pkgs = list
                     .into_iter()
@@ -283,6 +298,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         ui::section_title("Extensions"),
         space().width(Length::Fill),
         ui::text_input("Search Extensions", &state.filter).on_input(|v| Message::Extensions(Msg::Filter(v))).width(240),
+        checkbox(s.show_nsfw).label("Show 18+").on_toggle(|v| Message::Extensions(Msg::ShowNsfw(v))).text_size(14),
         pick_list(choices, Some(LangChoice(s.source_lang.clone())), |l| Message::Extensions(Msg::Lang(l)))
             .style(ui::select)
             .text_size(14),
@@ -314,7 +330,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let available: Vec<&Extension> = state
         .extensions
         .iter()
-        .filter(|e| !e.is_installed && lang_matches(&e.lang, &s.source_lang))
+        .filter(|e| !e.is_installed && lang_matches(&e.lang, &s.source_lang) && (s.show_nsfw || !e.is_nsfw))
         .filter(matches)
         .collect();
     let lang_label = if s.source_lang.is_empty() { "all languages".to_owned() } else { lang_name(&s.source_lang) };
@@ -389,6 +405,11 @@ fn ext_row<'a>(state: &'a State, s: &'a crate::app::Session, e: &'a Extension) -
         if e.has_update {
             r = r.push(button(text("Update").size(13)).on_press(Message::Extensions(Msg::Update(pkg.clone()))).style(ui::primary));
         }
+        if s.sources.iter().any(|x| x.pkg_name == e.pkg_name && x.is_configurable) {
+            r = r.push(
+                button(text("⚙ Settings").size(13)).on_press(Message::Extensions(Msg::Settings(pkg.clone()))).style(ui::ghost),
+            );
+        }
         r.push(button(text("Uninstall").size(13)).on_press(Message::Extensions(Msg::Uninstall(pkg))).style(ui::ghost)).into()
     } else {
         button(text("Install").size(13)).on_press(Message::Extensions(Msg::Install(pkg))).style(ui::secondary).into()
@@ -396,6 +417,9 @@ fn ext_row<'a>(state: &'a State, s: &'a crate::app::Session, e: &'a Extension) -
     let mut tags = vec![lang_name(&e.lang), format!("v{}", e.version_name)];
     if e.has_update {
         tags.push("update available".into());
+    }
+    if e.is_nsfw {
+        tags.push("18+".into());
     }
     if e.is_obsolete {
         tags.push("obsolete".into());

@@ -2,10 +2,10 @@
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, column, container, grid, image, pick_list, row, scrollable, sensor, space, text},
+    widget::{button, checkbox, column, container, grid, image, pick_list, row, scrollable, sensor, space, text},
 };
 use inkreel_core::library::MangaDetails;
-use inkreel_runner::{Listing, MangaPage, RunnerManga};
+use inkreel_runner::{Filter, FilterList, Listing, MangaPage, RunnerManga, SortState, TriState};
 
 use crate::{
     app::{App, CoverKey, CoverState, Message, RunnerState, Screen, Session, Tab, icon_key},
@@ -26,6 +26,12 @@ pub struct State {
     /// "Search all sources": the box, and the results once searched.
     pub global_query: String,
     pub global: Option<crate::screens::search::Global>,
+    /// The open Source's filters (None until loaded, or if it has none).
+    pub filters: Option<FilterList>,
+    pub filters_open: bool,
+    /// Filter groups shown open, by position.
+    pub expanded: std::collections::HashSet<usize>,
+    pub filter_error: Option<String>,
 }
 
 impl Default for State {
@@ -42,6 +48,10 @@ impl Default for State {
             filter: String::new(),
             global_query: String::new(),
             global: None,
+            filters: None,
+            filters_open: false,
+            expanded: Default::default(),
+            filter_error: None,
         }
     }
 }
@@ -62,10 +72,44 @@ pub enum Msg {
     GlobalSearch,
     CloseGlobal,
     OpenFound(i64),
+    /// Load the open Source's list again (its settings changed).
+    Reload,
+    /// Open a Source's settings.
+    Settings(i64),
+    FiltersLoaded(i64, Result<FilterList, String>),
+    ToggleFilters,
+    SetFilter((usize, Option<usize>), FilterInput),
+    Expand(usize),
+    ResetFilters,
+    ApplyFilters,
+}
+
+/// A change to one filter in the panel.
+#[derive(Clone, Debug)]
+pub enum FilterInput {
+    Check(bool),
+    /// Ignore → include → exclude.
+    CycleTri,
+    Text(String),
+    Select(usize),
+    /// Pick a sort; picking the current one flips its direction.
+    Sort(usize),
+}
+
+/// A Select filter's choice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Indexed(usize, String);
+
+impl std::fmt::Display for Indexed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
 }
 
 /// Profile setting: the language Browse and Extensions show ("" = all).
 pub const LANG_KEY: &str = "source_lang";
+/// Profile setting: "0" hides 18+ Sources and Extensions (like Mihon's "Show NSFW" switch).
+pub const NSFW_KEY: &str = "show_nsfw";
 
 /// A language in the Browse / Extensions dropdown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,8 +214,62 @@ pub fn source_icon<'a>(s: &'a Session, url: &str, name: &str, size: f32) -> Elem
 
 impl App {
     pub fn update_browse(&mut self, msg: Msg) -> Task<Message> {
+        if let (Msg::Settings(id), Some(s)) = (&msg, &self.session) {
+            // Every language of this Source, so the settings screen can switch between them.
+            let name = s.sources.iter().find(|x| x.id == *id).map(|x| x.name.to_lowercase()).unwrap_or_default();
+            let ids = s.sources.iter().filter(|x| x.name.to_lowercase() == name).map(|x| x.id);
+            let mut list = crate::screens::source_settings::configurable(s, ids);
+            if !list.contains(id) {
+                list.insert(0, *id);
+            }
+            return self.open_source_settings(list, *id);
+        }
         let (Screen::Browse(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
         match msg {
+            Msg::Settings(_) => {}
+            Msg::Reload => {
+                let mut tasks = vec![fetch(state, s, 1)];
+                if state.filters.as_ref().is_none_or(|f| f.active() == 0) {
+                    tasks.push(load_filters(state, s));
+                }
+                return Task::batch(tasks);
+            }
+            Msg::FiltersLoaded(source, result) => {
+                if state.source != Some(source) {
+                    return Task::none();
+                }
+                match result {
+                    // Don't throw away filters the person is setting.
+                    Ok(list) if state.filters.as_ref().is_none_or(|f| f.active() == 0) => {
+                        state.filter_error = None;
+                        state.filters = (!list.is_empty()).then_some(list);
+                    }
+                    Ok(_) => {}
+                    Err(e) => state.filter_error = Some(e),
+                }
+            }
+            Msg::ToggleFilters => state.filters_open = !state.filters_open,
+            Msg::Expand(i) => {
+                if !state.expanded.remove(&i) {
+                    state.expanded.insert(i);
+                }
+            }
+            Msg::SetFilter(pos, input) => {
+                if let Some(f) = state.filters.as_mut().and_then(|l| l.get_mut(pos)) {
+                    set_filter(f, input);
+                }
+            }
+            Msg::ResetFilters => {
+                if let Some(f) = &mut state.filters {
+                    f.reset();
+                }
+                // Ask again too: some Sources only fill in their lists (genres…) later.
+                return load_filters(state, s);
+            }
+            Msg::ApplyFilters => {
+                state.listing = Listing::Search;
+                return fetch(state, s, 1);
+            }
             Msg::Sources => {
                 // Back from a Source to the list, keeping any search-all results.
                 let (gq, g) = (std::mem::take(&mut state.global_query), state.global.take());
@@ -202,7 +300,11 @@ impl App {
             Msg::PickSource(id) => {
                 state.source = Some(id);
                 state.listing = Listing::Popular;
-                return fetch(state, s, 1);
+                state.filters = None;
+                state.filters_open = false;
+                state.expanded.clear();
+                state.filter_error = None;
+                return Task::batch([fetch(state, s, 1), load_filters(state, s)]);
             }
             Msg::Listing(l) => {
                 state.listing = l;
@@ -213,7 +315,7 @@ impl App {
             }
             Msg::Query(q) => state.query = q,
             Msg::Search => {
-                if !state.query.trim().is_empty() {
+                if !state.query.trim().is_empty() || state.filters.as_ref().is_some_and(|f| f.active() > 0) {
                     state.listing = Listing::Search;
                     return fetch(state, s, 1);
                 }
@@ -285,15 +387,48 @@ fn fetch(state: &mut State, s: &Session, page: u32) -> Task<Message> {
     state.error = None;
     let runner = s.runner.clone();
     let listing = state.listing;
-    let query = state.query.clone();
+    let query = state.query.trim().to_owned();
+    // Like Mihon, Popular and Latest are the Source's own lists; filters apply to search.
+    let filters = state.filters.clone().unwrap_or_default();
     Task::perform(
         async move {
             let c = runner.client().await?;
-            let q = (listing == Listing::Search).then_some(query.as_str());
-            c.browse(source, listing, page, q).await.map_err(|e| e.to_string())
+            match listing {
+                Listing::Search => c.search_filtered(source, page, &query, &filters).await,
+                _ => c.browse(source, listing, page, None).await,
+            }
+            .map_err(|e| e.to_string())
         },
         move |r| Message::Browse(Msg::Loaded(page, r)),
     )
+}
+
+fn load_filters(state: &State, s: &Session) -> Task<Message> {
+    let Some(source) = state.source else { return Task::none() };
+    let runner = s.runner.clone();
+    Task::perform(
+        async move {
+            let c = runner.client().await?;
+            c.source_filters(source).await.map_err(|e| e.to_string())
+        },
+        move |r| Message::Browse(Msg::FiltersLoaded(source, r)),
+    )
+}
+
+fn set_filter(f: &mut Filter, input: FilterInput) {
+    match (f, input) {
+        (Filter::CheckBox { state, .. }, FilterInput::Check(v)) => *state = v,
+        (Filter::TriState { state, .. }, FilterInput::CycleTri) => *state = state.next(),
+        (Filter::Text { state, .. }, FilterInput::Text(v)) => *state = v,
+        (Filter::Select { state, .. }, FilterInput::Select(i)) => *state = i,
+        (Filter::Sort { state, .. }, FilterInput::Sort(index)) => {
+            *state = Some(match *state {
+                Some(cur) if cur.index == index => SortState { index, ascending: !cur.ascending },
+                _ => SortState { index, ascending: false },
+            })
+        }
+        _ => {}
+    }
 }
 
 pub fn view<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
@@ -323,7 +458,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
     let chosen = s.source_lang.as_str();
     // One row per Source name (MangaDex has dozens of languages), in the chosen language.
     let mut groups: std::collections::BTreeMap<String, Vec<&inkreel_runner::SourceInfo>> = Default::default();
-    for src in s.sources.iter().filter(|x| lang_matches(&x.lang, chosen)) {
+    for src in s.sources.iter().filter(|x| lang_matches(&x.lang, chosen) && (s.show_nsfw || !x.is_nsfw())) {
         if f.is_empty() || src.name.to_lowercase().contains(&f) {
             groups.entry(src.name.to_lowercase()).or_default().push(src);
         }
@@ -352,7 +487,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         if variants.iter().any(|v| v.is_nsfw()) {
             name_row = name_row.push(ui::badge("18+".into()));
         }
-        button(
+        let open = button(
             row![
                 source_icon(s, &main.icon_url, &main.name, 40.0),
                 column![name_row, chips].spacing(4),
@@ -365,8 +500,12 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         .on_press(Message::Browse(Msg::PickSource(main.id)))
         .padding([8, 10])
         .style(ui::ghost)
-        .width(Length::Fill)
-        .into()
+        .width(Length::Fill);
+        // Settings for the first configurable language (the chosen one when it has them).
+        match variants.iter().find(|v| v.is_configurable) {
+            Some(v) => row![open, settings_button(v.id)].spacing(4).align_y(Alignment::Center).into(),
+            None => row![open, space().width(40)].spacing(4).into(),
+        }
     });
     let mut list = column(rows).spacing(2);
     if !chosen.is_empty() && !s.sources.iter().any(|x| lang_matches(&x.lang, chosen)) {
@@ -430,11 +569,16 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
         let b = button(text(label).size(14)).on_press(Message::Browse(Msg::Listing(l))).padding([5, 12]);
         if state.listing == l { b.style(ui::primary) } else { b.style(ui::ghost) }
     };
-    let mut tabs = row![tab("Popular", Listing::Popular)].spacing(4);
+    let mut tabs = row![tab("Popular", Listing::Popular)].spacing(4).align_y(Alignment::Center);
     if supports_latest {
         tabs = tabs.push(tab("Latest", Listing::Latest));
     }
-    let toolbar = row![
+    let active = state.filters.as_ref().map_or(0, FilterList::active);
+    if state.listing == Listing::Search && (state.results.len() + usize::from(state.loading)) > 0 {
+        let label = if state.query.trim().is_empty() { "Filtered" } else { "Search results" };
+        tabs = tabs.push(button(text(label).size(14)).on_press(Message::Browse(Msg::ApplyFilters)).padding([5, 12]).style(ui::primary));
+    }
+    let mut toolbar = row![
         button("← Sources").on_press(Message::Browse(Msg::Sources)).style(ui::ghost),
         src.map_or_else(|| Element::from(space().width(0)), |x| source_icon(s, &x.icon_url, &x.name, 30.0)),
         text(src.map(|x| x.name.as_str()).unwrap_or("Source")).size(18),
@@ -444,18 +588,30 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
         ui::text_input("Search this Source", &state.query)
             .on_input(|v| Message::Browse(Msg::Query(v)))
             .on_submit(Message::Browse(Msg::Search))
-            .width(280),
+            .width(260),
         button("Search").on_press(Message::Browse(Msg::Search)).style(ui::secondary),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
+    if state.filters.is_some() {
+        let label = if active > 0 { format!("Filters · {active}") } else { "Filters".to_owned() };
+        toolbar = toolbar.push(
+            button(text(label).size(14))
+                .on_press(Message::Browse(Msg::ToggleFilters))
+                .padding([6, 14])
+                .style(ui::chip(state.filters_open || active > 0)),
+        );
+    }
+    if src.is_some_and(|x| x.is_configurable) {
+        toolbar = toolbar.push(settings_button(source));
+    }
 
     let body: Element<'a, Message> = if let Some(e) = &state.error {
         ui::empty_state("Couldn't load this Source", e)
     } else if state.results.is_empty() && state.loading {
         ui::empty_state("Loading…", "")
     } else if state.results.is_empty() {
-        ui::empty_state("Nothing found", if state.listing == Listing::Search { "Try another search." } else { "" })
+        ui::empty_state("Nothing found", if state.listing == Listing::Search { "Try another search, or change the filters." } else { "" })
     } else {
         let in_library: std::collections::HashSet<(i64, &str)> =
             s.library.iter().map(|m| (m.source, m.url.as_str())).collect();
@@ -490,5 +646,171 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
         .height(Length::Fill)
         .into()
     };
+    let body: Element<'a, Message> = match (&state.filters, state.filters_open) {
+        (Some(list), true) => row![container(body).width(Length::Fill), filter_panel(state, list)].into(),
+        _ => body,
+    };
     column![container(toolbar).padding([10, 16]), body].into()
 }
+
+/// The ⚙ button that opens a Source's settings.
+fn settings_button<'a>(source: i64) -> Element<'a, Message> {
+    iced::widget::tooltip(
+        button(text("⚙").size(18)).on_press(Message::Browse(Msg::Settings(source))).padding([4, 10]).style(ui::ghost),
+        container(text("Source settings").size(13)).padding([4, 8]).style(ui::surface),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+/// The Source's filters, beside the results, with Reset and Apply at the top.
+fn filter_panel<'a>(state: &'a State, list: &'a FilterList) -> Element<'a, Message> {
+    let active = list.active();
+    let head = row![
+        text("Filters").size(17).font(ui::SEMIBOLD),
+        ui::muted(if active > 0 { format!("{active} set") } else { String::new() }),
+        space().width(Length::Fill),
+        button(text("Reset").size(13)).on_press(Message::Browse(Msg::ResetFilters)).style(ui::ghost),
+        button(text("Apply").size(13)).on_press(Message::Browse(Msg::ApplyFilters)).style(ui::primary),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let mut items = column![].spacing(10);
+    for (i, f) in list.filters.iter().enumerate() {
+        items = items.push(filter_view(state, f, (i, None)));
+    }
+    if let Some(e) = &state.filter_error {
+        items = items.push(ui::muted(format!("Couldn't refresh the filters: {e}")));
+    }
+    container(
+        column![
+            head,
+            ui::muted(if state.query.trim().is_empty() {
+                "Apply shows what the Source has for these filters."
+            } else {
+                "Apply searches for your text with these filters."
+            }),
+            scrollable(items.padding(iced::Padding { right: 12.0, ..Default::default() })).height(Length::Fill),
+        ]
+        .spacing(10),
+    )
+    .padding(16)
+    .width(360)
+    .height(Length::Fill)
+    .style(ui::surface)
+    .into()
+}
+
+fn filter_view<'a>(state: &'a State, f: &'a Filter, pos: (usize, Option<usize>)) -> Element<'a, Message> {
+    let set = move |input: FilterInput| Message::Browse(Msg::SetFilter(pos, input));
+    match f {
+        Filter::Header(name) if name.trim().is_empty() => space().height(0).into(),
+        Filter::Header(name) => text(name).size(13).color(ui::TEXT_DIM).font(ui::SEMIBOLD).into(),
+        Filter::Separator => iced::widget::rule::horizontal(1).into(),
+        Filter::CheckBox { name, state } => {
+            checkbox(*state).label(name).on_toggle(move |v| set(FilterInput::Check(v))).text_size(14).into()
+        }
+        Filter::TriState { name, state } => tri_chip(name, *state, set(FilterInput::CycleTri)),
+        Filter::Text { name, state } => column![
+            ui::muted(name),
+            ui::text_input(name, state)
+                .on_input(move |v| set(FilterInput::Text(v)))
+                .on_submit(Message::Browse(Msg::ApplyFilters)),
+        ]
+        .spacing(4)
+        .into(),
+        Filter::Select { name, values, state } => {
+            let choices: Vec<Indexed> = values.iter().enumerate().map(|(i, v)| Indexed(i, v.clone())).collect();
+            let chosen = choices.get(*state).cloned();
+            row![
+                text(name).size(14).width(Length::Fill),
+                pick_list(choices, chosen, move |c: Indexed| set(FilterInput::Select(c.0))).style(ui::select).text_size(13),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+        }
+        Filter::Sort { name, values, state } => {
+            let mut c = column![ui::muted(name)].spacing(2);
+            for (i, v) in values.iter().enumerate() {
+                let current = state.filter(|s| s.index == i);
+                let arrow = match current {
+                    Some(s) if s.ascending => "↑",
+                    Some(_) => "↓",
+                    None => "",
+                };
+                c = c.push(
+                    button(row![text(v).size(14).width(Length::Fill), text(arrow).size(14)])
+                        .on_press(set(FilterInput::Sort(i)))
+                        .width(Length::Fill)
+                        .padding([4, 10])
+                        .style(ui::chip(current.is_some())),
+                );
+            }
+            c.into()
+        }
+        Filter::Group { name, filters } => {
+            let i = pos.0;
+            let open = state.expanded.contains(&i);
+            let set_count = filters
+                .iter()
+                .filter(|c| match c {
+                    Filter::CheckBox { state, .. } => *state,
+                    Filter::TriState { state, .. } => *state != TriState::Ignore,
+                    _ => false,
+                })
+                .count();
+            let head = button(
+                row![
+                    text(name).size(14).font(ui::SEMIBOLD).width(Length::Fill),
+                    ui::muted(if set_count > 0 { format!("{set_count} selected") } else { String::new() }),
+                    text(if open { "▾" } else { "▸" }).size(14),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::Browse(Msg::Expand(i)))
+            .width(Length::Fill)
+            .padding([6, 8])
+            .style(ui::ghost);
+            if !open {
+                return head.into();
+            }
+            // Check boxes and include/exclude choices as a cloud of chips; anything else listed.
+            let all_chips = filters.iter().all(|c| matches!(c, Filter::CheckBox { .. } | Filter::TriState { .. }));
+            let children: Element<'a, Message> = if all_chips {
+                let chips = filters.iter().enumerate().map(|(j, c)| {
+                    let set = move |input: FilterInput| Message::Browse(Msg::SetFilter((i, Some(j)), input));
+                    match c {
+                        Filter::CheckBox { name, state } => {
+                            button(text(if *state { format!("✓ {name}") } else { name.clone() }).size(13))
+                                .on_press(set(FilterInput::Check(!state)))
+                                .padding([4, 10])
+                                .style(ui::chip(*state))
+                                .into()
+                        }
+                        Filter::TriState { name, state } => tri_chip(name, *state, set(FilterInput::CycleTri)),
+                        _ => space().width(0).into(),
+                    }
+                });
+                row(chips).spacing(6).wrap().vertical_spacing(6).into()
+            } else {
+                column(filters.iter().enumerate().map(|(j, c)| filter_view(state, c, (i, Some(j))))).spacing(8).into()
+            };
+            column![head, container(children).padding(iced::Padding { left: 8.0, bottom: 6.0, ..Default::default() })]
+                .spacing(6)
+                .into()
+        }
+    }
+}
+
+/// An include/exclude chip: plain = ignored, ✓ = include, ✕ = exclude (click to cycle).
+fn tri_chip<'a>(name: &'a str, state: TriState, msg: Message) -> Element<'a, Message> {
+    let b = match state {
+        TriState::Ignore => button(text(name).size(13)).style(ui::chip(false)),
+        TriState::Include => button(text(format!("✓ {name}")).size(13)).style(ui::chip(true)),
+        TriState::Exclude => button(text(format!("✕ {name}")).size(13)).style(ui::chip_excluded),
+    };
+    b.on_press(msg).padding([4, 10]).into()
+}
+

@@ -55,6 +55,12 @@ pub struct SourceInfo {
     pub icon_url: String,
     pub supports_latest: bool,
     pub content_warning: String,
+    /// Whether the Source has settings (see [`Client::source_preferences`]).
+    #[serde(default)]
+    pub is_configurable: bool,
+    /// The Extension that provides this Source.
+    #[serde(default, rename = "extension", deserialize_with = "extension_pkg")]
+    pub pkg_name: String,
 }
 
 impl SourceInfo {
@@ -75,6 +81,8 @@ pub struct Extension {
     pub has_update: bool,
     pub is_obsolete: bool,
     pub store_index_url: Option<String>,
+    #[serde(default)]
+    pub is_nsfw: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -90,10 +98,10 @@ pub enum Listing {
     Search,
 }
 
-const MANGA_FIELDS: &str = "id sourceId url title artist author description genre status thumbnailUrl";
+pub(crate) const MANGA_FIELDS: &str = "id sourceId url title artist author description genre status thumbnailUrl";
 const CHAPTER_FIELDS: &str = "id url name scanlator uploadDate chapterNumber sourceOrder";
 const EXTENSION_FIELDS: &str =
-    "pkgName name lang versionName iconUrl isInstalled hasUpdate isObsolete storeIndexUrl";
+    "pkgName name lang versionName iconUrl isInstalled hasUpdate isObsolete storeIndexUrl isNsfw";
 
 impl Client {
     pub fn new(base: String) -> Result<Self> {
@@ -115,7 +123,7 @@ impl Client {
             .is_ok_and(|r| r.status().is_success())
     }
 
-    async fn gql<T: DeserializeOwned>(&self, query: &str, variables: Value, path: &[&str]) -> Result<T> {
+    pub(crate) async fn gql<T: DeserializeOwned>(&self, query: &str, variables: Value, path: &[&str]) -> Result<T> {
         let resp: Value = self
             .http
             .post(format!("{}/api/graphql", self.base))
@@ -143,7 +151,7 @@ impl Client {
 
     pub async fn sources(&self) -> Result<Vec<SourceInfo>> {
         self.gql(
-            "{ sources { nodes { id name lang displayName iconUrl supportsLatest contentWarning } } }",
+            "{ sources { nodes { id name lang displayName iconUrl supportsLatest contentWarning isConfigurable extension { pkgName } } } }",
             json!({}),
             &["sources", "nodes"],
         )
@@ -410,6 +418,15 @@ fn manga_status<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<i32, D::
         "ON_HIATUS" => 6,
         _ => 0,
     })
+}
+
+fn extension_pkg<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Ext {
+        pkg_name: String,
+    }
+    Ok(Option::<Ext>::deserialize(d)?.map(|e| e.pkg_name).unwrap_or_default())
 }
 
 fn long_string<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<i64, D::Error> {
