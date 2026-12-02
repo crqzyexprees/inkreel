@@ -353,7 +353,7 @@ fn series_grid<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, 
             ]
             .spacing(4);
             sensor(button(body).on_press(Message::Local(Msg::Series(Some(name)))).padding(0).style(ui::ghost))
-                .on_show(move |_| Message::WantCover(key))
+                .key(key).on_show(move |_| Message::WantCover(key))
                 .anticipate(400)
                 .into()
         });

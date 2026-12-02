@@ -158,7 +158,7 @@ pub fn cover_card<'a>(s: &'a Session, fx: &'a crate::fx::Fx, m: &'a LibraryEntry
             .on_enter(Message::Hover(key, true))
             .on_exit(Message::Hover(key, false)),
     )
-    .on_show(move |_| Message::WantCover(key))
+    .key(key).on_show(move |_| Message::WantCover(key))
     .anticipate(400)
     .into()
 }
@@ -199,7 +199,7 @@ pub fn cover_image<'a>(state: Option<&CoverState>, title: &str, zoom: f32) -> El
             .into()
         }
         other => {
-            let label = if matches!(other, Some(CoverState::Failed)) {
+            let label = if matches!(other, Some(CoverState::Failed(_))) {
                 title.chars().take(40).collect::<String>()
             } else {
                 String::new()

@@ -24,6 +24,7 @@
 //!   install <extension name>
 //!   source <name>                 open a Source in Browse
 //!   search <query>
+//!   search-all <query>            Browse's "Search all sources"
 //!   open-result <n>
 //!   shot <path.png>
 //!   quit
@@ -387,6 +388,10 @@ impl App {
             "search" => {
                 let t = self.update_browse(browse::Msg::Query(arg));
                 Task::batch([t, self.update_browse(browse::Msg::Search)])
+            }
+            "search-all" => {
+                let t = self.update_browse(browse::Msg::GlobalQuery(arg));
+                Task::batch([t, self.update_browse(browse::Msg::GlobalSearch)])
             }
             "open-result" => {
                 let n: usize = arg.parse().unwrap_or(0);

@@ -37,6 +37,12 @@ impl Runner {
             std::fs::create_dir_all(dir)?;
         }
         let log = std::fs::File::create(cfg.root_dir.join("runner.log"))?;
+        // Suwayomi caches covers and pages under `<java.io.tmpdir>/Tachidesk`, keyed by its own
+        // manga ids, which every runner numbers from 1: with the shared /tmp, one Profile's
+        // runner could serve another's cover. Each runner gets its own, emptied at start.
+        let tmp = cfg.root_dir.join("tmp");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp)?;
         let p = "-Dsuwayomi.tachidesk.config.server";
         let mut cmd = Command::new(&cfg.runtime.java);
         cmd.args([
@@ -47,6 +53,7 @@ impl Runner {
         ])
         .arg(format!("-Xmx{}m", cfg.heap_mb))
         .arg(format!("-XX:SharedArchiveFile={}", cfg.runtime.cds_archive.display()))
+        .arg(format!("-Djava.io.tmpdir={}", tmp.display()))
         .arg(format!("{p}.rootDir={}", cfg.root_dir.display()))
         .arg(format!("{p}.ip=127.0.0.1"))
         .arg(format!("{p}.port={port}"))

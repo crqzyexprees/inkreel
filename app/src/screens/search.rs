@@ -179,6 +179,9 @@ pub fn view<'a>(g: &'a Global, s: &'a Session, pick: impl Fn(i64) -> Message + C
                     .padding(6)
                     .style(move |t, st| if selected { ui::chip(true)(t, st) } else { ui::ghost(t, st) }),
             )
+            // Rows move as Sources answer, so a card often takes over the widget state of a card
+            // already shown there: keyed, the sensor fires again for the new cover.
+            .key(key)
             .on_show(move |_| Message::WantCover(key))
             .anticipate(300)
             .into()

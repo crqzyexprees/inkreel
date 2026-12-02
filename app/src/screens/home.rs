@@ -182,7 +182,7 @@ fn resume_card<'a>(s: &'a Session, fx: &'a crate::fx::Fx, r: &'a Resume) -> Elem
             .on_enter(Message::Hover(key, true))
             .on_exit(Message::Hover(key, false)),
     )
-    .on_show(move |_| Message::WantCover(key))
+    .key(key).on_show(move |_| Message::WantCover(key))
     .anticipate(400)
     .into()
 }
@@ -207,7 +207,7 @@ fn local_card<'a>(s: &'a Session, fx: &'a crate::fx::Fx, item: &'a LocalItem) ->
                 .on_enter(Message::Hover(key, true))
                 .on_exit(Message::Hover(key, false)),
         )
-        .on_show(move |_| Message::WantCover(key))
+        .key(key).on_show(move |_| Message::WantCover(key))
         .anticipate(400),
     )
     .width(150)
