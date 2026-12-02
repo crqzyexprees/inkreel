@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' blob: data:; img-src 'self' blob: data:; font-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' blob: data:; frame-src 'self' blob: about:; child-src 'self' blob:; worker-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inkreel</title>
+<link rel="stylesheet" href="reader.css">
+<script type="module" src="reader.js"></script>
+</head>
+<body>
+<header id="bar">
+  <button id="toc-button" class="icon" title="Contents">☰</button>
+  <div id="heading"><span id="book-title"></span><span id="chapter"></span></div>
+  <button id="settings-button" class="icon" title="Text and layout">Aa</button>
+  <button id="close-button" class="icon" title="Close (Esc)">✕</button>
+</header>
+<main id="stage"><div id="message">Opening…</div></main>
+<footer id="foot">
+  <button id="left" class="icon" title="Previous page">‹</button>
+  <input id="progress" type="range" min="0" max="1" step="any" value="0" aria-label="Position in the book">
+  <span id="percent"></span>
+  <button id="right" class="icon" title="Next page">›</button>
+</footer>
+<div id="scrim" hidden></div>
+<aside id="toc" class="panel" hidden>
+  <h2>Contents</h2>
+  <nav id="toc-list"></nav>
+</aside>
+<section id="settings" class="panel" hidden>
+  <h2>Text and layout</h2>
+  <div class="row"><span class="label">Size</span>
+    <div class="seg"><button id="font-down" title="Smaller text">A−</button><span id="font-size">100%</span><button id="font-up" title="Larger text">A+</button></div></div>
+  <div class="row"><span class="label">Theme</span>
+    <div class="seg" data-key="theme"><button data-value="light">Light</button><button data-value="sepia">Sepia</button><button data-value="dark">Dark</button></div></div>
+  <div class="row"><span class="label">Margins</span>
+    <div class="seg" data-key="margins"><button data-value="narrow">Narrow</button><button data-value="normal">Normal</button><button data-value="wide">Wide</button></div></div>
+  <div class="row"><span class="label">Layout</span>
+    <div class="seg" data-key="flow"><button data-value="paged">Pages</button><button data-value="scrolled">Scroll</button></div></div>
+  <div class="row"><span class="label">Font</span>
+    <div class="seg" data-key="publisher_font"><button data-value="true">The book's</button><button data-value="false">Default</button></div></div>
+</section>
+</body>
+</html>

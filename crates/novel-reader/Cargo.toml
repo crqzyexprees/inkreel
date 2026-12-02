@@ -1,0 +1,22 @@
+[package]
+name = "inkreel-novel"
+description = "Inkreel's EPUB novel reader: foliate-js in the system web engine, run as a helper process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "inkreel-novel"
+path = "src/main.rs"
+
+[dependencies]
+inkreel-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wry = "0.58"
+tao = "0.38"
+open = "5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3"
+cairo-rs = { version = "0.22", features = ["png"] }
