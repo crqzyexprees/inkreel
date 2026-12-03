@@ -29,6 +29,15 @@ const KEEP_BEHIND: usize = 3;
 const KEEP_AHEAD: usize = 6;
 /// Pages fetched ahead of the current one.
 const PREFETCH: usize = 4;
+/// Zoomed paged pages are decoded up to this width (GPU texture limits and memory).
+const MAX_ZOOM_DECODE: u32 = 4096;
+/// The next chapter starts loading this many pages before the end of the current one.
+const PRELOAD_WITHIN: usize = 3;
+/// Pages of the next chapter fetched into the page cache ahead of time.
+const PRELOAD_PAGES: usize = 3;
+/// Zoom range in the paged modes.
+const ZOOM_MIN: f32 = 0.5;
+const ZOOM_MAX: f32 = 3.0;
 
 pub fn effective_mode(store: &ProfileStore, viewer_flags: Option<i32>) -> ReadingMode {
     viewer_flags
@@ -94,6 +103,22 @@ pub struct State {
     viewport_h: f32,
     /// Smooth keyboard scrolling in the scrolling modes.
     glide: Glide,
+    /// The width each slot was last asked to decode at (paged zoom re-decodes sharper pages).
+    asked: Vec<u32>,
+    /// The zoomed paged view's scroll area, panned by dragging.
+    pan: Id,
+    /// Last pointer position over the zoomed page, and whether a pan drag is under way.
+    pointer: iced::Point,
+    panning: bool,
+    /// The next chapter's page list, fetched near the end of this one.
+    preload: Option<Preload>,
+}
+
+/// The next chapter, listed ahead of time so opening it is instant.
+pub struct Preload {
+    pub chapter_id: i64,
+    /// `None` while it is being fetched.
+    pub listed: Option<(Vec<String>, Option<Client>)>,
 }
 
 /// Arrow keys held down scroll continuously (easing up to speed); Page Down / Space glide a
@@ -154,6 +179,12 @@ pub enum Msg {
     ToggleFullscreen,
     /// The window lost focus: stop any held-key scrolling.
     Unfocused,
+    /// The next chapter's page list arrived (generation, chapter id, result).
+    Preloaded(u64, i64, Result<Vec<String>, String>, Option<Client>),
+    /// Dragging a zoomed page to pan it.
+    PanStart,
+    PanMove(iced::Point),
+    PanEnd,
 }
 
 impl State {
@@ -224,6 +255,11 @@ impl State {
             local: None,
             finished: false,
             strip_offset: 0.0,
+            asked: Vec::new(),
+            pan: Id::unique(),
+            pointer: iced::Point::ORIGIN,
+            panning: false,
+            preload: None,
         };
         state
     }
@@ -336,29 +372,8 @@ impl State {
         let generation = self.generation;
         Task::perform(
             async move {
-                let online = async {
-                    let c = runner.client().await?;
-                    let m = c.resolve_manga(source, &url, &title).await.map_err(|e| e.to_string())?;
-                    let (_, mut chapters) = c.fetch_manga(m.id, false, false).await.map_err(|e| e.to_string())?;
-                    if !chapters.iter().any(|ch| ch.url == chapter_url) {
-                        chapters = c.fetch_manga(m.id, false, true).await.map_err(|e| e.to_string())?.1;
-                    }
-                    let ch = chapters
-                        .iter()
-                        .find(|ch| ch.url == chapter_url)
-                        .ok_or("this chapter is no longer on the Source")?;
-                    let pages = c.chapter_pages(ch.id).await.map_err(|e| e.to_string())?;
-                    Ok::<_, String>((pages, c))
-                }
-                .await;
-                match online {
-                    Ok((pages, c)) => {
-                        if let Some(dir) = list_file.parent() {
-                            let _ = tokio::fs::create_dir_all(dir).await;
-                        }
-                        let _ = tokio::fs::write(&list_file, pages.len().to_string()).await;
-                        Ok((pages, Some(c)))
-                    }
+                match list_online(runner, source, url, title, chapter_url, list_file.clone()).await {
+                    Ok((pages, c)) => Ok((pages, Some(c))),
                     // Offline (or Source down): recently read chapters are still in the page cache.
                     Err(e) => match tokio::fs::read_to_string(&list_file).await.ok().and_then(|n| n.trim().parse::<usize>().ok()) {
                         Some(n) => Ok((vec![String::new(); n], None)),
@@ -370,16 +385,75 @@ impl State {
         )
     }
 
-    fn load(&mut self, index: usize) -> Task<Message> {
-        let Some(slot) = self.slots.get_mut(index) else { return Task::none() };
-        if !matches!(slot, Slot::Pending | Slot::Evicted { .. }) {
+    /// Near the end of a streamed chapter, list the next one and put its first pages in the
+    /// page cache, so "Next chapter" opens without the "Loading chapter…" wait.
+    fn preload_next(&mut self, s: &Session) -> Task<Message> {
+        if self.local.is_some() || self.slots.is_empty() || self.current + PRELOAD_WITHIN < self.slots.len() {
             return Task::none();
         }
-        *slot = Slot::Loading;
+        let Some(next) = self.newer_chapter() else { return Task::none() };
+        if self.preload.as_ref().is_some_and(|p| p.chapter_id == next) {
+            return Task::none();
+        }
+        // A downloaded chapter opens from its CBZ, which is quick already.
+        if s.store.download_path(next).ok().flatten().is_some() {
+            return Task::none();
+        }
+        let Some(chapter_url) = self.manga.chapters.iter().find(|c| c.id == next).map(|c| c.url.clone()) else {
+            return Task::none();
+        };
+        self.preload = Some(Preload { chapter_id: next, listed: None });
+        let runner = s.runner.clone();
+        let (source, url, title) = (self.manga.entry.source, self.manga.entry.url.clone(), self.manga.entry.title.clone());
+        let list_file = pages::cache_file(&self.cache_dir, &format!("list|{source}|{url}|{chapter_url}"));
+        let cache_dir = self.cache_dir.clone();
+        let generation = self.generation;
+        Task::perform(
+            async move {
+                let (paths, c) = list_online(runner, source, url.clone(), title, chapter_url.clone(), list_file).await?;
+                for (i, path) in paths.iter().take(PRELOAD_PAGES).enumerate() {
+                    let cache = pages::cache_file(&cache_dir, &pages::page_key(source, &url, &chapter_url, i));
+                    if let Err(e) = pages::fetch(Some(c.clone()), path.clone(), cache).await {
+                        tracing::debug!("preloading page {i} of the next chapter failed: {e}");
+                    }
+                }
+                Ok((paths, c))
+            },
+            move |r: Result<(Vec<String>, Client), String>| match r {
+                Ok((paths, c)) => Message::Reader(Msg::Preloaded(generation, next, Ok(paths), Some(c))),
+                Err(e) => Message::Reader(Msg::Preloaded(generation, next, Err(e), None)),
+            },
+        )
+    }
+
+    /// The preloaded page list for `chapter_id`, if it is ready.
+    fn take_preloaded(&mut self, chapter_id: i64) -> Option<(Vec<String>, Option<Client>)> {
+        match self.preload.take() {
+            Some(Preload { chapter_id: id, listed: Some(listed) }) if id == chapter_id => Some(listed),
+            other => {
+                self.preload = other;
+                None
+            }
+        }
+    }
+
+    /// Width to decode pages at: zoomed paged pages are decoded larger so they stay sharp.
+    fn want_width(&self) -> u32 {
+        if self.mode.is_paged() && self.zoom > 1.0 {
+            ((self.decode_width as f32 * self.zoom) as u32).min(MAX_ZOOM_DECODE).max(self.decode_width)
+        } else {
+            self.decode_width
+        }
+    }
+
+    /// Start decoding page `index` at `width`, whatever its slot holds now.
+    fn decode_task(&mut self, index: usize, width: u32) -> Task<Message> {
+        if let Some(a) = self.asked.get_mut(index) {
+            *a = width;
+        }
         let client = self.client.clone();
         let path = self.paths[index].clone();
         let cache = self.page_cache(index);
-        let width = (self.decode_width as f32 * self.zoom.max(1.0)) as u32;
         let generation = self.generation;
         let archive = self.archive.clone();
         Task::perform(
@@ -391,6 +465,45 @@ impl State {
             },
             move |r| Message::Reader(Msg::PageLoaded(generation, index, r)),
         )
+    }
+
+    /// After a zoom change in the paged modes: re-decode the pages around the current one at
+    /// the new size. The old picture stays up until the sharper one is ready.
+    fn sharpen(&mut self) -> Task<Message> {
+        if !self.mode.is_paged() || self.slots.is_empty() {
+            return Task::none();
+        }
+        let want = self.want_width();
+        let lo = self.current.saturating_sub(1);
+        let hi = (self.current + 2).min(self.slots.len());
+        let order = std::iter::once(self.current).chain(self.current + 1..hi).chain(lo..self.current);
+        let mut tasks = Vec::new();
+        for i in order.collect::<Vec<_>>() {
+            let Slot::Ready(p) = &self.slots[i] else { continue };
+            let asked = self.asked.get(i).copied().unwrap_or(0);
+            if needs_redecode(asked, p.width, want) {
+                tasks.push(self.decode_task(i, want));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn set_zoom(&mut self, zoom: f32) -> Task<Message> {
+        self.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        if self.zoom <= 1.0 {
+            self.panning = false;
+        }
+        self.sharpen()
+    }
+
+    fn load(&mut self, index: usize) -> Task<Message> {
+        let Some(slot) = self.slots.get_mut(index) else { return Task::none() };
+        if !matches!(slot, Slot::Pending | Slot::Evicted { .. }) {
+            return Task::none();
+        }
+        *slot = Slot::Loading;
+        let width = self.want_width();
+        self.decode_task(index, width)
     }
 
     /// Fetch pages around the current one and drop decoded pages far away.
@@ -408,7 +521,9 @@ impl State {
         let last = (self.current + PREFETCH + 1).min(self.slots.len());
         // Current page first, then ahead, then the one behind.
         let order = std::iter::once(self.current).chain(self.current + 1..last).chain(first..self.current);
-        Task::batch(order.collect::<Vec<_>>().into_iter().map(|i| self.load(i)))
+        let loads: Vec<_> = order.collect::<Vec<_>>().into_iter().map(|i| self.load(i)).collect();
+        // Zoomed in: pages decoded before the zoom changed get a sharper copy too.
+        Task::batch(loads.into_iter().chain([self.sharpen()]))
     }
 
     /// Save progress when leaving this chapter, and drop its download if the Profile asked for that.
@@ -464,6 +579,11 @@ impl State {
     /// Top of page `index` in the strip, and the strip's whole height.
     fn page_top(&self, index: usize, width: f32) -> f32 {
         self.slots[..index.min(self.slots.len())].iter().map(|sl| self.page_height(sl, width) + self.gap()).sum()
+    }
+
+    /// The page under strip position `y`; counts the gaps between pages like [`Self::page_top`].
+    fn page_at(&self, y: f32, width: f32) -> usize {
+        page_index_at(self.slots.iter().map(|sl| self.page_height(sl, width)), self.gap(), y)
     }
 
     fn strip_height(&self, width: f32) -> f32 {
@@ -624,6 +744,53 @@ fn decode_width(mode: ReadingMode, window: Size, width_pct: f32) -> u32 {
     (w * 1.25).clamp(600.0, 3000.0) as u32
 }
 
+/// A chapter's page paths from the runner (introducing the manga and refreshing its chapter
+/// list if needed). The page count is remembered on disk so the chapter can still be read from
+/// the page cache when offline.
+async fn list_online(
+    runner: crate::runner_handle::RunnerHandle,
+    source: i64,
+    url: String,
+    title: String,
+    chapter_url: String,
+    list_file: PathBuf,
+) -> Result<(Vec<String>, Client), String> {
+    let c = runner.client().await?;
+    let m = c.resolve_manga(source, &url, &title).await.map_err(|e| e.to_string())?;
+    let (_, mut chapters) = c.fetch_manga(m.id, false, false).await.map_err(|e| e.to_string())?;
+    if !chapters.iter().any(|ch| ch.url == chapter_url) {
+        chapters = c.fetch_manga(m.id, false, true).await.map_err(|e| e.to_string())?.1;
+    }
+    let ch = chapters.iter().find(|ch| ch.url == chapter_url).ok_or("this chapter is no longer on the Source")?;
+    let pages = c.chapter_pages(ch.id).await.map_err(|e| e.to_string())?;
+    pages::write_atomic(&list_file, pages.len().to_string().as_bytes()).await;
+    Ok((pages, c))
+}
+
+/// Whether a ready page decoded for width `asked` (coming out `actual` wide) should be decoded
+/// again for width `want`: larger only if the image had more pixels than were kept, smaller
+/// once it is well past what's needed (to free memory).
+fn needs_redecode(asked: u32, actual: u32, want: u32) -> bool {
+    let (asked, want) = (asked.max(1) as f32, want as f32);
+    let has_more = actual as f32 >= asked * 0.98;
+    (want > asked * 1.2 && has_more) || want * 1.6 < asked
+}
+
+/// Index of the page whose span (its height plus the gap after it) contains `y`; the last page
+/// for anything past the end.
+fn page_index_at(heights: impl IntoIterator<Item = f32>, gap: f32, y: f32) -> usize {
+    let mut bottom = 0.0;
+    let mut page = 0;
+    for (i, h) in heights.into_iter().enumerate() {
+        bottom += h + gap;
+        page = i;
+        if bottom > y {
+            break;
+        }
+    }
+    page
+}
+
 fn rand_generation() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
 }
@@ -642,6 +809,7 @@ impl App {
                 match result {
                     Ok((paths, client)) => {
                         state.slots = paths.iter().map(|_| Slot::Pending).collect();
+                        state.asked = vec![0; paths.len()];
                         if state.local.is_some() {
                             let _ = s.store.set_local_pages(state.chapter.id, paths.len() as i64);
                         } else if !paths.is_empty() {
@@ -663,7 +831,7 @@ impl App {
                         let saved = if state.chapter.read { 0 } else { state.chapter.last_page_read.max(0) as usize };
                         state.current = state.start_page.take().unwrap_or(saved).min(state.slots.len() - 1);
                         state.progress = state.current as f32;
-                        let load = state.window_around();
+                        let load = Task::batch([state.window_around(), state.preload_next(s)]);
                         if !state.mode.is_paged() && state.current > 0 {
                             // Jump the strip to where the person left off once heights are estimated.
                             let y = state.page_top(state.current, state.strip_width(window));
@@ -690,10 +858,12 @@ impl App {
                     return Task::none();
                 }
                 if let Some(slot) = state.slots.get_mut(i) {
-                    *slot = match result {
-                        Ok(p) => Slot::Ready(p),
-                        Err(e) => Slot::Failed(e),
-                    };
+                    match result {
+                        Ok(p) => *slot = Slot::Ready(p),
+                        // A sharper re-decode that failed: keep the page already shown.
+                        Err(e) if matches!(slot, Slot::Ready(_)) => tracing::debug!("re-decoding page {i} failed: {e}"),
+                        Err(e) => *slot = Slot::Failed(e),
+                    }
                 }
             }
             Msg::Next => return self.turn(1),
@@ -707,8 +877,7 @@ impl App {
                 if ctrl {
                     // Ctrl + wheel / pinch: zoom (paged) or page width (scrolling).
                     if state.mode.is_paged() {
-                        state.zoom = (state.zoom + dy.signum() * 0.1).clamp(0.5, 3.0);
-                        return Task::none();
+                        return state.set_zoom(state.zoom + dy.signum() * 0.1);
                     }
                     let pct = state.width_pct + dy.signum() * 5.0;
                     let keep = state.set_width(pct, window, &s.store);
@@ -737,15 +906,7 @@ impl App {
                     state.restore = None;
                 }
                 state.progress = state.progress_at(state.strip_offset, state.viewport_h, width);
-                let mut y = 0.0;
-                let mut page = 0;
-                for (i, slot) in state.slots.iter().enumerate() {
-                    y += state.page_height(slot, width);
-                    page = i;
-                    if y > top {
-                        break;
-                    }
-                }
+                let page = state.page_at(top, width);
                 let at_end = viewport.relative_offset().y >= 0.999;
                 if at_end {
                     state.finished = true;
@@ -753,7 +914,7 @@ impl App {
                 if page != state.current {
                     state.current = page;
                     state.save_progress(&s.store);
-                    return state.window_around();
+                    return Task::batch([state.window_around(), state.preload_next(s)]);
                 }
             }
             Msg::Mode(mode) => {
@@ -777,8 +938,39 @@ impl App {
                 return state.window_around();
             }
             Msg::Width(pct) => return state.set_width(pct, window, &s.store),
+            // Released the slider: re-decode at the new width (scrolling) or zoom (paged).
+            Msg::WidthDone if state.mode.is_paged() => return state.sharpen(),
             Msg::WidthDone => return state.redecode_if_needed(window),
-            Msg::Zoom(pct) => state.zoom = (pct / 100.0).clamp(0.5, 3.0),
+            // While the zoom slider moves, only the display scales; WidthDone sharpens.
+            Msg::Zoom(pct) => {
+                state.zoom = (pct / 100.0).clamp(ZOOM_MIN, ZOOM_MAX);
+                if pct / 100.0 == 1.0 {
+                    return state.set_zoom(1.0);
+                }
+            }
+            Msg::Preloaded(generation, chapter, result, client) => {
+                if generation != state.generation || !state.preload.as_ref().is_some_and(|p| p.chapter_id == chapter) {
+                    return Task::none();
+                }
+                match result {
+                    Ok(paths) => state.preload = Some(Preload { chapter_id: chapter, listed: Some((paths, client)) }),
+                    Err(e) => {
+                        // Not worth a message: opening the chapter will try again and say why.
+                        tracing::debug!("preloading the next chapter failed: {e}");
+                        state.preload = None;
+                    }
+                }
+            }
+            Msg::PanStart if state.mode.is_paged() && state.zoom > 1.0 => state.panning = true,
+            Msg::PanStart => {}
+            Msg::PanMove(at) => {
+                let from = std::mem::replace(&mut state.pointer, at);
+                if state.panning {
+                    let (dx, dy) = (from.x - at.x, from.y - at.y);
+                    return operation::scroll_by(state.pan.clone(), scrollable::AbsoluteOffset { x: dx, y: dy });
+                }
+            }
+            Msg::PanEnd => state.panning = false,
             Msg::ToggleBookmark => {
                 if state.slots.is_empty() {
                     return Task::none();
@@ -806,7 +998,7 @@ impl App {
                     let page = ((v.ceil() as usize).max(1) - 1).min(n - 1);
                     if page != state.current {
                         state.current = page;
-                        return state.window_around();
+                        return Task::batch([state.window_around(), state.preload_next(s)]);
                     }
                     return Task::none();
                 }
@@ -909,7 +1101,13 @@ impl App {
         }
         state.current = next as usize;
         state.save_progress(&s.store);
-        state.window_around()
+        let mut tasks = vec![state.window_around(), state.preload_next(s)];
+        if state.zoom > 1.0 {
+            // A new page starts at its top, on the side reading starts from.
+            let x = if state.mode == ReadingMode::RightToLeft { 1.0 } else { 0.0 };
+            tasks.push(operation::snap_to(state.pan.clone(), scrollable::RelativeOffset { x, y: 0.0 }));
+        }
+        Task::batch(tasks)
     }
 
     fn switch_chapter(&mut self, newer: bool) -> Task<Message> {
@@ -932,12 +1130,22 @@ impl App {
         let Screen::Reader(old) = std::mem::replace(&mut self.screen, Screen::Library(Default::default())) else {
             unreachable!()
         };
+        let mut old = old;
+        // Listed ahead of time near the end of the last chapter: open it straight away.
+        let preloaded = if s.store.download_path(target).ok().flatten().is_none() { old.take_preloaded(target) } else { None };
         let (mut new, task) = match old.local {
             Some(l) => State::open_local(&l.series, target, l.back, s, window),
             None => {
                 let mut manga = old.manga;
                 manga.chapters = s.store.chapters_shown(manga.entry.id).unwrap_or_default();
-                State::open(manga, target, old.mode, s, window)
+                match preloaded {
+                    Some(listed) => {
+                        let new = State::shell(manga, target, old.mode, s, window);
+                        let generation = new.generation;
+                        (new, Task::done(Message::Reader(Msg::Listed(generation, Ok(listed)))))
+                    }
+                    None => State::open(manga, target, old.mode, s, window),
+                }
             }
         };
         new.zoom = old.zoom;
@@ -963,12 +1171,10 @@ impl App {
             }
             keyboard::Key::Character("f") => return self.update_reader(Msg::ToggleFullscreen),
             keyboard::Key::Character("=") | keyboard::Key::Character("+") if mods.control() && paged => {
-                state.zoom = (state.zoom + 0.1).min(3.0);
+                return state.set_zoom(state.zoom + 0.1);
             }
-            keyboard::Key::Character("-") if mods.control() && paged => {
-                state.zoom = (state.zoom - 0.1).max(0.5);
-            }
-            keyboard::Key::Character("0") if mods.control() && paged => state.zoom = 1.0,
+            keyboard::Key::Character("-") if mods.control() && paged => return state.set_zoom(state.zoom - 0.1),
+            keyboard::Key::Character("0") if mods.control() && paged => return state.set_zoom(1.0),
             keyboard::Key::Character("=") | keyboard::Key::Character("+") if mods.control() => {
                 let pct = state.width_pct + 5.0;
                 return Task::batch([self.update_reader(Msg::Width(pct)), self.update_reader(Msg::WidthDone)]);
@@ -1345,6 +1551,7 @@ fn paged<'a>(state: &'a State, window: Size) -> Element<'a, Message> {
                     .align_x(Alignment::Center),
             )
             .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
+            .id(state.pan.clone())
             .height(Length::Fill)
             .into()
         }
@@ -1357,8 +1564,19 @@ fn paged<'a>(state: &'a State, window: Size) -> Element<'a, Message> {
         mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Message::Reader(left)),
         mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Message::Reader(right)),
     ];
-    let layers = if state.zoom <= 1.0 { stack![page, zones] } else { stack![page] };
-    mouse_area(layers).on_scroll(|d| Message::Reader(Msg::Wheel(d))).into()
+    let zoomed = state.zoom > 1.0;
+    let layers = if zoomed { stack![page] } else { stack![page, zones] };
+    let area = mouse_area(layers).on_scroll(|d| Message::Reader(Msg::Wheel(d)));
+    if !zoomed {
+        return area.into();
+    }
+    // Zoomed in: drag the page to pan around it.
+    area.on_press(Message::Reader(Msg::PanStart))
+        .on_release(Message::Reader(Msg::PanEnd))
+        .on_exit(Message::Reader(Msg::PanEnd))
+        .on_move(|p| Message::Reader(Msg::PanMove(p)))
+        .interaction(if state.panning { iced::mouse::Interaction::Grabbing } else { iced::mouse::Interaction::Grab })
+        .into()
 }
 
 fn strip<'a>(state: &'a State, window: Size) -> Element<'a, Message> {
@@ -1399,4 +1617,37 @@ fn strip<'a>(state: &'a State, window: Size) -> Element<'a, Message> {
 
 fn local_mode_key(series: &str) -> String {
     format!("local_mode:{series}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_under_a_scroll_position_counts_gaps() {
+        // Three 1000 px pages with 12 px gaps: page 1 spans 1012..2024.
+        let h = [1000.0, 1000.0, 1000.0];
+        assert_eq!(page_index_at(h, 12.0, 0.0), 0);
+        assert_eq!(page_index_at(h, 12.0, 1011.0), 0);
+        assert_eq!(page_index_at(h, 12.0, 1012.0), 1);
+        assert_eq!(page_index_at(h, 12.0, 2023.0), 1);
+        assert_eq!(page_index_at(h, 12.0, 2030.0), 2);
+        assert_eq!(page_index_at(h, 12.0, 99_999.0), 2);
+        // Ignoring the gaps would move to page 2 too early: 2010 is still inside page 1.
+        assert_eq!(page_index_at(h, 0.0, 2010.0), 2);
+        assert_eq!(page_index_at(h, 12.0, 2010.0), 1);
+    }
+
+    #[test]
+    fn redecodes_only_when_it_helps() {
+        // Zooming in on a big image: sharper copy.
+        assert!(needs_redecode(2000, 2000, 3000));
+        // The image is only 1200 px wide: decoding larger gains nothing.
+        assert!(!needs_redecode(2000, 1200, 3000));
+        // Small steps don't re-decode.
+        assert!(!needs_redecode(2000, 2000, 2200));
+        // Zoomed back out a lot: smaller copy to save memory.
+        assert!(needs_redecode(4096, 4096, 2000));
+        assert!(!needs_redecode(2000, 2000, 2000));
+    }
 }

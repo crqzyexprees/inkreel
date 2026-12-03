@@ -475,6 +475,12 @@ impl App {
                     }
                 }
             }
+            // Paged zoom, like moving the slider and letting go.
+            "zoom" => {
+                let pct = arg.parse().unwrap_or(100.0);
+                let t = self.update_reader(reader::Msg::Zoom(pct));
+                Task::batch([t, self.update_reader(reader::Msg::WidthDone)])
+            }
             "bookmark" => {
                 ap_wait(self, Wait::Pages);
                 self.update_reader(reader::Msg::ToggleBookmark)
