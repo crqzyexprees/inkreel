@@ -110,7 +110,7 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
     }
     if !state.resume.is_empty() {
         let cards = state.resume.iter().map(|r| resume_card(s, fx, r));
-        page = page.push(section("Continue reading", None, shelf(row(cards).spacing(16))));
+        page = page.push(section("Continue reading", Some(Tab::History), shelf(row(cards).spacing(16))));
     }
     if !state.fresh.is_empty() {
         let cards = state.fresh.iter().map(|m| {

@@ -62,6 +62,19 @@ pub struct ChapterInfo {
     pub source_order: i64,
 }
 
+/// One line of the History screen: a manga and the chapter of it read most recently.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryEntry {
+    pub manga_id: i64,
+    pub title: String,
+    /// The chapter read last; `None` if it's no longer in the chapter list.
+    pub chapter: Option<ChapterInfo>,
+    /// The chapter's url as stored in the history (kept when the chapter itself is gone).
+    pub chapter_url: String,
+    /// When it was read (epoch millis).
+    pub last_read: i64,
+}
+
 /// Manga details as reported by a Source (used when adding/updating from the runner).
 #[derive(Clone, Debug, Default)]
 pub struct MangaDetails {
@@ -514,6 +527,51 @@ impl ProfileStore {
         Ok(())
     }
 
+    /// Reading history, newest first: one entry per manga, for the chapter read most recently
+    /// (like Mihon's History). Entries removed from History (`last_read` = 0) are left out.
+    pub fn history(&self, limit: i64) -> Result<Vec<HistoryEntry>> {
+        // SQLite fills the bare columns from the row that has the MAX().
+        let mut stmt = self.db.prepare(
+            "SELECT h.manga_id, m.title, h.chapter_url, MAX(h.last_read) AS t,
+                    c.id, c.manga_id, c.url, c.name, c.scanlator, c.read, c.bookmark, c.last_page_read,
+                    c.date_upload, c.chapter_number, c.source_order
+             FROM history h
+             JOIN manga m ON m.id = h.manga_id
+             LEFT JOIN chapter c ON c.manga_id = h.manga_id AND c.url = h.chapter_url
+             WHERE h.last_read > 0
+             GROUP BY h.manga_id
+             ORDER BY t DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| {
+            let chapter = match r.get::<_, Option<i64>>(4)? {
+                Some(id) => Some(ChapterInfo {
+                    id,
+                    manga_id: r.get(5)?,
+                    url: r.get(6)?,
+                    name: r.get(7)?,
+                    scanlator: r.get(8)?,
+                    read: r.get(9)?,
+                    bookmark: r.get(10)?,
+                    last_page_read: r.get(11)?,
+                    date_upload: r.get(12)?,
+                    chapter_number: r.get(13)?,
+                    source_order: r.get(14)?,
+                }),
+                None => None,
+            };
+            Ok(HistoryEntry { manga_id: r.get(0)?, title: r.get(1)?, chapter_url: r.get(2)?, last_read: r.get(3)?, chapter })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Take a manga off the History screen. Like Mihon, this resets when it was read rather
+    /// than deleting the rows, so its Reading Time stays in Stats.
+    pub fn remove_from_history(&self, manga_id: i64) -> Result<()> {
+        self.db.execute("UPDATE history SET last_read = 0 WHERE manga_id = ?1", [manga_id])?;
+        Ok(())
+    }
+
     /// Total Reading Time per manga (millis), most-read first. Includes manga no longer in the Library.
     pub fn reading_time_by_manga(&self) -> Result<Vec<(i64, String, i64)>> {
         let mut stmt = self.db.prepare(
@@ -536,7 +594,7 @@ impl ProfileStore {
     /// Recently read manga (history), newest first.
     pub fn recent(&self, limit: i64) -> Result<Vec<(LibraryEntry, i64)>> {
         let sql = format!(
-            "{} WHERE EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id)
+            "{} WHERE EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id AND h.last_read > 0)
              ORDER BY (SELECT MAX(last_read) FROM history h WHERE h.manga_id = m.id) DESC LIMIT ?1",
             library_select()
         );
@@ -656,6 +714,54 @@ pub fn safe_name(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::{Profiles, library::MangaDetails};
+
+    #[test]
+    fn history_newest_first_one_per_manga() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path().join("data"));
+        let p = Profiles::open(data.clone()).unwrap().create("A", None).unwrap();
+        let store = ProfileStore::open(&data, p.id).unwrap();
+        let manga = |url: &str| {
+            store.upsert_manga(&MangaDetails { source: 1, url: url.into(), title: url.into(), ..Default::default() }).unwrap()
+        };
+        let (a, b) = (manga("/a"), manga("/b"));
+        let ch = |url: &str, order| SourceChapter {
+            url: url.into(),
+            name: url.into(),
+            scanlator: None,
+            date_upload: 0,
+            chapter_number: 0.0,
+            source_order: order,
+        };
+        store.sync_chapters(a, &[ch("a2", 0), ch("a1", 1)]).unwrap();
+        store.sync_chapters(b, &[ch("b1", 0)]).unwrap();
+        let set = |m: i64, url: &str, t: i64| {
+            store
+                .db
+                .execute(
+                    "INSERT OR REPLACE INTO history (manga_id, chapter_url, last_read, read_duration) VALUES (?1, ?2, ?3, 1000)",
+                    params![m, url, t],
+                )
+                .unwrap();
+        };
+        set(a, "a1", 100);
+        set(a, "a2", 300);
+        set(b, "b1", 200);
+        set(b, "gone", 50);
+        let h = store.history(10).unwrap();
+        let got: Vec<(i64, &str, i64)> = h.iter().map(|e| (e.manga_id, e.chapter_url.as_str(), e.last_read)).collect();
+        assert_eq!(got, [(a, "a2", 300), (b, "b1", 200)]);
+        assert_eq!(h[0].chapter.as_ref().map(|c| c.name.as_str()), Some("a2"));
+        assert_eq!(store.history(1).unwrap().len(), 1);
+
+        store.remove_from_history(a).unwrap();
+        let got: Vec<i64> = store.history(10).unwrap().iter().map(|e| e.manga_id).collect();
+        assert_eq!(got, [b]);
+        assert!(store.recent(10).unwrap().iter().all(|(e, _)| e.id != a), "gone from Continue reading too");
+        // Reading Time survives the removal.
+        let time = store.reading_time_by_manga().unwrap();
+        assert_eq!(time.iter().find(|t| t.0 == a).map(|t| t.2), Some(2000));
+    }
 
     #[test]
     fn page_bookmarks_and_page_counts() {

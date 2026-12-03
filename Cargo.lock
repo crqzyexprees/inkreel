@@ -2769,6 +2769,7 @@ name = "inkreel"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "compress-tools",
  "flate2",
  "hex",

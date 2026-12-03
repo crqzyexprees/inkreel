@@ -121,7 +121,12 @@ impl App {
                 }
             }
             Screen::Migrate(m) => m.search.found(generation, source, result),
-            _ => {}
+            // A Browse left for another tab keeps filling in.
+            _ => {
+                if let Some(g) = self.session.as_mut().and_then(|s| s.browse_view.as_mut()).and_then(|b| b.global.as_mut()) {
+                    g.found(generation, source, result);
+                }
+            }
         }
     }
 }

@@ -268,6 +268,12 @@ impl App {
                 let back = std::mem::replace(&mut state.back, Box::new(Screen::Library(Default::default())));
                 s.reload_library();
                 self.screen = *back;
+                // What was read meanwhile shows up where we came back to.
+                match &mut self.screen {
+                    Screen::History(h) => h.reload(&s.store),
+                    Screen::Home(h) => *h = crate::screens::home::State::load(&s.store, &s.library),
+                    _ => {}
+                }
             }
             Msg::ToggleLibrary => {
                 let fav = !state.entry.favorite;

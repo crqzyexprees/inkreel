@@ -433,6 +433,8 @@ impl App {
                     "stats" => Tab::Stats,
                     "local" => Tab::Local,
                     "settings" => Tab::Settings,
+                    "history" => Tab::History,
+                    "downloads" => Tab::Downloads,
                     _ => Tab::Library,
                 };
                 self.navigate(tab)

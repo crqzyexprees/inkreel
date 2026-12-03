@@ -84,6 +84,10 @@ pub struct Session {
     pub novel: Option<crate::novel::Open>,
     /// The Library's filters (saved per Profile).
     pub library_filters: crate::screens::library::Filters,
+    /// The Library and Browse as last left (category, sort, search, open Source, results),
+    /// restored when their tab is opened again.
+    pub library_view: Option<library::State>,
+    pub browse_view: Option<browse::State>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,12 +140,14 @@ pub enum Screen {
     /// The novel reader inside this window (embedded mode), or why a novel couldn't open.
     Novel(crate::novel::State),
     Downloads(crate::screens::downloads::State),
+    History(crate::screens::history::State),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Home,
     Library,
+    History,
     Local,
     Browse,
     Extensions,
@@ -153,7 +159,7 @@ pub enum Tab {
 
 impl Tab {
     /// Tabs shown in the top bar, in order (Home is reached through the wordmark).
-    pub const BAR: [Tab; 6] = [Tab::Library, Tab::Local, Tab::Browse, Tab::Extensions, Tab::Stats, Tab::Settings];
+    pub const BAR: [Tab; 7] = [Tab::Library, Tab::History, Tab::Local, Tab::Browse, Tab::Extensions, Tab::Stats, Tab::Settings];
 
     pub fn index(self) -> Option<usize> {
         Self::BAR.iter().position(|t| *t == self)
@@ -163,6 +169,7 @@ impl Tab {
         match self {
             Tab::Home => "Home",
             Tab::Library => "Library",
+            Tab::History => "History",
             Tab::Local => "Local",
             Tab::Browse => "Browse",
             Tab::Extensions => "Extensions",
@@ -210,6 +217,7 @@ pub enum Message {
     Migrate(migrate::Msg),
     SourceSettings(source_settings::Msg),
     Novel(crate::novel::Msg),
+    History(crate::screens::history::Msg),
     /// Search-all-sources results: (search generation, source, result).
     Found(u64, i64, Result<Vec<inkreel_runner::RunnerManga>, String>),
 }
@@ -253,6 +261,7 @@ impl Message {
             Message::Found(..) => "Found",
             Message::SourceSettings(_) => "SourceSettings",
             Message::Novel(_) => "Novel",
+            Message::History(_) => "History",
         }
     }
 }
@@ -322,6 +331,7 @@ impl App {
                 iced::Event::Keyboard(keyboard::Event::KeyPressed { .. } | keyboard::Event::KeyReleased { .. })
                 | iced::Event::Window(window::Event::Unfocused)
                 | iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. })
+                | iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Back))
                 | iced::Event::Window(window::Event::Resized(_))
                 | iced::Event::Window(window::Event::Opened { .. }) => Some(Message::Event(e, id)),
                 _ => None,
@@ -389,6 +399,7 @@ impl App {
             Screen::SourceSettings(st) => (11, st.source),
             Screen::Novel(_) => (12, 0),
             Screen::Downloads(_) => (13, 0),
+            Screen::History(_) => (14, 0),
         }
     }
 
@@ -434,6 +445,8 @@ impl App {
             downloads: Default::default(),
             novel: None,
             library_filters: Default::default(),
+            library_view: None,
+            browse_view: None,
         };
         session.library_filters = crate::screens::library::Filters::load(&session.store);
         session.source_lang = session.store.setting(browse::LANG_KEY).ok().flatten().unwrap_or_else(|| "en".into());
@@ -658,6 +671,7 @@ impl App {
             Message::Local(msg) => self.update_local(msg),
             Message::Update(msg) => self.update_library_update(msg),
             Message::Novel(msg) => self.update_novel(msg),
+            Message::History(msg) => self.update_history(msg),
         }
     }
 
@@ -706,8 +720,16 @@ impl App {
                         return self.update_profiles(profiles::Msg::ShowUnlock);
                     }
                 }
+                if modifiers.alt() && key.as_ref() == keyboard::Key::Named(keyboard::key::Named::ArrowLeft) {
+                    return self.go_back();
+                }
+                if modifiers.command() && key.as_ref() == keyboard::Key::Character("f") {
+                    return self.focus_search();
+                }
                 Task::none()
             }
+            // The mouse's Back button.
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Back)) => self.go_back(),
             iced::Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) => {
                 if let Screen::Reader(_) = self.screen {
                     return self.update_reader(reader::Msg::KeyUp(key));
@@ -726,6 +748,29 @@ impl App {
             }
             _ => Task::none(),
         }
+    }
+
+    /// Alt+Left / the mouse's Back button: what the screen's "← Back" button does.
+    fn go_back(&mut self) -> Task<Message> {
+        match &self.screen {
+            Screen::Manga(_) => self.update_manga(manga::Msg::Back),
+            Screen::SourceSettings(_) => self.update_source_settings(source_settings::Msg::Back),
+            Screen::Migrate(_) => self.update_migrate(migrate::Msg::Back),
+            Screen::Downloads(_) => self.update_downloads(crate::downloads::Msg::Back),
+            Screen::Reader(_) => self.update_reader(reader::Msg::Back),
+            _ => Task::none(),
+        }
+    }
+
+    /// Ctrl+F: put the cursor in the screen's search box, with its text selected.
+    fn focus_search(&self) -> Task<Message> {
+        let id = match &self.screen {
+            Screen::Library(_) => library::SEARCH_ID,
+            Screen::Browse(b) if b.source.is_some() => browse::SOURCE_SEARCH_ID,
+            Screen::Browse(_) => browse::GLOBAL_SEARCH_ID,
+            _ => return Task::none(),
+        };
+        Task::batch([iced::widget::operation::focus(id), iced::widget::operation::select_all(id)])
     }
 
     /// In the full-screen reader, controls show while the mouse is moving (like a video player).
@@ -751,7 +796,12 @@ impl App {
             let _ = self.update_novel(crate::novel::Msg::Back);
         }
         let fullscreen = if self.fullscreen { self.set_fullscreen(false) } else { Task::none() };
-        let Some(s) = &mut self.session else { return fullscreen };
+        let left = std::mem::replace(&mut self.screen, Screen::Library(Default::default()));
+        let Some(s) = &mut self.session else {
+            self.screen = left;
+            return fullscreen;
+        };
+        s.keep_tab_states(left);
         if tab != Tab::Browse {
             s.forget_runner_covers();
         }
@@ -763,12 +813,17 @@ impl App {
             }
             Tab::Library => {
                 s.reload_library();
-                self.screen = Screen::Library(library::State::default());
+                self.screen = Screen::Library(s.library_view.take().unwrap_or_default());
                 Task::none()
             }
             Tab::Browse => {
-                self.screen = Screen::Browse(browse::State::default());
-                Task::none()
+                let mut st = s.browse_view.take().unwrap_or_default();
+                // A list that was still loading when it was left (inside a manga page, where its
+                // results couldn't be kept) is asked for again.
+                let reload = st.loading && st.results.is_empty() && st.source.is_some();
+                st.loading = false;
+                self.screen = Screen::Browse(st);
+                if reload { Task::done(Message::Browse(browse::Msg::Reload)) } else { Task::none() }
             }
             Tab::Local => {
                 let mut st = local::State::default();
@@ -793,6 +848,10 @@ impl App {
                 self.screen = Screen::Downloads(Default::default());
                 Task::none()
             }
+            Tab::History => {
+                self.screen = Screen::History(crate::screens::history::State::load(&s.store));
+                Task::none()
+            }
         };
         Task::batch([fullscreen, task])
     }
@@ -808,6 +867,7 @@ impl App {
             Screen::Stats(_) => Tab::Stats,
             Screen::Settings(_) => Tab::Settings,
             Screen::Downloads(_) => Tab::Downloads,
+            Screen::History(_) => Tab::History,
             Screen::SourceSettings(st) => st.from,
             // The embedded novel reader has the whole window.
             Screen::Novel(n) if n.error.is_some() => Tab::Local,
@@ -912,6 +972,7 @@ impl App {
             (Screen::SourceSettings(state), Some(s)) => source_settings::view(state, s),
             (Screen::Novel(state), Some(_)) => crate::novel::view(state),
             (Screen::Downloads(state), Some(s)) => crate::screens::downloads::view(state, s),
+            (Screen::History(state), Some(s)) => crate::screens::history::view(state, s, &self.fx),
         };
         // New screens fade up into place.
         let p = self.fx.screen_progress(Instant::now());
@@ -1177,6 +1238,33 @@ impl Session {
             if let CoverKey::Icon(h) = icon_key(url) {
                 self.icon_urls.entry(h).or_insert_with(|| url.to_owned());
             }
+        }
+    }
+
+    /// Keep the Library's and Browse's state from a screen being left for another tab: the
+    /// screen itself, or the one a manga page (or Migrate, Source settings…) would go back to.
+    pub fn keep_tab_states(&mut self, left: Screen) {
+        let mut next = Some(left);
+        while let Some(screen) = next.take() {
+            next = match screen {
+                Screen::Library(st) => {
+                    self.library_view = Some(st);
+                    None
+                }
+                Screen::Browse(st) => {
+                    self.browse_view = Some(st);
+                    None
+                }
+                Screen::Manga(m) => Some(*m.back),
+                Screen::Migrate(m) => Some(*m.back),
+                Screen::SourceSettings(st) => Some(*st.back),
+                Screen::Downloads(d) => d.back.map(|b| *b),
+                Screen::Reader(r) => Some(match r.local {
+                    Some(l) => *l.back,
+                    None => Screen::Manga(r.manga),
+                }),
+                _ => None,
+            };
         }
     }
 

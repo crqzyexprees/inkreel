@@ -56,6 +56,37 @@ impl Default for State {
     }
 }
 
+impl State {
+    fn loaded(&mut self, page: u32, result: Result<MangaPage, String>) {
+        if page != self.page {
+            return;
+        }
+        self.loading = false;
+        match result {
+            Ok(p) => {
+                self.has_next = p.has_next_page;
+                self.results.extend(p.mangas);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn filters_loaded(&mut self, source: i64, result: Result<FilterList, String>) {
+        if self.source != Some(source) {
+            return;
+        }
+        match result {
+            // Don't throw away filters the person is setting.
+            Ok(list) if self.filters.as_ref().is_none_or(|f| f.active() == 0) => {
+                self.filter_error = None;
+                self.filters = (!list.is_empty()).then_some(list);
+            }
+            Ok(_) => {}
+            Err(e) => self.filter_error = Some(e),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Msg {
     PickSource(i64),
@@ -105,6 +136,10 @@ impl std::fmt::Display for Indexed {
         f.write_str(&self.1)
     }
 }
+
+/// Search boxes Ctrl+F focuses: the open Source's, or "Search all sources" on the Source list.
+pub const SOURCE_SEARCH_ID: &str = "browse-source-search";
+pub const GLOBAL_SEARCH_ID: &str = "browse-global-search";
 
 /// Profile setting: the language Browse and Extensions show ("" = all).
 pub const LANG_KEY: &str = "source_lang";
@@ -224,6 +259,17 @@ impl App {
             }
             return self.open_source_settings(list, *id);
         }
+        // Results for a Browse left for another tab: kept for when it is opened again.
+        if !matches!(self.screen, Screen::Browse(_)) {
+            if let Some(state) = self.session.as_mut().and_then(|s| s.browse_view.as_mut()) {
+                match msg {
+                    Msg::Loaded(page, result) => state.loaded(page, result),
+                    Msg::FiltersLoaded(source, result) => state.filters_loaded(source, result),
+                    _ => {}
+                }
+            }
+            return Task::none();
+        }
         let (Screen::Browse(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
         match msg {
             Msg::Settings(_) => {}
@@ -234,20 +280,7 @@ impl App {
                 }
                 return Task::batch(tasks);
             }
-            Msg::FiltersLoaded(source, result) => {
-                if state.source != Some(source) {
-                    return Task::none();
-                }
-                match result {
-                    // Don't throw away filters the person is setting.
-                    Ok(list) if state.filters.as_ref().is_none_or(|f| f.active() == 0) => {
-                        state.filter_error = None;
-                        state.filters = (!list.is_empty()).then_some(list);
-                    }
-                    Ok(_) => {}
-                    Err(e) => state.filter_error = Some(e),
-                }
-            }
+            Msg::FiltersLoaded(source, result) => state.filters_loaded(source, result),
             Msg::ToggleFilters => state.filters_open = !state.filters_open,
             Msg::Expand(i) => {
                 if !state.expanded.remove(&i) {
@@ -326,19 +359,7 @@ impl App {
                     return fetch(state, s, next);
                 }
             }
-            Msg::Loaded(page, result) => {
-                if page != state.page {
-                    return Task::none();
-                }
-                state.loading = false;
-                match result {
-                    Ok(p) => {
-                        state.has_next = p.has_next_page;
-                        state.results.extend(p.mangas);
-                    }
-                    Err(e) => state.error = Some(e),
-                }
-            }
+            Msg::Loaded(page, result) => state.loaded(page, result),
             Msg::Open(runner_id) => {
                 let Some(m) = state.results.iter().find(|m| m.id == runner_id).cloned() else { return Task::none() };
                 return self.open_found(m);
@@ -515,6 +536,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
     let choices = lang_choices(s.sources.iter().map(|x| x.lang.as_str()));
     let search_all = row![
         ui::text_input("Search all sources for a title…", &state.global_query)
+            .id(GLOBAL_SEARCH_ID)
             .on_input(|v| Message::Browse(Msg::GlobalQuery(v)))
             .on_submit(Message::Browse(Msg::GlobalSearch))
             .size(16)
@@ -587,6 +609,7 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
         tabs,
         space().width(Length::Fill),
         ui::text_input("Search this Source", &state.query)
+            .id(SOURCE_SEARCH_ID)
             .on_input(|v| Message::Browse(Msg::Query(v)))
             .on_submit(Message::Browse(Msg::Search))
             .width(260),

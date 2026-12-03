@@ -29,6 +29,9 @@ pub enum Sort {
     Added,
 }
 
+/// The search box (Ctrl+F focuses it).
+pub const SEARCH_ID: &str = "library-search";
+
 /// Profile setting holding the Library filters, like `unread=1,downloaded=-1`.
 pub const FILTER_KEY: &str = "library_filter";
 
@@ -209,7 +212,7 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
     let header = row![
         ui::heading("Library"),
         space().width(Length::Fill),
-        ui::text_input("Search Library", &state.search).on_input(|v| Message::Library(Msg::Search(v))).width(260),
+        ui::text_input("Search Library", &state.search).id(SEARCH_ID).on_input(|v| Message::Library(Msg::Search(v))).width(260),
         button(text(if s.update.progress.is_some() { "Cancel check" } else { "Check for new chapters" }).size(13))
             .on_press(if s.update.progress.is_some() {
                 Message::Update(crate::update::Msg::Cancel)

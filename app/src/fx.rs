@@ -10,7 +10,7 @@ use iced::{Animation, animation::Easing, time::Instant};
 use crate::app::{CoverKey, Tab};
 
 /// Width of one top-bar tab (fixed, so the highlight can slide between them).
-pub const TAB_WIDTH: f32 = 112.0;
+pub const TAB_WIDTH: f32 = 96.0;
 /// How long a freshly loaded cover takes to fade in.
 pub const COVER_FADE: Duration = Duration::from_millis(260);
 /// Cover zoom under the pointer.
