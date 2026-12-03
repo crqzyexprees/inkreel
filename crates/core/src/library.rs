@@ -163,6 +163,9 @@ impl ProfileStore {
         let dir = data.profile_dir(profile_id);
         std::fs::create_dir_all(&dir)?;
         let db = Connection::open(dir.join("profile.db"))?;
+        // Background work (Library Update, Downloads) opens its own connection; wait for a
+        // writer rather than failing with SQLITE_BUSY.
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(schema::PROFILE)?;

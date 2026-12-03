@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS chapter (
     UNIQUE (manga_id, url)
 );
 CREATE INDEX IF NOT EXISTS chapter_manga ON chapter(manga_id);
+CREATE INDEX IF NOT EXISTS chapter_manga_read ON chapter(manga_id, read);
 
 CREATE TABLE IF NOT EXISTS category (
     id      INTEGER PRIMARY KEY,
@@ -89,6 +90,8 @@ CREATE TABLE IF NOT EXISTS history (
     read_duration  INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (manga_id, chapter_url)
 );
+CREATE INDEX IF NOT EXISTS history_manga_last_read ON history(manga_id, last_read);
+CREATE INDEX IF NOT EXISTS history_last_read ON history(last_read);
 
 CREATE TABLE IF NOT EXISTS tracking (
     manga_id              INTEGER NOT NULL REFERENCES manga(id) ON DELETE CASCADE,

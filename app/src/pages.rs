@@ -38,20 +38,50 @@ pub fn cache_file(cache_dir: &Path, key: &str) -> PathBuf {
     cache_dir.join(format!("{:016x}", h.finish()))
 }
 
-/// Raw page bytes, from the disk cache or the runner.
+/// Raw page bytes, from the disk cache or the runner (which retries transient errors).
 pub async fn fetch(client: Option<Client>, path: String, cache: PathBuf) -> Result<Vec<u8>, String> {
-    if let Ok(bytes) = tokio::fs::read(&cache).await {
-        // Refresh mtime so the cache trims least-recently-read pages first.
-        let _ = std::fs::File::open(&cache).and_then(|f| f.set_modified(SystemTime::now()));
+    if let Some(bytes) = cached(&cache).await {
         return Ok(bytes);
     }
     let client = client.ok_or("not available offline")?;
     let bytes = client.get_bytes(&path).await.map_err(|e| e.to_string())?;
-    if let Some(dir) = cache.parent() {
-        let _ = tokio::fs::create_dir_all(dir).await;
-    }
-    let _ = tokio::fs::write(&cache, &bytes).await;
+    write_atomic(&cache, &bytes).await;
     Ok(bytes)
+}
+
+/// A page already in the disk cache; reading it counts as a use for [`trim_cache`].
+pub async fn cached(cache: &Path) -> Option<Vec<u8>> {
+    let bytes = tokio::fs::read(cache).await.ok()?;
+    // Refresh mtime so the cache trims least-recently-read pages first.
+    let _ = std::fs::File::open(cache).and_then(|f| f.set_modified(SystemTime::now()));
+    Some(bytes)
+}
+
+/// Fetch and decode a page off the UI thread. A cached file that doesn't decode is deleted, so
+/// Retry fetches it again instead of failing on the same broken bytes.
+pub async fn load(client: Option<Client>, path: String, cache: PathBuf, max_width: u32) -> Result<DecodedPage, String> {
+    let bytes = fetch(client, path, cache.clone()).await?;
+    let decoded = tokio::task::spawn_blocking(move || decode(&bytes, max_width)).await.map_err(|e| e.to_string())?;
+    if decoded.is_err() {
+        let _ = tokio::fs::remove_file(&cache).await;
+    }
+    decoded
+}
+
+/// Write a cache file so it is either whole or absent: the bytes go to a temporary file in the
+/// same folder, which is then renamed into place. A crash or a cancelled task can leave a stray
+/// `.part` file (trimmed like any other), never a half-written image under the real name.
+/// Errors are ignored: a cache that can't be written only costs a re-fetch.
+pub async fn write_atomic(path: &Path, bytes: &[u8]) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(dir) = path.parent() else { return };
+    let _ = tokio::fs::create_dir_all(dir).await;
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.{}-{n}.part", std::process::id()));
+    if tokio::fs::write(&tmp, bytes).await.is_ok() && tokio::fs::rename(&tmp, path).await.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
 }
 
 /// Decode and scale to `max_width` (never upscaling), then slice tall images.
@@ -99,5 +129,66 @@ pub fn trim_cache(dir: &Path, max_bytes: u64) {
         if std::fs::remove_file(&path).is_ok() {
             total -= len;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tiny_png() -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(4, 6, image::Rgba([200, 10, 10, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    #[tokio::test]
+    async fn atomic_write_leaves_only_the_final_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("sub").join("abc");
+        write_atomic(&target, b"one").await;
+        write_atomic(&target, b"two").await;
+        assert_eq!(std::fs::read(&target).unwrap(), b"two");
+        assert_eq!(files(&dir.path().join("sub")), vec!["abc"], "no .part files left behind");
+    }
+
+    #[tokio::test]
+    async fn a_cached_page_that_does_not_decode_is_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("page");
+        std::fs::write(&cache, b"half an image").unwrap();
+        assert!(load(None, String::new(), cache.clone(), 800).await.is_err());
+        assert!(!cache.exists(), "the broken file is gone, so Retry fetches it again");
+    }
+
+    #[tokio::test]
+    async fn a_good_cached_page_loads_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("page");
+        std::fs::write(&cache, tiny_png()).unwrap();
+        let page = load(None, String::new(), cache.clone(), 800).await.unwrap();
+        assert_eq!((page.width, page.height), (4, 6));
+        assert!(cache.exists());
+    }
+
+    #[test]
+    fn trim_keeps_the_newest_files_under_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, name) in ["old", "mid", "new"].iter().enumerate() {
+            let p = dir.path().join(name);
+            std::fs::write(&p, vec![0u8; 100]).unwrap();
+            let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + i as u64 * 10);
+            std::fs::File::open(&p).unwrap().set_modified(t).unwrap();
+        }
+        trim_cache(dir.path(), 250);
+        assert_eq!(files(dir.path()), vec!["mid", "new"]);
     }
 }

@@ -41,6 +41,7 @@ impl Profiles {
     pub fn open(data: DataDir) -> Result<Self> {
         std::fs::create_dir_all(data.path())?;
         let db = Connection::open(data.path().join("app.db"))?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(schema::APP)?;
         let has_hidden: bool =
             db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('profile') WHERE name = 'hidden')", [], |r| r.get(0))?;

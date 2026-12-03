@@ -25,6 +25,26 @@ const RUNNER_TURNS_PER_SOURCE: usize = 2;
 /// How long one cover may take once it is actually being fetched (waiting for a turn is free).
 const RUNNER_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Shared HTTP clients, so covers and icons reuse connections, TLS sessions and DNS lookups
+/// instead of paying for a new handshake per image.
+static COVER_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36")
+        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_default()
+});
+
+static ICON_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .user_agent("Inkreel")
+        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_default()
+});
+
 #[derive(Clone, Debug)]
 pub struct CoverRequest {
     pub cache_file: PathBuf,
@@ -62,21 +82,13 @@ pub async fn load(req: CoverRequest, runner: RunnerHandle) -> Result<Handle, Str
         }
     };
     let small = tokio::task::spawn_blocking(move || shrink(&raw)).await.map_err(|e| e.to_string())??;
-    if let Some(dir) = req.cache_file.parent() {
-        let _ = tokio::fs::create_dir_all(dir).await;
-    }
-    let _ = tokio::fs::write(&req.cache_file, &small).await;
+    crate::pages::write_atomic(&req.cache_file, &small).await;
     Ok(Handle::from_bytes(small))
 }
 
 async fn direct(req: &CoverRequest) -> Option<Vec<u8>> {
     let url = req.thumbnail_url.as_deref().filter(|u| u.starts_with("http"))?;
-    let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36")
-        .timeout(Duration::from_secs(15))
-        .build()
-        .ok()?;
-    let resp = client.get(url).send().await.ok()?;
+    let resp = COVER_HTTP.get(url).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -180,8 +192,7 @@ pub async fn load_icon(cache_file: PathBuf, url: String, runner: RunnerHandle) -
         return Ok(Handle::from_bytes(bytes));
     }
     let bytes = if url.starts_with("http") {
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
-        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+        let resp = ICON_HTTP.get(&url).send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             return Err(format!("icon: HTTP {}", resp.status()));
         }
@@ -190,10 +201,7 @@ pub async fn load_icon(cache_file: PathBuf, url: String, runner: RunnerHandle) -
         runner.client().await?.get_bytes(&url).await.map_err(|e| e.to_string())?
     };
     image::guess_format(&bytes).map_err(|e| format!("bad icon: {e}"))?;
-    if let Some(dir) = cache_file.parent() {
-        let _ = tokio::fs::create_dir_all(dir).await;
-    }
-    let _ = tokio::fs::write(&cache_file, &bytes).await;
+    crate::pages::write_atomic(&cache_file, &bytes).await;
     Ok(Handle::from_bytes(bytes))
 }
 
@@ -210,10 +218,7 @@ pub async fn load_local(cache_file: std::path::PathBuf, item: inkreel_core::loca
     })
     .await
     .map_err(|e| e.to_string())??;
-    if let Some(dir) = cache_file.parent() {
-        let _ = tokio::fs::create_dir_all(dir).await;
-    }
-    let _ = tokio::fs::write(&cache_file, &small).await;
+    crate::pages::write_atomic(&cache_file, &small).await;
     Ok(Handle::from_bytes(small))
 }
 

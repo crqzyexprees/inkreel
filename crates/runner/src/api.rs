@@ -242,19 +242,25 @@ impl Client {
             .as_str()
             .ok_or_else(|| Error::Api(format!("restore failed: {}", resp["errors"])))?
             .to_owned();
-        loop {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            let state: Value = self
-                .gql("query($id: String!) { restoreStatus(id: $id) { state } }", json!({ "id": id }), &[
-                    "restoreStatus",
-                ])
-                .await?;
-            match state["state"].as_str() {
-                Some("SUCCESS") | None => return Ok(()),
-                Some("FAILURE") => return Err(Error::Api("the runner could not load these manga".into())),
-                _ => {}
+        let poll = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let state: Value = self
+                    .gql("query($id: String!) { restoreStatus(id: $id) { state } }", json!({ "id": id }), &[
+                        "restoreStatus",
+                    ])
+                    .await?;
+                match state["state"].as_str() {
+                    Some("SUCCESS") | None => return Ok(()),
+                    Some("FAILURE") => return Err(Error::Api("the runner could not load these manga".into())),
+                    _ => {}
+                }
             }
-        }
+        };
+        // A stalled restore inside the runner must not hang the caller forever.
+        tokio::time::timeout(INTRODUCE_DEADLINE, poll)
+            .await
+            .unwrap_or_else(|_| Err(Error::Api("the runner took too long to load these manga".into())))
     }
 
     /// The runner's manga for (source, url), introducing it first if needed.
@@ -355,13 +361,45 @@ impl Client {
         self.get_bytes(&format!("/api/v1/manga/{manga_id}/thumbnail")).await
     }
 
+    /// Bytes from the runner (or an absolute URL), retried with backoff when the failure looks
+    /// transient (connection trouble, 429/502/503/504), so one hiccup doesn't fail a page.
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
         let url = if path.starts_with("http") { path.to_owned() } else { format!("{}{path}", self.base) };
-        let resp = self.http.get(url).send().await?;
-        if !resp.status().is_success() {
-            return Err(Error::Api(format!("the Source returned an error ({})", resp.status())));
+        let mut attempt = 0;
+        loop {
+            match self.get_bytes_once(&url).await {
+                Ok(bytes) => return Ok(bytes),
+                Err((e, transient)) if transient && attempt < GET_RETRIES => {
+                    let wait = retry_backoff(attempt);
+                    tracing::debug!(%url, attempt, ?wait, error = %e, "retrying");
+                    tokio::time::sleep(wait).await;
+                    attempt += 1;
+                }
+                Err((e, _)) => return Err(e),
+            }
         }
-        Ok(resp.bytes().await?.to_vec())
+    }
+
+    /// One try; the flag says whether trying again could help.
+    async fn get_bytes_once(&self, url: &str) -> std::result::Result<Vec<u8>, (Error, bool)> {
+        let resp = self.http.get(url).send().await.map_err(|e| {
+            let transient = e.is_connect() || e.is_request() && !e.is_timeout();
+            (Error::from(e), transient)
+        })?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err((
+                Error::Api(format!("the Source returned an error ({status})")),
+                is_transient_status(status.as_u16()),
+            ));
+        }
+        match resp.bytes().await {
+            Ok(b) => Ok(b.to_vec()),
+            Err(e) => {
+                let transient = e.is_body() && !e.is_timeout();
+                Err((Error::from(e), transient))
+            }
+        }
     }
 
     // ---- extensions -----------------------------------------------------------------------
@@ -425,6 +463,22 @@ impl Client {
     }
 }
 
+/// How long [`Client::introduce`] waits for the runner to finish loading the manga.
+const INTRODUCE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Extra tries for [`Client::get_bytes`] after a transient failure.
+const GET_RETRIES: u32 = 2;
+
+/// HTTP statuses worth another try: rate limited, or a gateway / overloaded server.
+fn is_transient_status(status: u16) -> bool {
+    matches!(status, 429 | 502 | 503 | 504)
+}
+
+/// Wait before retry number `attempt` (0-based): 500 ms, 1500 ms, 4500 ms…
+fn retry_backoff(attempt: u32) -> Duration {
+    Duration::from_millis(500 * 3u64.pow(attempt.min(6)))
+}
+
 /// Mihon status codes (SManga): UNKNOWN 0, ONGOING 1, COMPLETED 2, LICENSED 3,
 /// PUBLISHING_FINISHED 4, CANCELLED 5, ON_HIATUS 6.
 fn manga_status<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<i32, D::Error> {
@@ -477,6 +531,54 @@ mod tests {
         let m: RunnerManga = serde_json::from_value(v).unwrap();
         assert_eq!(m.source_id, 2499283573021220255);
         assert_eq!(m.status, 6);
+    }
+
+    #[test]
+    fn transient_statuses_and_backoff() {
+        assert!(is_transient_status(503) && is_transient_status(429) && is_transient_status(504));
+        assert!(!is_transient_status(404) && !is_transient_status(500) && !is_transient_status(200));
+        assert_eq!(retry_backoff(0), Duration::from_millis(500));
+        assert_eq!(retry_backoff(1), Duration::from_millis(1500));
+    }
+
+    /// A tiny HTTP server answering each connection with the next canned status.
+    async fn serve(statuses: Vec<u16>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            for status in statuses {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let body = if status == 200 { "page" } else { "" };
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (base, hits)
+    }
+
+    #[tokio::test]
+    async fn get_bytes_retries_transient_errors() {
+        let (base, hits) = serve(vec![503, 502, 200]).await;
+        let client = Client::new(base).unwrap();
+        assert_eq!(client.get_bytes("/p").await.unwrap(), b"page");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn get_bytes_gives_up_on_permanent_errors() {
+        let (base, hits) = serve(vec![404, 200]).await;
+        let client = Client::new(base).unwrap();
+        assert!(client.get_bytes("/p").await.is_err());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "a 404 is not retried");
     }
 
     #[test]

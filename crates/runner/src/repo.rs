@@ -58,7 +58,11 @@ struct JsonSource {
 }
 
 pub async fn repo_extensions(index_url: &str) -> Result<Vec<RepoExtension>> {
-    let http = reqwest::Client::builder().user_agent("Inkreel").build()?;
+    let http = reqwest::Client::builder()
+        .user_agent("Inkreel")
+        .timeout(std::time::Duration::from_secs(30))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()?;
     let resp = http.get(index_url).send().await?;
     if !resp.status().is_success() {
         return Err(Error::Api(format!("the Repo returned an error ({})", resp.status())));

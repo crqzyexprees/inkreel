@@ -386,10 +386,7 @@ impl State {
             async move {
                 match archive {
                     Some(book) => tokio::task::spawn_blocking(move || book.page(&path, width)).await.map_err(|e| e.to_string())?,
-                    None => {
-                        let bytes = pages::fetch(client, path, cache).await?;
-                        tokio::task::spawn_blocking(move || pages::decode(&bytes, width)).await.map_err(|e| e.to_string())?
-                    }
+                    None => pages::load(client, path, cache, width).await,
                 }
             },
             move |r| Message::Reader(Msg::PageLoaded(generation, index, r)),

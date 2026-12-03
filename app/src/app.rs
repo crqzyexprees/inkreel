@@ -27,6 +27,9 @@ pub const RUNNER_IDLE_STOP: std::time::Duration = std::time::Duration::from_secs
 pub const PAGE_CACHE_BYTES: u64 = 500 * 1024 * 1024;
 /// An `update` slower than this is logged: heavy work belongs in a `Task` / `spawn_blocking`.
 const SLOW_UPDATE: std::time::Duration = std::time::Duration::from_millis(100);
+/// Browse / Search covers on disk (`covers/browse/`) are trimmed to this on Profile open,
+/// least recently written first; Library covers are kept.
+pub const BROWSE_COVER_BYTES: u64 = 150 * 1024 * 1024;
 /// A cover that failed is tried again when it is next shown, after this long.
 const COVER_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -400,10 +403,14 @@ impl App {
                 return Task::none();
             }
         };
-        let cache = store.covers_dir().parent().map(|p| p.join("pages"));
-        if let Some(dir) = cache {
-            std::thread::spawn(move || crate::pages::trim_cache(&dir, PAGE_CACHE_BYTES));
-        }
+        let pages = store.covers_dir().parent().map(|p| p.join("pages"));
+        let browse_covers = store.covers_dir().join("browse");
+        std::thread::spawn(move || {
+            if let Some(dir) = pages {
+                crate::pages::trim_cache(&dir, PAGE_CACHE_BYTES);
+            }
+            crate::pages::trim_cache(&browse_covers, BROWSE_COVER_BYTES);
+        });
         let mut session = Session {
             profile,
             store,
@@ -740,6 +747,9 @@ impl App {
         }
         let fullscreen = if self.fullscreen { self.set_fullscreen(false) } else { Task::none() };
         let Some(s) = &mut self.session else { return fullscreen };
+        if tab != Tab::Browse {
+            s.forget_runner_covers();
+        }
         let task = match tab {
             Tab::Home => {
                 s.reload_library();
@@ -1132,6 +1142,12 @@ impl Session {
                 self.icon_urls.entry(h).or_insert_with(|| url.to_owned());
             }
         }
+    }
+
+    /// Drop Browse / Search covers from memory (they stay on disk). Called when leaving Browse,
+    /// so browsing many Sources in one session doesn't keep every cover seen decoded in RAM.
+    pub fn forget_runner_covers(&mut self) {
+        self.covers.retain(|k, _| !matches!(k, CoverKey::Runner(_)));
     }
 
     pub fn cover(&self, key: CoverKey) -> Option<&CoverState> {
