@@ -1,4 +1,5 @@
 pub mod browse;
+pub mod downloads;
 pub mod extensions;
 pub mod home;
 pub mod library;

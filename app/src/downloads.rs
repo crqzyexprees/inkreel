@@ -1,11 +1,11 @@
 //! Opt-in Downloads: chapters saved as CBZ inside the open Profile's folder, one chapter at a
 //! time (pages fetched a few at a time). Downloads are never shared between Profiles.
+//!
+//! Each page goes into the page cache as soon as it arrives, so a download that fails or is
+//! paused part-way picks up where it stopped, and only one page at a time is held in memory
+//! while the CBZ is written.
 
-use std::{
-    collections::{HashMap, VecDeque},
-    io::Write,
-    path::PathBuf,
-};
+use std::{collections::VecDeque, io::Write, path::PathBuf};
 
 use iced::{
     Task,
@@ -24,7 +24,7 @@ pub const DELETE_AFTER_READ_KEY: &str = "delete_after_read";
 /// Pages fetched at the same time for one chapter; kept low to be polite to Sources.
 const PARALLEL_PAGES: usize = 3;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Job {
     pub chapter_id: i64,
     pub source: i64,
@@ -39,7 +39,10 @@ pub struct Job {
 pub struct Queue {
     pub waiting: VecDeque<Job>,
     pub active: Option<Active>,
-    pub failed: HashMap<i64, String>,
+    /// Chapters whose download failed, with why (oldest first).
+    pub failed: Vec<(Job, String)>,
+    /// Paused by the person: nothing new starts until Resume.
+    pub paused: bool,
     /// Chapters finished since the queue last emptied (for the "done" toast).
     finished: usize,
 }
@@ -52,8 +55,14 @@ pub struct Active {
 }
 
 impl Queue {
+    /// Downloads running or about to run (a paused queue isn't busy).
     pub fn is_busy(&self) -> bool {
-        self.active.is_some() || !self.waiting.is_empty()
+        self.active.is_some() || (!self.paused && !self.waiting.is_empty())
+    }
+
+    /// Anything for the Downloads view to show.
+    pub fn has_anything(&self) -> bool {
+        self.active.is_some() || !self.waiting.is_empty() || !self.failed.is_empty()
     }
 
     pub fn status(&self, chapter_id: i64) -> Option<ChapterStatus> {
@@ -63,7 +72,28 @@ impl Queue {
         if self.waiting.iter().any(|j| j.chapter_id == chapter_id) {
             return Some(ChapterStatus::Queued);
         }
-        self.failed.get(&chapter_id).map(|e| ChapterStatus::Failed(e.clone()))
+        self.failed.iter().find(|(j, _)| j.chapter_id == chapter_id).map(|(_, e)| ChapterStatus::Failed(e.clone()))
+    }
+
+    /// Move failed chapters (all, or one) back to the end of the queue.
+    fn retry(&mut self, chapter_id: Option<i64>) -> usize {
+        let (again, keep): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.failed).into_iter().partition(|(j, _)| chapter_id.is_none_or(|id| j.chapter_id == id));
+        self.failed = keep;
+        let n = again.len();
+        self.waiting.extend(again.into_iter().map(|(j, _)| j));
+        n
+    }
+
+    /// Stop the running download and put it back at the front of the queue (its pages stay
+    /// in the page cache, so it resumes where it was).
+    fn pause(&mut self) {
+        self.paused = true;
+        if let Some(a) = self.active.take() {
+            a.handle.abort();
+            let _ = std::fs::remove_file(part_file(&a.job.target));
+            self.waiting.push_front(a.job);
+        }
     }
 }
 
@@ -78,6 +108,16 @@ pub enum ChapterStatus {
 pub enum Msg {
     Progress { profile: i64, chapter: i64, done: usize, total: usize },
     Finished { profile: i64, chapter: i64, result: Result<(PathBuf, i64, i64), String> },
+    /// Open the Downloads view.
+    Show,
+    /// Leave the Downloads view.
+    Back,
+    Cancel(i64),
+    Retry(i64),
+    RetryAll,
+    ClearFailed,
+    Pause,
+    Resume,
 }
 
 impl App {
@@ -94,7 +134,7 @@ impl App {
             let Ok(Some(ch)) = s.store.chapter(id) else { continue };
             let Ok(Some(m)) = s.store.manga(ch.manga_id) else { continue };
             let source_name = s.source_name(m.source);
-            s.downloads.failed.remove(&id);
+            s.downloads.failed.retain(|(j, _)| j.chapter_id != id);
             s.downloads.waiting.push_back(Job {
                 chapter_id: id,
                 source: m.source,
@@ -109,6 +149,9 @@ impl App {
         if added == 0 {
             return Task::none();
         }
+        if s.downloads.paused {
+            self.toast("Added to Downloads (paused)");
+        }
         self.pump_downloads()
     }
 
@@ -116,7 +159,7 @@ impl App {
     pub fn cancel_download(&mut self, chapter_id: i64) -> Task<Message> {
         let Some(s) = &mut self.session else { return Task::none() };
         s.downloads.waiting.retain(|j| j.chapter_id != chapter_id);
-        s.downloads.failed.remove(&chapter_id);
+        s.downloads.failed.retain(|(j, _)| j.chapter_id != chapter_id);
         if s.downloads.active.as_ref().is_some_and(|a| a.job.chapter_id == chapter_id) {
             if let Some(a) = s.downloads.active.take() {
                 a.handle.abort();
@@ -129,7 +172,7 @@ impl App {
 
     fn pump_downloads(&mut self) -> Task<Message> {
         let Some(s) = &mut self.session else { return Task::none() };
-        if s.downloads.active.is_some() {
+        if s.downloads.active.is_some() || s.downloads.paused {
             return Task::none();
         }
         let Some(job) = s.downloads.waiting.pop_front() else {
@@ -172,7 +215,7 @@ impl App {
                 if profile != s.profile.id || !s.downloads.active.as_ref().is_some_and(|a| a.job.chapter_id == chapter) {
                     return Task::none();
                 }
-                s.downloads.active = None;
+                let Some(active) = s.downloads.active.take() else { return Task::none() };
                 match result {
                     Ok((path, pages, bytes)) => {
                         let _ = s.store.record_download(chapter, &path, pages, bytes);
@@ -180,12 +223,54 @@ impl App {
                     }
                     Err(e) => {
                         tracing::warn!("download of chapter {chapter} failed: {e}");
-                        s.downloads.failed.insert(chapter, e);
+                        s.downloads.failed.push((active.job, e));
                     }
                 }
                 if let Screen::Manga(m) = &mut self.screen {
                     m.downloaded = s.store.downloaded_chapters(m.entry.id).unwrap_or_default();
                 }
+                self.pump_downloads()
+            }
+            Msg::Show => {
+                if !matches!(self.screen, Screen::Downloads(_)) {
+                    let back = std::mem::replace(&mut self.screen, Screen::Library(Default::default()));
+                    self.screen = Screen::Downloads(crate::screens::downloads::State { back: Some(Box::new(back)) });
+                }
+                Task::none()
+            }
+            Msg::Back => {
+                let Screen::Downloads(st) = &mut self.screen else { return Task::none() };
+                match st.back.take() {
+                    Some(back) => {
+                        self.screen = *back;
+                        // Chapters may have finished downloading meanwhile.
+                        if let (Screen::Manga(m), Some(s)) = (&mut self.screen, &self.session) {
+                            m.downloaded = s.store.downloaded_chapters(m.entry.id).unwrap_or_default();
+                        }
+                        Task::none()
+                    }
+                    None => self.navigate(crate::app::Tab::Home),
+                }
+            }
+            Msg::Cancel(id) => self.cancel_download(id),
+            Msg::Retry(id) => {
+                s.downloads.retry(Some(id));
+                self.pump_downloads()
+            }
+            Msg::RetryAll => {
+                s.downloads.retry(None);
+                self.pump_downloads()
+            }
+            Msg::ClearFailed => {
+                s.downloads.failed.clear();
+                Task::none()
+            }
+            Msg::Pause => {
+                s.downloads.pause();
+                Task::none()
+            }
+            Msg::Resume => {
+                s.downloads.paused = false;
                 self.pump_downloads()
             }
         }
@@ -219,35 +304,50 @@ async fn download(
     let total = paths.len();
     let _ = tx.send(Msg::Progress { profile, chapter: job.chapter_id, done: 0, total }).await;
 
-    // Pages already in the reader's cache are reused instead of downloaded again.
-    let keys: Vec<PathBuf> = (0..total)
+    // Pages already in the page cache (read before, or fetched by an earlier try) are reused.
+    let files: Vec<PathBuf> = (0..total)
         .map(|i| pages::cache_file(&cache_dir, &pages::page_key(job.source, &job.manga_url, &job.chapter_url, i)))
         .collect();
-    let fetches = paths.into_iter().zip(keys).enumerate().map(|(i, (path, cached))| {
+    let fetches = paths.into_iter().zip(files.clone()).enumerate().map(|(i, (path, file))| {
         let c = c.clone();
         async move {
-            match tokio::fs::read(&cached).await {
-                Ok(b) => Ok(b),
-                Err(_) => c.get_bytes(&path).await.map_err(|e| format!("page {}: {e}", i + 1)),
+            if tokio::fs::metadata(&file).await.is_ok_and(|m| m.len() > 0) {
+                return Ok(());
             }
+            // `get_bytes` retries transient errors, so one hiccup doesn't fail the chapter.
+            let bytes = c.get_bytes(&path).await.map_err(|e| format!("page {}: {e}", i + 1))?;
+            pages::write_atomic(&file, &bytes).await;
+            if tokio::fs::metadata(&file).await.is_err() {
+                return Err(format!("page {}: couldn't save it (is the disk full?)", i + 1));
+            }
+            Ok(())
         }
     });
-    let mut stream = iced::futures::stream::iter(fetches).buffered(PARALLEL_PAGES);
-    let mut images = Vec::with_capacity(total);
-    while let Some(bytes) = stream.next().await {
-        images.push(bytes?);
-        let _ = tx.send(Msg::Progress { profile, chapter: job.chapter_id, done: images.len(), total }).await;
+    let mut stream = iced::futures::stream::iter(fetches).buffer_unordered(PARALLEL_PAGES);
+    let mut done = 0;
+    while let Some(r) = stream.next().await {
+        r?;
+        done += 1;
+        let _ = tx.send(Msg::Progress { profile, chapter: job.chapter_id, done, total }).await;
     }
 
     let target = job.target.clone();
-    tokio::task::spawn_blocking(move || write_cbz(&job, &target, &images).map(|bytes| (target, total as i64, bytes)))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        let bytes = write_cbz(&job, &target, &files)?;
+        // The CBZ is what the reader opens from now on: don't keep a second copy in the cache.
+        for f in &files {
+            let _ = std::fs::remove_file(f);
+        }
+        Ok((target, total as i64, bytes))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-/// Write the CBZ next to its final name and rename it into place only once complete, so a crash
-/// or cancel never leaves a half-written chapter that looks downloaded.
-fn write_cbz(job: &Job, target: &std::path::Path, images: &[Vec<u8>]) -> Result<i64, String> {
+/// Write the CBZ from page files, one page in memory at a time. It is written next to its final
+/// name and renamed into place only once complete, so a crash or cancel never leaves a
+/// half-written chapter that looks downloaded.
+fn write_cbz(job: &Job, target: &std::path::Path, files: &[PathBuf]) -> Result<i64, String> {
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
     let dir = target.parent().ok_or("bad download path")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
@@ -256,24 +356,31 @@ fn write_cbz(job: &Job, target: &std::path::Path, images: &[Vec<u8>]) -> Result<
     let mut zip = ZipWriter::new(std::io::BufWriter::new(file));
     // Images are already compressed; storing them keeps writes and reads fast.
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    let width = images.len().to_string().len().max(3);
-    for (i, bytes) in images.iter().enumerate() {
-        let ext = image::guess_format(bytes).ok().and_then(|f| f.extensions_str().first().copied()).unwrap_or("jpg");
-        zip.start_file(format!("{:0width$}.{ext}", i + 1), opts).map_err(|e| e.to_string())?;
-        zip.write_all(bytes).map_err(|e| e.to_string())?;
+    let width = files.len().to_string().len().max(3);
+    let written = (|| {
+        for (i, f) in files.iter().enumerate() {
+            let bytes = std::fs::read(f).map_err(|e| format!("page {} went missing before it was saved: {e}", i + 1))?;
+            let ext = image::guess_format(&bytes).ok().and_then(|f| f.extensions_str().first().copied()).unwrap_or("jpg");
+            zip.start_file(format!("{:0width$}.{ext}", i + 1), opts).map_err(|e| e.to_string())?;
+            zip.write_all(&bytes).map_err(|e| e.to_string())?;
+        }
+        // ComicInfo.xml, which Mihon and most comic readers understand.
+        zip.start_file("ComicInfo.xml", opts).map_err(|e| e.to_string())?;
+        let info = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ComicInfo>\n  <Title>{}</Title>\n  <Series>{}</Series>\n  <PageCount>{}</PageCount>\n</ComicInfo>\n",
+            xml_escape(&job.chapter_name),
+            xml_escape(&job.manga_title),
+            files.len()
+        );
+        zip.write_all(info.as_bytes()).map_err(|e| e.to_string())?;
+        let mut w = zip.finish().map_err(|e| e.to_string())?;
+        w.flush().map_err(|e| e.to_string())?;
+        Ok::<_, String>(())
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
     }
-    // ComicInfo.xml, which Mihon and most comic readers understand.
-    zip.start_file("ComicInfo.xml", opts).map_err(|e| e.to_string())?;
-    let info = format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ComicInfo>\n  <Title>{}</Title>\n  <Series>{}</Series>\n  <PageCount>{}</PageCount>\n</ComicInfo>\n",
-        xml_escape(&job.chapter_name),
-        xml_escape(&job.manga_title),
-        images.len()
-    );
-    zip.write_all(info.as_bytes()).map_err(|e| e.to_string())?;
-    let mut w = zip.finish().map_err(|e| e.to_string())?;
-    w.flush().map_err(|e| e.to_string())?;
-    drop(w);
     std::fs::rename(&part, target).map_err(|e| e.to_string())?;
     Ok(std::fs::metadata(target).map(|m| m.len() as i64).unwrap_or(0))
 }
@@ -377,11 +484,71 @@ mod tests {
         };
         let mut png = Vec::new();
         image::RgbImage::new(2, 2).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-        write_cbz(&job, &target, &[png.clone(), png.clone()]).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let pages: Vec<PathBuf> = (0..2).map(|i| dir.join(format!("p{i}"))).collect();
+        for p in &pages {
+            std::fs::write(p, &png).unwrap();
+        }
+        write_cbz(&job, &target, &pages).unwrap();
         assert!(!part_file(&target).exists());
         let names = cbz_pages(&target).unwrap();
         assert_eq!(names, ["001.png", "002.png"]);
         assert_eq!(cbz_read(&target, &names[1]).unwrap(), png);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_page_leaves_no_cbz_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("out").join("ch.cbz");
+        let job = Job {
+            chapter_id: 1,
+            source: 1,
+            manga_url: "/m".into(),
+            manga_title: "M".into(),
+            chapter_url: "/c".into(),
+            chapter_name: "C".into(),
+            target: target.clone(),
+        };
+        let there = dir.path().join("p0");
+        std::fs::write(&there, b"x").unwrap();
+        let err = write_cbz(&job, &target, &[there, dir.path().join("gone")]).unwrap_err();
+        assert!(err.contains("page 2"), "{err}");
+        assert!(!target.exists() && !part_file(&target).exists());
+    }
+
+    fn job(id: i64) -> Job {
+        Job {
+            chapter_id: id,
+            source: 1,
+            manga_url: "/m".into(),
+            manga_title: "M".into(),
+            chapter_url: format!("/c{id}"),
+            chapter_name: format!("C{id}"),
+            target: PathBuf::from(format!("/nowhere/{id}.cbz")),
+        }
+    }
+
+    #[test]
+    fn retry_moves_failed_chapters_back_to_the_queue() {
+        let mut q = Queue::default();
+        q.failed = vec![(job(1), "a".into()), (job(2), "b".into()), (job(3), "c".into())];
+        assert_eq!(q.status(2), Some(ChapterStatus::Failed("b".into())));
+        assert_eq!(q.retry(Some(2)), 1);
+        assert_eq!(q.status(2), Some(ChapterStatus::Queued));
+        assert_eq!(q.failed.len(), 2);
+        assert_eq!(q.retry(None), 2);
+        assert!(q.failed.is_empty());
+        assert_eq!(q.waiting.iter().map(|j| j.chapter_id).collect::<Vec<_>>(), [2, 1, 3]);
+    }
+
+    #[test]
+    fn a_paused_queue_is_not_busy() {
+        let mut q = Queue::default();
+        q.waiting.push_back(job(1));
+        assert!(q.is_busy());
+        q.pause();
+        assert!(!q.is_busy(), "the runner may sleep while Downloads are paused");
+        assert!(q.has_anything());
     }
 }

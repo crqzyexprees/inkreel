@@ -135,6 +135,7 @@ pub enum Screen {
     SourceSettings(source_settings::State),
     /// The novel reader inside this window (embedded mode), or why a novel couldn't open.
     Novel(crate::novel::State),
+    Downloads(crate::screens::downloads::State),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +147,8 @@ pub enum Tab {
     Extensions,
     Stats,
     Settings,
+    /// Not in the bar: reached from the download status.
+    Downloads,
 }
 
 impl Tab {
@@ -165,6 +168,7 @@ impl Tab {
             Tab::Extensions => "Extensions",
             Tab::Stats => "Stats",
             Tab::Settings => "Settings",
+            Tab::Downloads => "Downloads",
         }
     }
 }
@@ -384,6 +388,7 @@ impl App {
             Screen::Migrate(m) => (10, m.from.id),
             Screen::SourceSettings(st) => (11, st.source),
             Screen::Novel(_) => (12, 0),
+            Screen::Downloads(_) => (13, 0),
         }
     }
 
@@ -784,6 +789,10 @@ impl App {
                 self.screen = Screen::Settings(settings::State::load(&s.store));
                 Task::none()
             }
+            Tab::Downloads => {
+                self.screen = Screen::Downloads(Default::default());
+                Task::none()
+            }
         };
         Task::batch([fullscreen, task])
     }
@@ -798,6 +807,7 @@ impl App {
             Screen::Extensions(_) => Tab::Extensions,
             Screen::Stats(_) => Tab::Stats,
             Screen::Settings(_) => Tab::Settings,
+            Screen::Downloads(_) => Tab::Downloads,
             Screen::SourceSettings(st) => st.from,
             // The embedded novel reader has the whole window.
             Screen::Novel(n) if n.error.is_some() => Tab::Local,
@@ -901,6 +911,7 @@ impl App {
             (Screen::Migrate(state), Some(s)) => migrate::view(state, s),
             (Screen::SourceSettings(state), Some(s)) => source_settings::view(state, s),
             (Screen::Novel(state), Some(_)) => crate::novel::view(state),
+            (Screen::Downloads(state), Some(s)) => crate::screens::downloads::view(state, s),
         };
         // New screens fade up into place.
         let p = self.fx.screen_progress(Instant::now());
@@ -1051,14 +1062,39 @@ impl App {
             RunnerState::Failed(_) => status(ui::DANGER, "Sources unavailable".into()),
         };
         let mut right = row![].spacing(16).align_y(Alignment::Center);
-        if let Some(a) = &s.downloads.active {
-            let more = s.downloads.waiting.len();
-            let pct = if a.total > 0 { a.done * 100 / a.total } else { 0 };
+        // Download status; opens the Downloads view.
+        let q = &s.downloads;
+        if q.has_anything() && active != Tab::Downloads {
+            let more = q.waiting.len();
             let tail = if more > 0 { format!(" · {more} queued") } else { String::new() };
-            right = right.push(status(ui::ACCENT, format!("Downloading {pct}%{tail}")));
+            let failed = if q.failed.is_empty() { String::new() } else { format!(" · {} failed", q.failed.len()) };
+            let (color, label) = match &q.active {
+                Some(a) => {
+                    let pct = if a.total > 0 { a.done * 100 / a.total } else { 0 };
+                    (ui::ACCENT, format!("Downloading {pct}%{tail}{failed}"))
+                }
+                None if q.paused && more > 0 => (ui::WARNING, format!("Downloads paused{tail}{failed}")),
+                None => (ui::DANGER, format!("{} downloads failed", q.failed.len())),
+            };
+            right = right.push(
+                button(status(color, label))
+                    .on_press(Message::Download(crate::downloads::Msg::Show))
+                    .padding([4, 8])
+                    .style(ui::ghost),
+            );
         }
         if let Some((done, total)) = &s.update.progress {
-            right = right.push(status(ui::ACCENT, format!("Checking for new chapters {done}/{total}")));
+            right = right.push(
+                row![
+                    status(ui::ACCENT, format!("Checking for new chapters {done}/{total}")),
+                    button(text("Cancel").size(12).color(ui::TEXT_DIM))
+                        .on_press(Message::Update(update::Msg::Cancel))
+                        .padding([2, 6])
+                        .style(ui::ghost),
+                ]
+                .spacing(2)
+                .align_y(Alignment::Center),
+            );
         }
         right = right.push(runner).push(
             button(row![self.avatar(&s.profile, 28.0), text(&s.profile.name).size(14)].spacing(8).align_y(Alignment::Center))

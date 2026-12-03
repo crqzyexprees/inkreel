@@ -210,8 +210,12 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
         ui::heading("Library"),
         space().width(Length::Fill),
         ui::text_input("Search Library", &state.search).on_input(|v| Message::Library(Msg::Search(v))).width(260),
-        button(text(if s.update.progress.is_some() { "Checking…" } else { "Check for new chapters" }).size(13))
-            .on_press_maybe(s.update.progress.is_none().then_some(Message::Library(Msg::UpdateNow)))
+        button(text(if s.update.progress.is_some() { "Cancel check" } else { "Check for new chapters" }).size(13))
+            .on_press(if s.update.progress.is_some() {
+                Message::Update(crate::update::Msg::Cancel)
+            } else {
+                Message::Library(Msg::UpdateNow)
+            })
             .style(ui::secondary)
             .padding([8, 14]),
     ]
