@@ -138,6 +138,8 @@ New autopilot commands (2026-12-01): `search-all`, `source-settings`, `pref`, `b
 
 Repo: **https://github.com/crqzyexprees/inkreel** (public, created 2026-12-01; CI builds + tests on Ubuntu 24.04, ~2 min since apt skips recommends and caches the .debs).
 
+**v1.1.0 released 2026-12-04**: https://github.com/crqzyexprees/inkreel/releases/tag/v1.1.0 (tag on `ee1b626`; `Inkreel-v1.1-x86_64.AppImage`, 220 MB, + `.sha256`, built locally in ~4.5 min with the container cached). Smoke-tested the AppImage itself in the virtual display: fresh data dir, bundled Java (only `runner.jsa` written), Keiyoushi repo → MangaDex installed → Browse, Library, Failing to update, Download queue. Installed on the user's laptop as `~/Applications/Inkreel.AppImage` with `~/.local/share/applications/io.github.crqzyexprees.inkreel.desktop` and hicolor icons; to update, replace that file.
+
 **v1.0.0 released 2026-12-01**: https://github.com/crqzyexprees/inkreel/releases/tag/v1.0.0 (tag on `9abee8a`; assets `Inkreel-v1.0-x86_64.AppImage` + `.sha256`, built locally with `packaging/appimage/build.sh`). App id `io.github.crqzyexprees.inkreel` (user confirmed). The update check is live: the next Release with a higher tag shows the banner. For the next release: bump the workspace version, the AppStream `<release>` date in `packaging/appimage/`, tag `vX.Y.Z` (the AppImage workflow checks the tag matches Cargo and uploads the AppImage as an artifact; verified on v1.0.0: ~10 min), then create the Release.
 
 Waiting on the user for:
