@@ -236,7 +236,14 @@ impl App {
             Msg::Refreshed(result) => {
                 state.loading = false;
                 match result {
-                    Ok(_) => state.reload(&s.store),
+                    Ok(_) => {
+                        // Its chapters came through, so it isn't failing to update any more.
+                        if s.update_failures.iter().any(|f| f.manga_id == state.entry.id) {
+                            let _ = s.store.clear_update_failure(state.entry.id);
+                            s.reload_library();
+                        }
+                        state.reload(&s.store);
+                    }
                     Err(e) => state.error = Some(e),
                 }
             }
@@ -407,6 +414,34 @@ impl App {
     }
 }
 
+/// Why Library Update keeps failing for this manga, with Retry (a refresh from the Source,
+/// which clears the failure when it works).
+fn failure_block<'a>(f: &'a inkreel_core::UpdateFailure, loading: bool) -> Element<'a, Message> {
+    container(
+        row![
+            column![
+                text("Failing to update").size(15).font(ui::SEMIBOLD).color(ui::DANGER),
+                text(&f.reason).size(13),
+                ui::muted(crate::screens::update_failures::since_line(f)).size(12),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            button(text(if loading { "Retrying…" } else { "Retry" }).size(14))
+                .on_press_maybe((!loading).then_some(Message::Manga(Msg::Refresh(true))))
+                .style(ui::secondary),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .padding([10, 14])
+    .style(|_: &Theme| container::Style {
+        background: Some(ui::DANGER.scale_alpha(0.08).into()),
+        border: iced::Border { radius: 10.0.into(), width: 1.0, color: ui::DANGER.scale_alpha(0.45) },
+        ..Default::default()
+    })
+    .into()
+}
+
 pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Message> {
     let e = &state.entry;
     let cover = container(cover_view(s.cover(CoverKey::Manga(e.id)), &e.title)).width(210).height(310);
@@ -460,6 +495,9 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         .align_y(Alignment::Center),
     ]
     .spacing(12);
+    if let Some(f) = s.failure(e.id) {
+        meta = meta.push(failure_block(f, state.loading));
+    }
     if !state.chapters.is_empty() {
         meta = meta.push(progress_block(state));
     }
@@ -487,7 +525,8 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     if let Some(d) = &e.description {
         meta = meta.push(text(d).size(14));
     }
-    if let Some(err) = &state.error {
+    // The failure card above already says it when a refresh fails the same way.
+    if let Some(err) = state.error.as_ref().filter(|err| s.failure(e.id).is_none_or(|f| &f.reason != *err)) {
         meta = meta.push(text(format!("Couldn't refresh from the Source: {err}")).size(14).style(|t: &Theme| text::Style {
             color: Some(t.extended_palette().danger.base.color),
         }));

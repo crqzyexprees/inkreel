@@ -377,7 +377,12 @@ impl ProfileStore {
                  initialized = 1"#,
             params![d.source, d.url, d.title, d.artist, d.author, d.description, genre, d.status, d.thumbnail_url],
         )?;
-        Ok(self.find_manga(d.source, &d.url)?.expect("just inserted"))
+        let id = self.find_manga(d.source, &d.url)?.expect("just inserted");
+        // A finished series isn't checked by Library Update any more, so it can't be failing.
+        if crate::watch::FINISHED_STATUSES.contains(&d.status) {
+            self.clear_update_failure(id)?;
+        }
+        Ok(id)
     }
 
     pub fn set_favorite(&self, manga_id: i64, favorite: bool) -> Result<()> {
@@ -388,6 +393,10 @@ impl ProfileStore {
              WHERE id = ?3",
             params![favorite, now, manga_id],
         )?;
+        if !favorite {
+            // Out of the Library = no longer checked by Library Update.
+            self.clear_update_failure(manga_id)?;
+        }
         Ok(())
     }
 

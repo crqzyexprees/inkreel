@@ -114,7 +114,7 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
     }
     if !state.fresh.is_empty() {
         let cards = state.fresh.iter().map(|m| {
-            container(library::cover_card(s, fx, m, Message::Home(Msg::Open(m.id)))).width(150).height(270).into()
+            container(library::cover_card(s, fx, m, false, Message::Home(Msg::Open(m.id)))).width(150).height(270).into()
         });
         page = page.push(section("New chapters", Some(Tab::Library), shelf(row(cards).spacing(16))));
     }

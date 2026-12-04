@@ -44,6 +44,12 @@
 //!   web                           a manga's page → Open in browser
 //!   chapters panel|flip|clear|sort <source|number|date|name>|filter <unread|downloaded|bookmarked>|scanlator <name>=on|off
 //!   library-filter <unread|started|downloaded|bookmarked|completed|clear>   cycle one (ignored → ✓ → ✕)
+//!   library-sort <title|lastread|unread|added> / library-category <name|all>
+//!   failures / retry-failed      open "Failing to update" / press its "Retry failed"
+//!   waitfor checks               until no Library Update is running (any kind, e.g. after an install)
+//!   downloads pause|resume       the Download queue's Pause / Resume
+//!   log-state                    write Library Update failures, unchecked manga, the Download queue and
+//!                                the Library's category/sort to the log
 //!   category add <name> | rename <name>=<new> | rename-start <name> | up|down|delete <name>   (in Settings)
 //!   search-all <query>            Browse's "Search all sources"
 //!   open-result <n>
@@ -122,6 +128,8 @@ enum Wait {
     Restored,
     /// A Profile is open.
     Opened,
+    /// No Library Update running.
+    Checks,
 }
 
 impl Autopilot {
@@ -266,6 +274,7 @@ impl App {
                         || self.session.is_some()
                 }
                 Wait::Opened => self.session.is_some(),
+                Wait::Checks => self.session.as_ref().is_some_and(|s| s.update.progress.is_none()),
                 Wait::Restored =>!matches!(&self.screen, Screen::Settings(st) if st.busy.is_some()),
             };
             if !done && !timed_out {
@@ -317,6 +326,7 @@ impl App {
                     "settings" => Wait::Settings,
                     "novel" => Wait::Novel,
                     "question" => Wait::Question,
+                    "checks" => Wait::Checks,
                     _ => Wait::Pages,
                 });
                 Task::none()
@@ -752,6 +762,42 @@ impl App {
                 Some(f) => self.update_library(library::Msg::Filter(f)),
                 None => self.update_library(library::Msg::ClearFilters),
             },
+            "library-sort" => {
+                let sort = match arg.as_str() {
+                    "lastread" => library::Sort::LastRead,
+                    "unread" => library::Sort::Unread,
+                    "added" => library::Sort::Added,
+                    _ => library::Sort::Title,
+                };
+                self.update_library(library::Msg::Sort(sort))
+            }
+            "library-category" => {
+                let id = self.session.as_ref().and_then(|s| s.categories.iter().find(|c| c.name.eq_ignore_ascii_case(&arg)).map(|c| c.id));
+                self.update_library(library::Msg::Category(id))
+            }
+            "failures" => self.update_failures(crate::screens::update_failures::Msg::Show),
+            "retry-failed" => self.update_failures(crate::screens::update_failures::Msg::RetryAll),
+            "downloads" => self.update_downloads(if arg == "pause" { crate::downloads::Msg::Pause } else { crate::downloads::Msg::Resume }),
+            "log-state" => {
+                if let Some(s) = &self.session {
+                    let failing: Vec<String> = s.failing().iter().map(|f| format!("{} x{}: {}", f.title, f.count, f.reason)).collect();
+                    let q = &s.downloads;
+                    tracing::info!(
+                        "autopilot: state: failing={} {failing:?} unchecked={} queue active={:?} waiting={} failed={} paused={} saved={}",
+                        failing.len(),
+                        s.unchecked_missing_extension(),
+                        q.active.as_ref().map(|a| a.job.chapter_id),
+                        q.waiting.len(),
+                        q.failed.len(),
+                        q.paused,
+                        s.store.download_queue().map(|v| v.len()).unwrap_or(0),
+                    );
+                    if let Screen::Library(l) = &self.screen {
+                        tracing::info!("autopilot: library category={:?} sort={:?} search={:?}", l.category, l.sort, l.search);
+                    }
+                }
+                Task::none()
+            }
             "filters" => self.update_browse(browse::Msg::ToggleFilters),
             "expand" => {
                 let i = match &self.screen {

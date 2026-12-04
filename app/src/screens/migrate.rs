@@ -150,8 +150,10 @@ impl App {
                         if report.unmatched_read > 0 {
                             note.push_str(&format!(" ({} read chapters have no match there)", report.unmatched_read));
                         }
+                        // Back from the new manga goes to the Library as this Profile left it.
+                        let library = s.library_view.take().unwrap_or_else(|| crate::screens::library::State::load(&s.store, &s.categories));
                         self.toast(note);
-                        return self.open_manga(to, Some(Box::new(Screen::Library(Default::default()))));
+                        return self.open_manga(to, Some(Box::new(Screen::Library(library))));
                     }
                     Err(e) => state.error = Some(e),
                 }

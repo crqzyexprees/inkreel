@@ -6,3 +6,4 @@ Profiles don't share Sources: each Profile has its own installed Extensions, Ext
 
 - Identical Extension files are stored once on disk internally, but each Profile sees only its own installs.
 - Opening several Profiles at once is possible later, but would mean one JVM per open Profile.
+- A Profile's Download queue waits while another Profile is open and resumes when it opens again; keeping its runner alive in the background would cost a second JVM and would show that a hidden Profile exists.

@@ -4,8 +4,13 @@
 //! Several Sources are checked at once, but each Source sees one request at a time: Extensions
 //! rate-limit per Source, so asking one Source for many manga in parallel would only queue up
 //! inside the runner (and some Sources block clients that try).
+//!
+//! Each manga that fails gets a saved record (since when, how many updates in a row, the
+//! latest reason), cleared when it next updates. Manga whose Extension isn't installed are
+//! skipped, not failed: the Library lists those separately.
 
 use std::{
+    collections::HashSet,
     future::Future,
     sync::{
         Arc,
@@ -38,6 +43,9 @@ pub struct UpdateState {
     pub last_run: Option<Instant>,
     /// The running update, so it can be cancelled (dropping it stops the update too).
     handle: Option<task::Handle>,
+    /// Manga to check as soon as the running update finishes (asked for while it ran:
+    /// "Retry failed", or an Extension that finished installing).
+    queued: HashSet<i64>,
 }
 
 impl UpdateState {
@@ -59,6 +67,12 @@ pub enum Msg {
     Progress(usize, usize),
     Done(Result<Report, String>),
     Cancel,
+}
+
+/// Manga Library Update checks: in the Library and not finished (Mihon skips Completed and
+/// Cancelled series by default).
+pub fn checked(m: &inkreel_core::LibraryEntry) -> bool {
+    !inkreel_core::watch::FINISHED_STATUSES.contains(&m.status)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -109,27 +123,40 @@ struct Target {
 }
 
 impl App {
+    /// Check the whole Library.
     pub fn start_library_update(&mut self) -> Task<Message> {
+        self.start_library_update_for(None)
+    }
+
+    /// Check only these manga (`None` = the whole Library). If an update is already running,
+    /// a partial one waits for it and runs straight after; a whole one is dropped.
+    pub fn start_library_update_for(&mut self, only: Option<HashSet<i64>>) -> Task<Message> {
         let Some(s) = &mut self.session else { return Task::none() };
         if s.update.progress.is_some() {
+            if let Some(ids) = only {
+                s.update.queued.extend(ids);
+            }
             return Task::none();
         }
-        let installed: std::collections::HashSet<i64> = s.sources.iter().map(|x| x.id).collect();
+        let _ = s.store.forget_unchecked_update_failures();
+        let installed: HashSet<i64> = s.sources.iter().map(|x| x.id).collect();
         let targets: Vec<Target> = s
             .library
             .iter()
-            // Skip finished series (Mihon does the same by default), and manga whose Source
-            // isn't installed in this Profile (nothing could be checked for them).
-            .filter(|m| m.status != 2 && m.status != 5)
-            .filter(|m| installed.contains(&m.source))
+            .filter(|m| only.as_ref().is_none_or(|ids| ids.contains(&m.id)))
+            // Manga whose Source isn't installed in this Profile are skipped (nothing could be
+            // checked for them); the Library says how many.
+            .filter(|m| checked(m) && installed.contains(&m.source))
             .map(|m| Target { manga_id: m.id, source: m.source, url: m.url.clone(), title: m.title.clone() })
             .collect();
         if targets.is_empty() {
             return Task::none();
         }
         s.update.progress = Some((0, targets.len()));
-        s.update.ran_this_launch = true;
-        s.update.last_run = Some(Instant::now());
+        if only.is_none() {
+            s.update.ran_this_launch = true;
+            s.update.last_run = Some(Instant::now());
+        }
         let data = self.data.clone();
         let profile = s.profile.id;
         let runner = s.runner.clone();
@@ -155,6 +182,7 @@ impl App {
                 if let Some(h) = s.update.handle.take() {
                     h.abort();
                 }
+                s.update.queued.clear();
                 if s.update.progress.take().is_some() {
                     // Chapters found before the cancel are already saved.
                     s.reload_library();
@@ -168,18 +196,25 @@ impl App {
                 s.update.progress = None;
                 s.update.handle = None;
                 s.reload_library();
+                let queued = std::mem::take(&mut s.update.queued);
                 match result {
                     Ok(r) => {
                         if !r.failed.is_empty() {
                             tracing::warn!(?r.failed, "some manga failed to update");
                         }
                         match r.summary() {
-                            Some((text, true)) => self.error(text),
+                            // The toast opens the list of manga failing to update.
+                            Some((text, true)) => {
+                                self.error_with(text, "See why", Message::Failures(crate::screens::update_failures::Msg::Show))
+                            }
                             Some((text, false)) => self.toast(text),
                             None => {}
                         }
                     }
                     Err(e) => self.error(format!("Library Update failed: {e}")),
+                }
+                if !queued.is_empty() {
+                    return self.start_library_update_for(Some(queued));
                 }
             }
         }
@@ -215,49 +250,64 @@ async fn run(
             // One connection per Source worker, reused for each manga it saves.
             let mut store: Option<ProfileStore> = None;
             for t in group {
-                let result = async {
+                let fetched = async {
                     let m = client.resolve_manga(t.source, &t.url, &t.title).await?;
                     client.fetch_manga(m.id, false, true).await
                 }
-                .await;
-                match result {
-                    Ok((_, chapters)) => {
-                        let chapters: Vec<SourceChapter> = chapters
-                            .into_iter()
-                            .map(|c| SourceChapter {
-                                url: c.url,
-                                name: c.name,
-                                scanlator: c.scanlator,
-                                date_upload: c.upload_date,
-                                chapter_number: c.chapter_number,
-                                source_order: c.source_order,
-                            })
-                            .collect();
-                        let (data, open) = (data.clone(), store.take());
-                        let manga_id = t.manga_id;
-                        let saved = tokio::task::spawn_blocking(move || {
-                            let st = match open {
-                                Some(st) => st,
-                                None => ProfileStore::open(&data, profile).map_err(|e| e.to_string())?,
-                            };
-                            let new = st.sync_chapters(manga_id, &chapters).map_err(|e| e.to_string())?;
-                            Ok::<_, String>((st, new))
+                .await
+                .map(|(_, chapters)| {
+                    chapters
+                        .into_iter()
+                        .map(|c| SourceChapter {
+                            url: c.url,
+                            name: c.name,
+                            scanlator: c.scanlator,
+                            date_upload: c.upload_date,
+                            chapter_number: c.chapter_number,
+                            source_order: c.source_order,
                         })
-                        .await
-                        .map_err(|e| e.to_string())
-                        .and_then(|r| r);
-                        match saved {
-                            Ok((st, new)) => {
-                                store = Some(st);
-                                if new > 0 {
-                                    report.new_chapters += new;
-                                    report.manga_with_new.push(t.title);
-                                }
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|e| e.to_string());
+                // Save the chapters and clear the manga's failure, or record the failure.
+                let (data, open) = (data.clone(), store.take());
+                let manga_id = t.manga_id;
+                let saved = tokio::task::spawn_blocking(move || {
+                    let st = match open {
+                        Some(st) => st,
+                        None => ProfileStore::open(&data, profile).map_err(|e| e.to_string())?,
+                    };
+                    let outcome = match fetched {
+                        Ok(chapters) => match st.sync_chapters(manga_id, &chapters) {
+                            Ok(new) => {
+                                let _ = st.clear_update_failure(manga_id);
+                                Ok(new)
                             }
+                            Err(e) => Err(format!("couldn't save its chapters: {e}")),
+                        },
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = &outcome {
+                        let _ = st.record_update_failure(manga_id, e);
+                    }
+                    Ok::<_, String>((st, outcome))
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+                match saved {
+                    Ok((st, outcome)) => {
+                        store = Some(st);
+                        match outcome {
+                            Ok(new) if new > 0 => {
+                                report.new_chapters += new;
+                                report.manga_with_new.push(t.title);
+                            }
+                            Ok(_) => {}
                             Err(e) => report.failed.push((t.title, e)),
                         }
                     }
-                    Err(e) => report.failed.push((t.title, e.to_string())),
+                    Err(e) => report.failed.push((t.title, e)),
                 }
                 let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                 let _ = tx.send(Msg::Progress(n, total)).await;

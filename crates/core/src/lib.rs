@@ -17,12 +17,14 @@ pub mod migrate;
 pub mod novel;
 pub mod profiles;
 mod schema;
+pub mod watch;
 
 use std::path::{Path, PathBuf};
 
 pub use chapter_view::{ChapterFilter, ChapterSort, ChapterView};
 pub use library::{Category, ChapterInfo, LibraryEntry, ProfileStore};
 pub use profiles::{Profile, Profiles};
+pub use watch::UpdateFailure;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

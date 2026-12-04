@@ -34,6 +34,41 @@ pub const SEARCH_ID: &str = "library-search";
 
 /// Profile setting holding the Library filters, like `unread=1,downloaded=-1`.
 pub const FILTER_KEY: &str = "library_filter";
+/// Profile settings holding the category tab last chosen (a category id, "" = All) and the sort.
+pub const CATEGORY_KEY: &str = "library_category";
+pub const SORT_KEY: &str = "library_sort";
+
+impl State {
+    /// The Library as this Profile last left it: category and sort (the search isn't kept).
+    /// A category that has been deleted since falls back to All.
+    pub fn load(store: &ProfileStore, categories: &[inkreel_core::Category]) -> Self {
+        let category = store
+            .setting(CATEGORY_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|id| categories.iter().any(|c| c.id == *id));
+        let sort = store.setting(SORT_KEY).ok().flatten().and_then(|v| Sort::from_key(&v)).unwrap_or_default();
+        Self { category, search: String::new(), sort }
+    }
+}
+
+impl Sort {
+    const ALL: [Sort; 4] = [Sort::Title, Sort::LastRead, Sort::Unread, Sort::Added];
+
+    fn key(self) -> &'static str {
+        match self {
+            Sort::Title => "title",
+            Sort::LastRead => "last_read",
+            Sort::Unread => "unread",
+            Sort::Added => "added",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key() == key)
+    }
+}
 
 /// Mihon's Library filters, each ignored, required (✓) or excluded (✕).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,9 +192,19 @@ impl App {
                     s.library_filters.save(&s.store);
                 }
             }
-            Msg::Category(c) => state.category = c,
+            Msg::Category(c) => {
+                state.category = c;
+                if let Some(s) = &self.session {
+                    let _ = s.store.set_setting(CATEGORY_KEY, &c.map(|id| id.to_string()).unwrap_or_default());
+                }
+            }
             Msg::Search(s) => state.search = s,
-            Msg::Sort(s) => state.sort = s,
+            Msg::Sort(sort) => {
+                state.sort = sort;
+                if let Some(s) = &self.session {
+                    let _ = s.store.set_setting(SORT_KEY, sort.key());
+                }
+            }
             Msg::Open(id) => return self.open_manga(id, None),
             Msg::UpdateNow => return self.start_library_update(),
         }
@@ -244,6 +289,23 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
         );
     }
 
+    // What Library Update couldn't do: failing manga, and manga it can't check at all.
+    let mut notices = column![].spacing(6);
+    let failing = s.failing().len();
+    if failing > 0 {
+        let label = if failing == 1 { "1 manga is failing to update".to_owned() } else { format!("{failing} manga are failing to update") };
+        notices = notices.push(notice(ui::DANGER, label, Message::Failures(crate::screens::update_failures::Msg::Show)));
+    }
+    let unchecked = s.unchecked_missing_extension();
+    if unchecked > 0 {
+        let label = if unchecked == 1 {
+            "1 manga wasn't checked: its Extension isn't installed".to_owned()
+        } else {
+            format!("{unchecked} manga weren't checked: their Extensions aren't installed")
+        };
+        notices = notices.push(notice(ui::WARNING, label, Message::Nav(crate::app::Tab::Extensions)));
+    }
+
     let items = visible(state, s);
     let body: Element<'a, Message> = if s.library.is_empty() {
         ui::empty_state(
@@ -253,13 +315,37 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
     } else if items.is_empty() {
         ui::empty_state("Nothing here", "No manga match this category, search or filters.")
     } else {
-        let cards = items.into_iter().map(|m| cover_card(s, fx, m, Message::Library(Msg::Open(m.id))));
+        let cards = items.into_iter().map(|m| {
+            let failing = s.failure(m.id).is_some();
+            cover_card(s, fx, m, failing, Message::Library(Msg::Open(m.id)))
+        });
         scrollable(container(grid(cards).fluid(170).spacing(18).height(grid::aspect_ratio(2, 3.7))).padding([8, 32]))
             .height(Length::Fill)
             .into()
     };
-    column![column![header, filters, filter_row].spacing(12).padding(iced::Padding { top: 28.0, right: 32.0, bottom: 12.0, left: 32.0 }), body]
+    column![column![notices, header, filters, filter_row].spacing(12).padding(iced::Padding { top: 20.0, right: 32.0, bottom: 12.0, left: 32.0 }), body]
         .height(Length::Fill)
+        .into()
+}
+
+/// A one-line notice at the top of the Library (a coloured dot, the text, "Show →").
+fn notice<'a>(color: iced::Color, label: String, on_press: Message) -> Element<'a, Message> {
+    let dot = container(space()).width(8).height(8).style(move |_: &Theme| container::Style {
+        background: Some(color.into()),
+        border: iced::Border { radius: 999.0.into(), ..Default::default() },
+        ..Default::default()
+    });
+    button(row![dot, text(label).size(14), space().width(Length::Fill), text("Show →").size(13).color(ui::TEXT_DIM)].spacing(10).align_y(Alignment::Center))
+        .on_press(on_press)
+        .width(Length::Fill)
+        .padding([8, 14])
+        .style(move |t: &Theme, st| {
+            let mut b = ui::secondary(t, st);
+            b.border.color = color.scale_alpha(0.45);
+            b.background = Some(color.scale_alpha(if matches!(st, button::Status::Hovered) { 0.16 } else { 0.08 }).into());
+            b.text_color = ui::TEXT;
+            b
+        })
         .into()
 }
 
@@ -282,12 +368,16 @@ fn category_button<'a>(label: String, id: Option<i64>, active: Option<i64>, coun
 }
 
 /// A cover with its title; grows a little under the pointer and fades in when it loads.
-pub fn cover_card<'a>(s: &'a Session, fx: &'a crate::fx::Fx, m: &'a LibraryEntry, on_press: Message) -> Element<'a, Message> {
+/// `failing` adds a warning mark (the manga's Library Updates are failing).
+pub fn cover_card<'a>(s: &'a Session, fx: &'a crate::fx::Fx, m: &'a LibraryEntry, failing: bool, on_press: Message) -> Element<'a, Message> {
     let key = CoverKey::Manga(m.id);
     let zoom = fx.zoom(key, iced::time::Instant::now());
     let mut layers = stack![cover_image(s.cover(key), &m.title, zoom)];
     if m.unread_chapters > 0 {
         layers = layers.push(container(ui::badge(m.unread_chapters.to_string())).padding(8));
+    }
+    if failing {
+        layers = layers.push(container(warning_mark()).width(Length::Fill).align_x(Alignment::End).padding(8));
     }
     let body = column![
         container(layers).height(Length::Fill).width(Length::Fill),
@@ -302,6 +392,22 @@ pub fn cover_card<'a>(s: &'a Session, fx: &'a crate::fx::Fx, m: &'a LibraryEntry
     .key(key).on_show(move |_| Message::WantCover(key))
     .anticipate(400)
     .into()
+}
+
+/// A small round "!" in the danger colour: this manga is failing to update.
+fn warning_mark<'a>() -> Element<'a, Message> {
+    container(text("!").size(13).font(ui::BOLD).color(iced::Color::WHITE))
+        .width(22)
+        .height(22)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(|_: &Theme| container::Style {
+            background: Some(ui::DANGER.into()),
+            border: iced::Border { radius: 999.0.into(), width: 2.0, color: ui::BG },
+            shadow: iced::Shadow { color: iced::Color::BLACK.scale_alpha(0.4), offset: iced::Vector::new(0.0, 2.0), blur_radius: 6.0 },
+            ..Default::default()
+        })
+        .into()
 }
 
 pub fn cover_view<'a>(state: Option<&CoverState>, title: &str) -> Element<'a, Message> {

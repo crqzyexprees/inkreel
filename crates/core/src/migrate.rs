@@ -114,6 +114,7 @@ impl ProfileStore {
         if opts.remove_old {
             tx.execute("UPDATE manga SET favorite = 0, favorite_modified_at = ?2 WHERE id = ?1", params![from, crate::now_millis()])?;
             tx.execute("DELETE FROM manga_category WHERE manga_id = ?1", [from])?;
+            tx.execute("DELETE FROM update_failure WHERE manga_id = ?1", [from])?;
         }
         tx.commit()?;
         Ok(report)

@@ -67,6 +67,33 @@ impl App {
             }
             return Task::none();
         }
+        // Handled wherever the person is now: installs often finish after they've moved on.
+        if let Msg::Done(pkgs, result) = msg {
+            let check = match result {
+                Ok(sources) => {
+                    for src in &sources {
+                        let _ = s.store.set_source_name(src.id, &src.display_name);
+                    }
+                    let before: HashSet<i64> = s.sources.iter().map(|x| x.id).collect();
+                    let added: HashSet<i64> = sources.iter().map(|x| x.id).filter(|id| !before.contains(id)).collect();
+                    s.set_sources(sources);
+                    s.sources_loaded = true;
+                    // Manga a newly installed Extension can check are checked right away.
+                    let ids: HashSet<i64> =
+                        s.library.iter().filter(|m| added.contains(&m.source) && crate::update::checked(m)).map(|m| m.id).collect();
+                    if ids.is_empty() { Task::none() } else { self.start_library_update_for(Some(ids)) }
+                }
+                Err(e) => {
+                    self.error(e);
+                    Task::none()
+                }
+            };
+            let Screen::Extensions(state) = &mut self.screen else { return check };
+            for p in &pkgs {
+                state.busy.remove(p);
+            }
+            return Task::batch([check, self.update_extensions(Msg::Refresh)]);
+        }
         let Screen::Extensions(state) = &mut self.screen else { return Task::none() };
         let runner = s.runner.clone();
         match msg {
@@ -121,21 +148,7 @@ impl App {
                     return change(state, runner, pkgs, Action::Update);
                 }
             }
-            Msg::Done(pkgs, result) => {
-                for p in &pkgs {
-                    state.busy.remove(p);
-                }
-                match result {
-                    Ok(sources) => {
-                        for src in &sources {
-                            let _ = s.store.set_source_name(src.id, &src.display_name);
-                        }
-                        s.set_sources(sources);
-                    }
-                    Err(e) => self.error(e),
-                }
-                return self.update_extensions(Msg::Refresh);
-            }
+            Msg::Done(..) => {}
             Msg::Filter(f) => state.filter = f,
             Msg::Lang(LangChoice(l)) => {
                 let _ = s.store.set_setting(browse::LANG_KEY, &l);

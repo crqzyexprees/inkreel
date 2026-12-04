@@ -1,6 +1,10 @@
 //! Opt-in Downloads: chapters saved as CBZ inside the open Profile's folder, one chapter at a
 //! time (pages fetched a few at a time). Downloads are never shared between Profiles.
 //!
+//! The Download queue (waiting and failed chapters, and whether it's paused) is saved in the
+//! Profile after every change. It waits while another Profile is open, because only one
+//! runner ever runs (ADR 0003), and carries on when its own Profile opens again.
+//!
 //! Each page goes into the page cache as soon as it arrives, so a download that fails or is
 //! paused part-way picks up where it stopped, and only one page at a time is held in memory
 //! while the CBZ is written.
@@ -15,7 +19,7 @@ use iced::{
 use inkreel_core::ProfileStore;
 
 use crate::{
-    app::{App, Message, Screen},
+    app::{App, Message, Screen, Session},
     pages,
     runner_handle::RunnerHandle,
 };
@@ -55,6 +59,17 @@ pub struct Active {
 }
 
 impl Queue {
+    /// The queue as saved in the Profile: the running chapter first (so it resumes first),
+    /// then the waiting ones, then the failed ones with why.
+    fn saved(&self) -> Vec<(i64, Option<&str>)> {
+        self.active
+            .iter()
+            .map(|a| (a.job.chapter_id, None))
+            .chain(self.waiting.iter().map(|j| (j.chapter_id, None)))
+            .chain(self.failed.iter().map(|(j, e)| (j.chapter_id, Some(e.as_str()))))
+            .collect()
+    }
+
     /// Downloads running or about to run (a paused queue isn't busy).
     pub fn is_busy(&self) -> bool {
         self.active.is_some() || (!self.paused && !self.waiting.is_empty())
@@ -120,6 +135,48 @@ pub enum Msg {
     Resume,
 }
 
+/// What it takes to download a chapter, from the Profile's store.
+fn job(s: &Session, chapter_id: i64) -> Option<Job> {
+    let ch = s.store.chapter(chapter_id).ok()??;
+    let m = s.store.manga(ch.manga_id).ok()??;
+    let source_name = s.source_name(m.source);
+    Some(Job {
+        chapter_id,
+        source: m.source,
+        target: s.store.download_target(&source_name, &m.title, &ch),
+        manga_url: m.url,
+        manga_title: m.title,
+        chapter_url: ch.url,
+        chapter_name: ch.name,
+    })
+}
+
+impl Session {
+    /// Save the Download queue (and whether it's paused) in the Profile.
+    pub fn save_download_queue(&self) {
+        if let Err(e) = self.store.save_download_queue(&self.downloads.saved()) {
+            tracing::warn!("couldn't save the Download queue: {e}");
+        }
+        let _ = self.store.set_download_queue_paused(self.downloads.paused);
+    }
+
+    /// Bring back the Download queue saved when this Profile was last open. Chapters that
+    /// were downloaded meanwhile, or are gone, are dropped.
+    pub fn load_download_queue(&mut self) {
+        self.downloads.paused = self.store.download_queue_paused();
+        for (id, error) in self.store.download_queue().unwrap_or_default() {
+            if self.store.download_path(id).ok().flatten().is_some() {
+                continue;
+            }
+            let Some(job) = job(self, id) else { continue };
+            match error {
+                Some(e) => self.downloads.failed.push((job, e)),
+                None => self.downloads.waiting.push_back(job),
+            }
+        }
+    }
+}
+
 impl App {
     /// Queue chapters for download (skips ones already downloaded or queued).
     pub fn enqueue_downloads(&mut self, chapter_ids: &[i64]) -> Task<Message> {
@@ -131,27 +188,25 @@ impl App {
             {
                 continue;
             }
-            let Ok(Some(ch)) = s.store.chapter(id) else { continue };
-            let Ok(Some(m)) = s.store.manga(ch.manga_id) else { continue };
-            let source_name = s.source_name(m.source);
+            let Some(job) = job(s, id) else { continue };
             s.downloads.failed.retain(|(j, _)| j.chapter_id != id);
-            s.downloads.waiting.push_back(Job {
-                chapter_id: id,
-                source: m.source,
-                manga_url: m.url.clone(),
-                manga_title: m.title.clone(),
-                chapter_url: ch.url.clone(),
-                chapter_name: ch.name.clone(),
-                target: s.store.download_target(&source_name, &m.title, &ch),
-            });
+            s.downloads.waiting.push_back(job);
             added += 1;
         }
         if added == 0 {
             return Task::none();
         }
+        s.save_download_queue();
         if s.downloads.paused {
-            self.toast("Added to Downloads (paused)");
+            self.toast("Added to the Download queue (paused)");
         }
+        self.pump_downloads()
+    }
+
+    /// Start the Download queue saved for the Profile that just opened, unless it was paused.
+    pub fn resume_saved_downloads(&mut self) -> Task<Message> {
+        let Some(s) = &mut self.session else { return Task::none() };
+        s.load_download_queue();
         self.pump_downloads()
     }
 
@@ -160,14 +215,13 @@ impl App {
         let Some(s) = &mut self.session else { return Task::none() };
         s.downloads.waiting.retain(|j| j.chapter_id != chapter_id);
         s.downloads.failed.retain(|(j, _)| j.chapter_id != chapter_id);
-        if s.downloads.active.as_ref().is_some_and(|a| a.job.chapter_id == chapter_id) {
-            if let Some(a) = s.downloads.active.take() {
-                a.handle.abort();
-                let _ = std::fs::remove_file(part_file(&a.job.target));
-            }
-            return self.pump_downloads();
+        let was_running = s.downloads.active.as_ref().is_some_and(|a| a.job.chapter_id == chapter_id);
+        if was_running && let Some(a) = s.downloads.active.take() {
+            a.handle.abort();
+            let _ = std::fs::remove_file(part_file(&a.job.target));
         }
-        Task::none()
+        s.save_download_queue();
+        if was_running { self.pump_downloads() } else { Task::none() }
     }
 
     fn pump_downloads(&mut self) -> Task<Message> {
@@ -226,6 +280,7 @@ impl App {
                         s.downloads.failed.push((active.job, e));
                     }
                 }
+                s.save_download_queue();
                 if let Screen::Manga(m) = &mut self.screen {
                     m.downloaded = s.store.downloaded_chapters(m.entry.id).unwrap_or_default();
                 }
@@ -255,22 +310,27 @@ impl App {
             Msg::Cancel(id) => self.cancel_download(id),
             Msg::Retry(id) => {
                 s.downloads.retry(Some(id));
+                s.save_download_queue();
                 self.pump_downloads()
             }
             Msg::RetryAll => {
                 s.downloads.retry(None);
+                s.save_download_queue();
                 self.pump_downloads()
             }
             Msg::ClearFailed => {
                 s.downloads.failed.clear();
+                s.save_download_queue();
                 Task::none()
             }
             Msg::Pause => {
                 s.downloads.pause();
+                s.save_download_queue();
                 Task::none()
             }
             Msg::Resume => {
                 s.downloads.paused = false;
+                s.save_download_queue();
                 self.pump_downloads()
             }
         }
@@ -540,6 +600,18 @@ mod tests {
         assert_eq!(q.retry(None), 2);
         assert!(q.failed.is_empty());
         assert_eq!(q.waiting.iter().map(|j| j.chapter_id).collect::<Vec<_>>(), [2, 1, 3]);
+    }
+
+    #[test]
+    fn saved_queue_puts_the_running_chapter_first_and_keeps_failures() {
+        let mut q = Queue::default();
+        q.waiting.extend([job(2), job(3)]);
+        q.failed.push((job(4), "HTTP 500".into()));
+        q.waiting.push_front(job(1));
+        assert_eq!(q.saved(), vec![(1, None), (2, None), (3, None), (4, Some("HTTP 500"))]);
+        // Pausing puts the running chapter back in front, so the saved order doesn't change.
+        q.pause();
+        assert_eq!(q.saved()[0], (1, None));
     }
 
     #[test]

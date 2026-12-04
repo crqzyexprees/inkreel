@@ -142,6 +142,23 @@ CREATE TABLE IF NOT EXISTS download (
     bytes       INTEGER NOT NULL,
     created_at  INTEGER NOT NULL
 );
+-- The Download queue: chapters asked for but not saved yet, in order. `error` says why one
+-- failed (NULL = still waiting). Whether the queue is paused is the setting `download_queue_paused`.
+CREATE TABLE IF NOT EXISTS download_queue (
+    chapter_id  INTEGER PRIMARY KEY REFERENCES chapter(id) ON DELETE CASCADE,
+    position    INTEGER NOT NULL,
+    error       TEXT
+);
+
+-- Library manga whose Library Updates keep failing: since when, how many updates in a row,
+-- and the latest reason. Cleared when the manga updates again, or stops being checked.
+CREATE TABLE IF NOT EXISTS update_failure (
+    manga_id  INTEGER PRIMARY KEY REFERENCES manga(id) ON DELETE CASCADE,
+    since     INTEGER NOT NULL,
+    count     INTEGER NOT NULL,
+    reason    TEXT NOT NULL
+);
+
 -- Local Library: files/folders added from anywhere, read in place, never in Backups.
 CREATE TABLE IF NOT EXISTS local_root (
     path      TEXT PRIMARY KEY,

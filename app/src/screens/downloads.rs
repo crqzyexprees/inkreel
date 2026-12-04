@@ -1,5 +1,6 @@
-//! The Downloads view: the chapter downloading now, the queue, and failed chapters, with
-//! Pause / Resume, cancel, Retry and Clear failed. Opened from the nav bar's download status.
+//! The Download queue view: the chapter downloading now, the chapters waiting, and failed
+//! chapters, with Pause / Resume, cancel, Retry and Clear failed. Opened from the nav bar's
+//! download status. The queue is saved per Profile, paused or not.
 
 use iced::{
     Alignment, Element, Length,
@@ -35,7 +36,7 @@ pub fn view<'a>(_state: &'a State, s: &'a Session) -> Element<'a, Message> {
     };
     let header = row![
         button("← Back").on_press(Message::Download(Msg::Back)).style(ui::ghost),
-        ui::heading("Downloads"),
+        ui::heading("Download queue"),
         space().width(Length::Fill),
         pause,
     ]
@@ -58,7 +59,7 @@ pub fn view<'a>(_state: &'a State, s: &'a Session) -> Element<'a, Message> {
             .spacing(8)
             .into()
         }
-        None if q.paused && !q.waiting.is_empty() => ui::muted("Paused. Resume to carry on where it stopped.").into(),
+        None if q.paused && !q.waiting.is_empty() => ui::muted("Paused. Resume to carry on where it stopped (it stays paused after a restart).").into(),
         None => ui::muted("Nothing downloading.").into(),
     };
     page = page.push(ui::card(column![ui::section_title("Downloading"), now].spacing(10)).width(Length::Fill));
@@ -108,7 +109,7 @@ pub fn view<'a>(_state: &'a State, s: &'a Session) -> Element<'a, Message> {
     }
 
     if !q.has_anything() {
-        page = page.push(ui::muted("Chapters you download from a manga's page show up here while they download."));
+        page = page.push(ui::muted("Chapters you download from a manga's page wait here until they're saved. The queue is kept when you close Inkreel or switch Profiles."));
     }
     scrollable(container(page).width(Length::Fill).align_x(Alignment::Center)).height(Length::Fill).into()
 }

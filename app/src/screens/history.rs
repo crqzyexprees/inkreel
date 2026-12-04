@@ -80,7 +80,7 @@ fn resume_target(entry: &HistoryEntry, chapters: &[inkreel_core::ChapterInfo]) -
 }
 
 /// "Today", "Yesterday", or the date, for the day `ms` falls on in `now`'s time zone.
-fn day_label<Tz: TimeZone>(ms: i64, now: &DateTime<Tz>) -> String {
+pub(crate) fn day_label<Tz: TimeZone>(ms: i64, now: &DateTime<Tz>) -> String {
     let Some(at) = now.timezone().timestamp_millis_opt(ms).single() else { return String::new() };
     let (day, today) = (at.date_naive(), now.date_naive());
     match (today - day).num_days() {

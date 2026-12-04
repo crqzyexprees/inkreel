@@ -58,6 +58,8 @@ pub struct App {
 pub struct Toast {
     pub text: String,
     pub error: bool,
+    /// A button on the toast, e.g. "See why" on a Library Update with failures.
+    pub action: Option<(String, Message)>,
 }
 
 pub struct Session {
@@ -88,6 +90,11 @@ pub struct Session {
     /// restored when their tab is opened again.
     pub library_view: Option<library::State>,
     pub browse_view: Option<browse::State>,
+    /// Library manga failing to update (saved per Profile), by title.
+    pub update_failures: Vec<inkreel_core::UpdateFailure>,
+    /// Whether the runner has said which Sources are installed yet (until then, nothing can
+    /// be said about manga whose Extension is missing).
+    pub sources_loaded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +148,7 @@ pub enum Screen {
     Novel(crate::novel::State),
     Downloads(crate::screens::downloads::State),
     History(crate::screens::history::State),
+    UpdateFailures(crate::screens::update_failures::State),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +183,7 @@ impl Tab {
             Tab::Extensions => "Extensions",
             Tab::Stats => "Stats",
             Tab::Settings => "Settings",
-            Tab::Downloads => "Downloads",
+            Tab::Downloads => "Download queue",
         }
     }
 }
@@ -218,6 +226,7 @@ pub enum Message {
     SourceSettings(source_settings::Msg),
     Novel(crate::novel::Msg),
     History(crate::screens::history::Msg),
+    Failures(crate::screens::update_failures::Msg),
     /// Search-all-sources results: (search generation, source, result).
     Found(u64, i64, Result<Vec<inkreel_runner::RunnerManga>, String>),
 }
@@ -262,6 +271,7 @@ impl Message {
             Message::SourceSettings(_) => "SourceSettings",
             Message::Novel(_) => "Novel",
             Message::History(_) => "History",
+            Message::Failures(_) => "Failures",
         }
     }
 }
@@ -354,8 +364,10 @@ impl App {
                 subs.push(window::frames().map(|at| Message::Autopilot(crate::autopilot::Msg::Drawn(at))));
             }
         }
-        if self.toast.is_some() {
-            subs.push(iced::time::every(std::time::Duration::from_secs(5)).map(|_| Message::DismissToast));
+        if let Some(t) = &self.toast {
+            // A toast with a button stays longer, so there's time to press it.
+            let secs = if t.action.is_some() { 12 } else { 5 };
+            subs.push(iced::time::every(std::time::Duration::from_secs(secs)).map(|_| Message::DismissToast));
         }
         if self.animating(Instant::now()) {
             subs.push(window::frames().map(|_| Message::Frame));
@@ -364,12 +376,18 @@ impl App {
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), error: false });
+        self.toast = Some(Toast { text: text.into(), error: false, action: None });
         self.fx.show_toast(Instant::now());
     }
 
     pub fn error(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), error: true });
+        self.toast = Some(Toast { text: text.into(), error: true, action: None });
+        self.fx.show_toast(Instant::now());
+    }
+
+    /// An error toast with a button that does `action`.
+    pub fn error_with(&mut self, text: impl Into<String>, label: impl Into<String>, action: Message) {
+        self.toast = Some(Toast { text: text.into(), error: true, action: Some((label.into(), action)) });
         self.fx.show_toast(Instant::now());
     }
 
@@ -400,6 +418,7 @@ impl App {
             Screen::Novel(_) => (12, 0),
             Screen::Downloads(_) => (13, 0),
             Screen::History(_) => (14, 0),
+            Screen::UpdateFailures(_) => (15, 0),
         }
     }
 
@@ -447,6 +466,8 @@ impl App {
             library_filters: Default::default(),
             library_view: None,
             browse_view: None,
+            update_failures: Vec::new(),
+            sources_loaded: false,
         };
         session.library_filters = crate::screens::library::Filters::load(&session.store);
         session.source_lang = session.store.setting(browse::LANG_KEY).ok().flatten().unwrap_or_else(|| "en".into());
@@ -463,7 +484,8 @@ impl App {
         } else {
             Task::none()
         };
-        Task::batch([self.start_runner(), update])
+        // The Download queue left when this Profile was last open carries on (unless paused).
+        Task::batch([self.start_runner(), update, self.resume_saved_downloads()])
     }
 
     pub fn start_runner(&mut self) -> Task<Message> {
@@ -554,6 +576,7 @@ impl App {
                 match result {
                     Ok(sources) => {
                         s.runner_state = RunnerState::Ready;
+                        s.sources_loaded = true;
                         for src in &sources {
                             let _ = s.store.set_source_name(src.id, &src.display_name);
                         }
@@ -672,6 +695,7 @@ impl App {
             Message::Update(msg) => self.update_library_update(msg),
             Message::Novel(msg) => self.update_novel(msg),
             Message::History(msg) => self.update_history(msg),
+            Message::Failures(msg) => self.update_failures(msg),
         }
     }
 
@@ -758,6 +782,7 @@ impl App {
             Screen::Migrate(_) => self.update_migrate(migrate::Msg::Back),
             Screen::Downloads(_) => self.update_downloads(crate::downloads::Msg::Back),
             Screen::Reader(_) => self.update_reader(reader::Msg::Back),
+            Screen::UpdateFailures(_) => self.update_failures(crate::screens::update_failures::Msg::Back),
             _ => Task::none(),
         }
     }
@@ -813,7 +838,12 @@ impl App {
             }
             Tab::Library => {
                 s.reload_library();
-                self.screen = Screen::Library(s.library_view.take().unwrap_or_default());
+                let mut st = s.library_view.take().unwrap_or_else(|| library::State::load(&s.store, &s.categories));
+                // A category deleted since it was left falls back to All.
+                if st.category.is_some_and(|c| !s.categories.iter().any(|x| x.id == c)) {
+                    st.category = None;
+                }
+                self.screen = Screen::Library(st);
                 Task::none()
             }
             Tab::Browse => {
@@ -860,7 +890,9 @@ impl App {
         Some(match &self.screen {
             Screen::Home(_) => Tab::Home,
             Screen::Reader(r) if r.local.is_some() => Tab::Local,
-            Screen::Library(_) | Screen::Manga(_) | Screen::Reader(_) | Screen::Migrate(_) => Tab::Library,
+            Screen::Library(_) | Screen::Manga(_) | Screen::Reader(_) | Screen::Migrate(_) | Screen::UpdateFailures(_) => {
+                Tab::Library
+            }
             Screen::Local(_) => Tab::Local,
             Screen::Browse(_) => Tab::Browse,
             Screen::Extensions(_) => Tab::Extensions,
@@ -973,6 +1005,7 @@ impl App {
             (Screen::Novel(state), Some(_)) => crate::novel::view(state),
             (Screen::Downloads(state), Some(s)) => crate::screens::downloads::view(state, s),
             (Screen::History(state), Some(s)) => crate::screens::history::view(state, s, &self.fx),
+            (Screen::UpdateFailures(state), Some(s)) => crate::screens::update_failures::view(state, s),
         };
         // New screens fade up into place.
         let p = self.fx.screen_progress(Instant::now());
@@ -1002,11 +1035,14 @@ impl App {
             border: iced::Border { radius: 999.0.into(), ..Default::default() },
             ..Default::default()
         });
-        let toast = container(
-            row![dot, text(&t.text).size(14), button(text("Dismiss").size(13).color(ui::TEXT_DIM)).on_press(Message::DismissToast).style(ui::ghost).padding([4, 8])]
-                .spacing(12)
-                .align_y(Alignment::Center),
-        )
+        let mut line = row![dot, text(&t.text).size(14)].spacing(12).align_y(Alignment::Center);
+        if let Some((label, msg)) = &t.action {
+            line = line.push(button(text(label.as_str()).size(13)).on_press(msg.clone()).style(ui::secondary).padding([4, 10]));
+        }
+        let line = line.push(
+            button(text("Dismiss").size(13).color(ui::TEXT_DIM)).on_press(Message::DismissToast).style(ui::ghost).padding([4, 8]),
+        );
+        let toast = container(line)
         .padding(iced::Padding { top: 10.0, right: 10.0, bottom: 10.0, left: 16.0 })
         .style(move |_: &Theme| container::Style {
             background: Some(ui::SURFACE_HI.into()),
@@ -1134,7 +1170,7 @@ impl App {
                     let pct = if a.total > 0 { a.done * 100 / a.total } else { 0 };
                     (ui::ACCENT, format!("Downloading {pct}%{tail}{failed}"))
                 }
-                None if q.paused && more > 0 => (ui::WARNING, format!("Downloads paused{tail}{failed}")),
+                None if q.paused && more > 0 => (ui::WARNING, format!("Download queue paused{tail}{failed}")),
                 None => (ui::DANGER, format!("{} downloads failed", q.failed.len())),
             };
             right = right.push(
@@ -1226,6 +1262,30 @@ impl Session {
     pub fn reload_library(&mut self) {
         self.library = self.store.library().unwrap_or_default();
         self.categories = self.store.categories().unwrap_or_default();
+        self.update_failures = self.store.update_failures().unwrap_or_default();
+    }
+
+    /// Manga failing to update, leaving out those whose Extension isn't installed (they
+    /// aren't checked at all; [`Self::unchecked_missing_extension`] counts them instead).
+    pub fn failing(&self) -> Vec<&inkreel_core::UpdateFailure> {
+        self.update_failures
+            .iter()
+            .filter(|f| !self.sources_loaded || self.sources.iter().any(|x| x.id == f.source))
+            .collect()
+    }
+
+    pub fn failure(&self, manga_id: i64) -> Option<&inkreel_core::UpdateFailure> {
+        self.failing().into_iter().find(|f| f.manga_id == manga_id)
+    }
+
+    /// Library manga that Library Update would check but can't, because their Extension isn't
+    /// installed in this Profile. 0 until the runner has listed the installed Sources.
+    pub fn unchecked_missing_extension(&self) -> usize {
+        if !self.sources_loaded {
+            return 0;
+        }
+        let installed: std::collections::HashSet<i64> = self.sources.iter().map(|x| x.id).collect();
+        self.library.iter().filter(|m| update::checked(m) && !installed.contains(&m.source)).count()
     }
 
     pub fn set_sources(&mut self, sources: Vec<SourceInfo>) {
@@ -1259,6 +1319,7 @@ impl Session {
                 Screen::Migrate(m) => Some(*m.back),
                 Screen::SourceSettings(st) => Some(*st.back),
                 Screen::Downloads(d) => d.back.map(|b| *b),
+                Screen::UpdateFailures(f) => f.back.map(|b| *b),
                 Screen::Reader(r) => Some(match r.local {
                     Some(l) => *l.back,
                     None => Screen::Manga(r.manga),

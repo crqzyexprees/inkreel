@@ -26,6 +26,10 @@ _Avoid_: Refresh, sync, check
 The files and folders a Profile has added from anywhere on the computer (comics, PDFs, EPUB comics and novels), read where they already live rather than moved; kept separate from the Library and left out of Backups.
 _Avoid_: Files, imports, local source
 
+**History**:
+The manga a Profile has read, newest first, each shown with the chapter it read last; one entry per manga, not one per chapter.
+_Avoid_: Reading log, recently read
+
 **Reading Mode**:
 How a manga's pages are laid out while reading: paged left-to-right, paged right-to-left, paged vertical, webtoon, or continuous vertical. A Profile has a default, and each manga can override it.
 _Avoid_: Viewer, layout
@@ -33,6 +37,10 @@ _Avoid_: Viewer, layout
 **Download**:
 A chapter a Profile chose to save to the computer so it can be read offline; chapters are otherwise read straight from the Source. Downloads belong to one Profile and are never shared.
 _Avoid_: Offline copy, cache
+
+**Download queue**:
+The chapters a Profile asked to download that aren't saved yet, in order, including ones that failed; it belongs to one Profile and waits while another Profile is open.
+_Avoid_: Downloads (for chapters not yet saved), download list
 
 **Reading Time**:
 How long a Profile has spent reading, kept per manga and per Local Library item; it stays in the Profile's stats even after the item is removed.
