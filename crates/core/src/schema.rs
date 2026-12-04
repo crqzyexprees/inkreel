@@ -187,6 +187,13 @@ CREATE TABLE IF NOT EXISTS local_hidden (
     path  TEXT PRIMARY KEY
 );
 
+-- The file the person picked as a Local series' (folder's) cover, by content so renames and
+-- moves keep it. No row = the plain placeholder.
+CREATE TABLE IF NOT EXISTS local_series_cover (
+    series       TEXT PRIMARY KEY,
+    fingerprint  TEXT NOT NULL
+);
+
 -- Page bookmarks (Inkreel only; Mihon Backups have no page bookmarks).
 -- kind: 'chapter' (target = chapter.id) or 'local' (target = local_item.id).
 CREATE TABLE IF NOT EXISTS page_bookmark (

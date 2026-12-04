@@ -221,6 +221,13 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Found>) {
     }
 }
 
+/// The item shown as a series' cover: the first one with the chosen content that is still on
+/// disk. `None` means the plain placeholder.
+pub fn series_cover<'a>(items: &[&'a LocalItem], fingerprint: Option<&str>) -> Option<&'a LocalItem> {
+    let fp = fingerprint?;
+    items.iter().copied().find(|i| i.fingerprint == fp && !i.missing)
+}
+
 const ITEM_SELECT: &str = "SELECT id, path, kind, fingerprint, series, title, pages, last_page, finished, last_read, missing, root
                            FROM local_item";
 
@@ -380,6 +387,26 @@ impl ProfileStore {
         Ok(())
     }
 
+    /// Chosen series covers: series name → content fingerprint.
+    pub fn local_series_covers(&self) -> Result<HashMap<String, String>> {
+        let mut stmt = self.db.prepare("SELECT series, fingerprint FROM local_series_cover")?;
+        let v = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Pick a series' cover by content, or `None` to go back to the placeholder.
+    pub fn set_local_series_cover(&self, series: &str, fingerprint: Option<&str>) -> Result<()> {
+        match fingerprint {
+            Some(fp) => self.db.execute(
+                "INSERT INTO local_series_cover (series, fingerprint) VALUES (?1, ?2)
+                 ON CONFLICT(series) DO UPDATE SET fingerprint = ?2",
+                params![series, fp],
+            )?,
+            None => self.db.execute("DELETE FROM local_series_cover WHERE series = ?1", [series])?,
+        };
+        Ok(())
+    }
+
     /// Local Reading Time: (title, ms), most read first. Includes items since removed.
     pub fn local_reading_time(&self) -> Result<Vec<(String, i64)>> {
         let mut stmt = self.db.prepare(
@@ -455,5 +482,43 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].series, "One Shot");
         assert_eq!(found[0].kind, Kind::Folder);
+    }
+
+    #[test]
+    fn series_cover_kept_by_content() {
+        let (tmp, store) = store();
+        let lib = tmp.path().join("Comics");
+        let series = lib.join("Saga");
+        std::fs::create_dir_all(&series).unwrap();
+        std::fs::write(series.join("Vol 1.cbz"), b"zip-bytes-vol-1").unwrap();
+        std::fs::write(series.join("Vol 2.cbz"), b"zip-bytes-vol-2").unwrap();
+        store.add_local_root(&lib, &scan(&lib)).unwrap();
+        assert!(store.local_series_covers().unwrap().is_empty(), "no cover chosen by default");
+
+        let items = store.local_items().unwrap();
+        let vol2 = items.iter().find(|i| i.title == "Vol 2").unwrap().clone();
+        store.set_local_series_cover("Saga", Some(&vol2.fingerprint)).unwrap();
+        let covers = store.local_series_covers().unwrap();
+        assert_eq!(covers.get("Saga"), Some(&vol2.fingerprint));
+
+        // Renamed on disk: still the cover.
+        std::fs::rename(series.join("Vol 2.cbz"), series.join("Saga 02.cbz")).unwrap();
+        store.sync_local_root(&lib, &scan(&lib)).unwrap();
+        let items = store.local_items().unwrap();
+        let refs: Vec<&LocalItem> = items.iter().collect();
+        let cover = series_cover(&refs, covers.get("Saga").map(String::as_str)).unwrap();
+        assert!(cover.path.ends_with("Saga 02.cbz"));
+
+        // Gone from disk: no cover (placeholder), not a stale picture.
+        std::fs::remove_file(series.join("Saga 02.cbz")).unwrap();
+        store.sync_local_root(&lib, &scan(&lib)).unwrap();
+        let items = store.local_items().unwrap();
+        let refs: Vec<&LocalItem> = items.iter().collect();
+        assert!(series_cover(&refs, covers.get("Saga").map(String::as_str)).is_none());
+        assert!(series_cover(&refs, None).is_none());
+
+        // Reset to the default.
+        store.set_local_series_cover("Saga", None).unwrap();
+        assert!(store.local_series_covers().unwrap().is_empty());
     }
 }
