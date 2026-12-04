@@ -58,6 +58,8 @@
 //!   novel <action>                a novel reader action: toc, toc-go:<n>, settings, set:<key>=<value>,
 //!                                 key:<ArrowLeft|ArrowRight|PageDown|Space|Escape…>, panels-close, info
 //!   novel-shot <path.png>         picture of the novel reader's page (its own window isn't ours to capture)
+//!   local-add <path> / local-series <name>|- / local-read <title>   Local Library: add, open a folder, read
+//!   local-view list|grid / local-cover <title>|-   folder page layout / make a file the folder cover (- = reset)
 //!   novel-close                   close the novel and wait until it has saved
 //!   quit
 
@@ -563,7 +565,7 @@ impl App {
                 }
                 self.update_local(crate::screens::local::Msg::Picked(vec![PathBuf::from(arg)]))
             }
-            "local-series" => self.update_local(crate::screens::local::Msg::Series(Some(arg))),
+            "local-series" => self.update_local(crate::screens::local::Msg::Series((arg != "-").then_some(arg))),
             "local-read" => {
                 let q = arg.to_lowercase();
                 let id = match &self.screen {
@@ -577,6 +579,25 @@ impl App {
                     }
                     None => Task::none(),
                 }
+            }
+            "local-view" => {
+                let v = crate::screens::local::View::from_key(&arg).unwrap_or_default();
+                self.update_local(crate::screens::local::Msg::View(v))
+            }
+            "local-cover" => {
+                // `local-cover <title substring>` makes that file its folder's cover; `local-cover -`
+                // with a folder open resets it.
+                let q = arg.to_lowercase();
+                let msg = match &self.screen {
+                    Screen::Local(st) if arg == "-" => st.series.clone().map(|sr| crate::screens::local::Msg::SetCover(sr, None)),
+                    Screen::Local(st) => st
+                        .items
+                        .iter()
+                        .find(|i| i.title.to_lowercase().contains(&q))
+                        .map(|i| crate::screens::local::Msg::SetCover(i.series.clone(), Some(i.fingerprint.clone()))),
+                    _ => None,
+                };
+                msg.map(|m| self.update_local(m)).unwrap_or_else(Task::none)
             }
             "accept-repo" => Task::done(Message::AcceptRepo(true)),
             "update" => {

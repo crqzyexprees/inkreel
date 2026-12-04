@@ -2,7 +2,10 @@
 //! time this tab opens, so new files appear and moved files keep their progress. Inkreel never
 //! deletes, moves or edits these files.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 use iced::{
     Alignment, Element, Length, Task,
@@ -27,12 +30,45 @@ pub struct State {
     pub filter: String,
     pub scanning: bool,
     pub show_folders: bool,
+    /// Chosen folder covers: series → content fingerprint (no entry = plain placeholder).
+    pub covers: HashMap<String, String>,
+    /// How a folder's files are shown; saved per Profile.
+    pub view: View,
+}
+
+/// How a folder's files are laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    List,
+    Grid,
+}
+
+pub const VIEW_KEY: &str = "local_view";
+
+impl View {
+    pub fn key(self) -> &'static str {
+        match self {
+            View::List => "list",
+            View::Grid => "grid",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Self> {
+        match k {
+            "list" => Some(View::List),
+            "grid" => Some(View::Grid),
+            _ => None,
+        }
+    }
 }
 
 impl State {
     pub fn reload(&mut self, store: &ProfileStore) {
         self.items = store.local_items().unwrap_or_default();
         self.roots = store.local_roots().unwrap_or_default();
+        self.covers = store.local_series_covers().unwrap_or_default();
+        self.view = store.setting(VIEW_KEY).ok().flatten().and_then(|v| View::from_key(&v)).unwrap_or_default();
     }
 
     /// Series name → its items in reading order.
@@ -64,6 +100,9 @@ pub enum Msg {
     Remove(i64),
     RemoveRoot(PathBuf),
     ToggleFolders,
+    /// Use this content as the folder's cover, or `None` for the plain placeholder.
+    SetCover(String, Option<String>),
+    View(View),
 }
 
 /// Image file names inside a folder, in reading order.
@@ -192,6 +231,19 @@ impl App {
             Msg::Series(name) => state.series = name,
             Msg::Filter(f) => state.filter = f,
             Msg::ToggleFolders => state.show_folders = !state.show_folders,
+            Msg::SetCover(series, fingerprint) => match s.store.set_local_series_cover(&series, fingerprint.as_deref()) {
+                Ok(()) => {
+                    match fingerprint {
+                        Some(fp) => state.covers.insert(series, fp),
+                        None => state.covers.remove(&series),
+                    };
+                }
+                Err(e) => self.error(format!("Couldn't change the cover: {e}")),
+            },
+            Msg::View(v) => {
+                state.view = v;
+                let _ = s.store.set_setting(VIEW_KEY, v.key());
+            }
             Msg::Read(id) => {
                 let Some(item) = state.items.iter().find(|i| i.id == id) else { return Task::none() };
                 if item.missing {
@@ -331,10 +383,11 @@ fn series_grid<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, 
         .filter(|(name, items)| f.is_empty() || name.to_lowercase().contains(&f) || items.iter().any(|i| i.title.to_lowercase().contains(&f)))
         .map(|(name, items)| {
             let first = items[0];
-            let key = CoverKey::Local(first.id);
+            let cover_item = local::series_cover(&items, state.covers.get(&name).map(String::as_str));
+            let key = CoverKey::Local(cover_item.unwrap_or(first).id);
             let unfinished = items.iter().filter(|i| !i.finished).count();
             let missing = items.iter().filter(|i| i.missing).count();
-            let mut layers = iced::widget::stack![cover_view(s.cover(key), &name)];
+            let mut layers = iced::widget::stack![folder_cover(s, cover_item, &name)];
             if unfinished > 0 && items.len() > 1 {
                 layers = layers.push(container(ui::badge(unfinished.to_string())).padding(6));
             }
@@ -352,14 +405,50 @@ fn series_grid<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, 
                 ui::muted(sub),
             ]
             .spacing(4);
-            sensor(button(body).on_press(Message::Local(Msg::Series(Some(name)))).padding(0).style(ui::ghost))
-                .key(key).on_show(move |_| Message::WantCover(key))
-                .anticipate(400)
-                .into()
+            let sensor = sensor(button(body).on_press(Message::Local(Msg::Series(Some(name)))).padding(0).style(ui::ghost)).key(key);
+            match cover_item {
+                Some(_) => sensor.on_show(move |_| Message::WantCover(key)).anticipate(400).into(),
+                None => sensor.into(),
+            }
         });
     scrollable(container(grid(cards).fluid(170).spacing(14).height(grid::aspect_ratio(2, 3.9))).padding(16))
         .height(Length::Fill)
         .into()
+}
+
+/// A folder's cover: the chosen file's cover, or the plain placeholder.
+fn folder_cover<'a>(s: &'a crate::app::Session, cover: Option<&LocalItem>, name: &str) -> Element<'a, Message> {
+    match cover {
+        Some(it) => cover_view(s.cover(CoverKey::Local(it.id)), name),
+        None => folder_placeholder(name),
+    }
+}
+
+/// The default folder cover: a plain folder shape with the folder's name, like a file manager.
+fn folder_placeholder<'a>(name: &str) -> Element<'a, Message> {
+    let shape = |_: &iced::Theme| container::Style {
+        background: Some(ui::TEXT_DIM.scale_alpha(0.28).into()),
+        border: iced::Border { radius: 6.0.into(), ..Default::default() },
+        ..Default::default()
+    };
+    let folder = column![
+        container(space()).width(34).height(12).style(shape),
+        container(space()).width(84).height(58).style(shape),
+    ]
+    .spacing(0);
+    container(
+        column![folder, text(name.to_owned()).size(14).color(ui::TEXT_DIM).align_x(Alignment::Center)]
+            .spacing(14)
+            .align_x(Alignment::Center)
+            .padding(12),
+    )
+    .center(Length::Fill)
+    .style(|_: &iced::Theme| container::Style {
+        background: Some(ui::SURFACE_HI.into()),
+        border: iced::Border { radius: 12.0.into(), width: 1.0, color: ui::BORDER },
+        ..Default::default()
+    })
+    .into()
 }
 
 fn kind_label(k: Kind) -> &'static str {
@@ -374,65 +463,159 @@ fn kind_label(k: Kind) -> &'static str {
     }
 }
 
+/// "PDF · page 4 of 30", "EPUB · 35% read", "CBZ · finished", …
+fn item_status(s: &crate::app::Session, it: &LocalItem) -> String {
+    let mut sub = vec![kind_label(it.kind).to_owned()];
+    if it.missing {
+        sub.push("file missing".into());
+    }
+    if s.novel.as_ref().is_some_and(|n| n.item_id == it.id) {
+        sub.push("open in the novel reader".into());
+    }
+    if it.finished {
+        sub.push("finished".into());
+    } else if let Some(pos) = (it.kind == Kind::Epub).then(|| s.store.novel_position(&it.fingerprint).ok().flatten()).flatten() {
+        // Novels keep their place as an EPUB CFI; show how far through the book that is.
+        sub.push(format!("{}% read", (pos.fraction * 100.0).round()));
+    } else if it.last_page > 0 {
+        sub.push(if it.pages > 0 { format!("page {} of {}", it.last_page + 1, it.pages) } else { format!("page {}", it.last_page + 1) });
+    }
+    sub.join("  ·  ")
+}
+
+/// An item's own cover, loaded when it scrolls into view.
+fn item_cover<'a>(s: &'a crate::app::Session, it: &LocalItem) -> Element<'a, Message> {
+    let key = CoverKey::Local(it.id);
+    let mut layers = iced::widget::stack![cover_view(s.cover(key), &it.title)];
+    if it.pages > 0 && it.last_page > 0 && !it.finished {
+        let pct = (it.last_page + 1) as f32 / it.pages as f32;
+        layers = layers.push(container(crate::screens::home::progress(pct)).height(Length::Fill).align_y(Alignment::End).padding(6));
+    }
+    sensor(layers).key(key).on_show(move |_| Message::WantCover(key)).anticipate(400).into()
+}
+
+/// "Use as folder cover", or a quiet label on the file that already is.
+fn cover_button<'a>(series: &str, it: &LocalItem, is_cover: bool, label: &'static str) -> Element<'a, Message> {
+    if is_cover {
+        ui::muted("Folder cover").size(12).into()
+    } else {
+        button(text(label).size(12))
+            .on_press_maybe((!it.missing).then(|| Message::Local(Msg::SetCover(series.to_owned(), Some(it.fingerprint.clone())))))
+            .style(ui::ghost)
+            .into()
+    }
+}
+
 fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str) -> Element<'a, Message> {
     let groups = state.grouped();
-    let items: Vec<LocalItem> = groups.get(series).map(|v| v.iter().map(|i| (*i).clone()).collect()).unwrap_or_default();
-    let cover_key = items.first().map(|i| CoverKey::Local(i.id));
-    let cover = container(cover_view(cover_key.and_then(|k| s.cover(k)), series)).width(170).height(250);
+    let refs = groups.get(series).cloned().unwrap_or_default();
+    let chosen = state.covers.get(series).map(String::as_str);
+    let cover_item = local::series_cover(&refs, chosen).cloned();
+    let items: Vec<LocalItem> = refs.iter().map(|i| (*i).clone()).collect();
+    let cover_id = cover_item.as_ref().map(|i| i.id);
+    let header_cover: Element<'a, Message> = match &cover_item {
+        Some(it) => {
+            let key = CoverKey::Local(it.id);
+            sensor(cover_view(s.cover(key), series)).key(key).on_show(move |_| Message::WantCover(key)).into()
+        }
+        None => folder_placeholder(series),
+    };
+    let cover = container(header_cover).width(170).height(250);
     let read = items.iter().filter(|i| i.finished).count();
+    let view_chip = |label: &'static str, v: View| {
+        button(text(label).size(13)).on_press(Message::Local(Msg::View(v))).padding([5, 12]).style(ui::chip(state.view == v))
+    };
+    let mut actions = row![
+        button(text(if items.iter().any(|i| i.last_read > 0) { "Continue" } else { "Start reading" }).size(15))
+            .on_press(Message::Local(Msg::Continue(series.to_owned())))
+            .style(ui::primary),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if chosen.is_some() {
+        actions = actions.push(
+            button(text("Reset to default cover").size(13))
+                .on_press(Message::Local(Msg::SetCover(series.to_owned(), None)))
+                .style(ui::secondary),
+        );
+    }
     let header = row![
         cover,
         column![
             text(series).size(26),
             ui::muted(format!("{} item{} · {read} finished", items.len(), if items.len() == 1 { "" } else { "s" })),
-            button(text(if items.iter().any(|i| i.last_read > 0) { "Continue" } else { "Start reading" }).size(15))
-                .on_press(Message::Local(Msg::Continue(series.to_owned())))
-                .style(ui::primary),
+            actions,
+            row![view_chip("List", View::List), view_chip("Grid", View::Grid)].spacing(6),
         ]
         .spacing(12),
     ]
     .spacing(24);
-    let mut list = column![].spacing(2);
-    for it in items {
-        let id = it.id;
-        let mut sub = vec![kind_label(it.kind).to_owned()];
-        let reading_now = s.novel.as_ref().is_some_and(|n| n.item_id == it.id);
-        if reading_now {
-            sub.push("open in the novel reader".into());
+
+    let files: Element<'a, Message> = match state.view {
+        View::List => {
+            let mut list = column![].spacing(4);
+            for it in &items {
+                let id = it.id;
+                let info = column![text(it.title.clone()).size(15), ui::muted(item_status(s, it)), ui::muted(it.path.display().to_string())].spacing(2);
+                let open = button(row![container(item_cover(s, it)).width(60).height(90), info].spacing(14).align_y(Alignment::Center))
+                    .on_press(Message::Local(Msg::Read(id)))
+                    .style(ui::ghost)
+                    .width(Length::Fill);
+                let mut line = row![open].spacing(8).align_y(Alignment::Center);
+                if it.missing {
+                    line = line.push(button(text("Locate…").size(12)).on_press(Message::Local(Msg::Locate(id))).style(ui::secondary));
+                }
+                line = line
+                    .push(cover_button(series, it, cover_id == Some(id), "Use as folder cover"))
+                    .push(button(text("Remove").size(12)).on_press(Message::Local(Msg::Remove(id))).style(ui::ghost));
+                list = list.push(line);
+            }
+            list.into()
         }
-        if it.finished {
-            sub.push("finished".into());
-        } else if let Some(pos) = (it.kind == Kind::Epub).then(|| s.store.novel_position(&it.fingerprint).ok().flatten()).flatten() {
-            // Novels keep their place as an EPUB CFI; show how far through the book that is.
-            sub.push(format!("{}% read", (pos.fraction * 100.0).round()));
-        } else if it.last_page > 0 {
-            sub.push(if it.pages > 0 { format!("page {} of {}", it.last_page + 1, it.pages) } else { format!("page {}", it.last_page + 1) });
+        View::Grid => {
+            let cards = items.iter().map(|it| {
+                let id = it.id;
+                let open = button(
+                    column![
+                        container(item_cover(s, it)).height(Length::Fill).width(Length::Fill),
+                        ui::card_title_owned(it.title.clone()),
+                        ui::muted(item_status(s, it)).size(12).wrapping(text::Wrapping::None),
+                    ]
+                    .spacing(4),
+                )
+                .on_press(Message::Local(Msg::Read(id)))
+                .padding(0)
+                .style(ui::ghost)
+                .height(Length::Fill);
+                let tools = row![
+                    cover_button(series, it, cover_id == Some(id), "Use as cover"),
+                    space().width(Length::Fill),
+                    button(text("Remove").size(12)).on_press(Message::Local(Msg::Remove(id))).style(ui::ghost),
+                ]
+                .align_y(Alignment::Center);
+                column![open, tools].spacing(2).into()
+            });
+            grid(cards).fluid(160).spacing(14).height(grid::aspect_ratio(2, 4.2)).into()
         }
-        let info = column![text(it.title.clone()).size(15), ui::muted(sub.join("  ·  ")), ui::muted(it.path.display().to_string())].spacing(2);
-        let action: Element<'a, Message> = if it.missing {
-            row![
-                ui::muted("File missing"),
-                button(text("Locate…").size(12)).on_press(Message::Local(Msg::Locate(id))).style(ui::secondary),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            space().width(0).into()
-        };
-        list = list.push(
-            row![
-                button(info).on_press(Message::Local(Msg::Read(id))).style(ui::ghost).width(Length::Fill),
-                action,
-                button(text("Remove").size(12)).on_press(Message::Local(Msg::Remove(id))).style(ui::ghost),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-    }
+    };
     column![
         container(button("← All series").on_press(Message::Local(Msg::Series(None))).style(ui::ghost)).padding([0, 12]),
-        scrollable(column![header, list].spacing(18).padding([8, 28])).height(Length::Fill),
+        scrollable(column![header, files].spacing(18).padding([8, 28])).height(Length::Fill),
     ]
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_mode_round_trips() {
+        assert_eq!(View::default(), View::List);
+        for v in [View::List, View::Grid] {
+            assert_eq!(View::from_key(v.key()), Some(v));
+        }
+        assert_eq!(View::from_key("grid"), Some(View::Grid));
+        assert_eq!(View::from_key("tiles"), None);
+    }
 }
