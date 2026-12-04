@@ -165,6 +165,10 @@ pub enum Tab {
     Downloads,
 }
 
+/// The Inkreel emblem for the top bar (one handle, so it's uploaded once).
+static LOGO: std::sync::LazyLock<Handle> =
+    std::sync::LazyLock::new(|| Handle::from_bytes(&include_bytes!("../../assets/icons/inkreel-64.png")[..]));
+
 impl Tab {
     /// Tabs shown in the top bar, in order (Home is reached through the wordmark).
     pub const BAR: [Tab; 7] = [Tab::Library, Tab::History, Tab::Local, Tab::Browse, Tab::Extensions, Tab::Stats, Tab::Settings];
@@ -1105,21 +1109,7 @@ impl App {
         let tabs = stack![highlight, row(Tab::BAR.map(tab))];
 
         let on_home = active == Tab::Home;
-        let mark = container(text("i").size(16).font(ui::BOLD).color(iced::Color::WHITE))
-            .width(28)
-            .height(28)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(|_: &Theme| container::Style {
-                background: Some(iced::Background::Gradient(iced::Gradient::Linear(
-                    iced::gradient::Linear::new(iced::Radians(2.3))
-                        .add_stop(0.0, ui::ACCENT)
-                        .add_stop(1.0, iced::Color::from_rgb(0.56, 0.36, 1.0)),
-                ))),
-                border: iced::Border { radius: 8.0.into(), ..Default::default() },
-                shadow: iced::Shadow { color: ui::ACCENT.scale_alpha(0.35), offset: iced::Vector::new(0.0, 3.0), blur_radius: 10.0 },
-                ..Default::default()
-            });
+        let mark = iced::widget::image(LOGO.clone()).width(30).height(30);
         let wordmark = button(
             row![mark, text("Inkreel").size(19).font(ui::BOLD).color(if on_home { ui::TEXT } else { ui::TEXT.scale_alpha(0.92) })]
                 .spacing(10)

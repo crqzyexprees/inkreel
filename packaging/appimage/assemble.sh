@@ -105,8 +105,9 @@ rm -f "$appdir/usr/lib/inkreel/runtime/lib/server/classes_nocoops.jsa"
 install -Dm644 "$here/$app_id.desktop" "$appdir/usr/share/applications/$app_id.desktop"
 install -Dm644 "$here/$app_id.appdata.xml" "$appdir/usr/share/metainfo/$app_id.appdata.xml"
 sed -i "s/@VERSION@/$version/" "$appdir/usr/share/metainfo/$app_id.appdata.xml"
-install -Dm644 "$src/assets/inkreel-256.png" "$appdir/usr/share/icons/hicolor/256x256/apps/$app_id.png"
-install -Dm644 "$src/assets/inkreel.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
+for n in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "$src/assets/icons/inkreel-$n.png" "$appdir/usr/share/icons/hicolor/${n}x$n/apps/$app_id.png"
+done
 cp "$appdir/usr/share/applications/$app_id.desktop" "$appdir/"
 cp "$src/assets/inkreel-256.png" "$appdir/$app_id.png"
 ln -s "$app_id.png" "$appdir/.DirIcon"
