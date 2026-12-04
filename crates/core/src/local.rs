@@ -228,6 +228,35 @@ pub fn series_cover<'a>(items: &[&'a LocalItem], fingerprint: Option<&str>) -> O
     items.iter().copied().find(|i| i.fingerprint == fp && !i.missing)
 }
 
+/// A renamed folder keeps its cover: a cover whose folder has nothing left on disk follows its
+/// file to the folder the file is in now, if that folder has no cover of its own. (A cover file
+/// moved into another folder doesn't take that folder over, because its old folder isn't empty.)
+fn follow_renamed_folders(tx: &rusqlite::Transaction) -> Result<()> {
+    let orphans: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT series, fingerprint FROM local_series_cover c
+             WHERE NOT EXISTS (SELECT 1 FROM local_item i WHERE i.series = c.series AND i.missing = 0)",
+        )?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    for (old, fp) in orphans {
+        let new: Option<String> = tx
+            .query_row(
+                "SELECT i.series FROM local_item i
+                 WHERE i.fingerprint = ?1 AND i.missing = 0
+                   AND NOT EXISTS (SELECT 1 FROM local_series_cover c WHERE c.series = i.series)
+                 ORDER BY i.id LIMIT 1",
+                [&fp],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(new) = new {
+            tx.execute("UPDATE local_series_cover SET series = ?2 WHERE series = ?1", params![old, new])?;
+        }
+    }
+    Ok(())
+}
+
 const ITEM_SELECT: &str = "SELECT id, path, kind, fingerprint, series, title, pages, last_page, finished, last_read, missing, root
                            FROM local_item";
 
@@ -333,6 +362,7 @@ impl ProfileStore {
                 }
             }
         }
+        follow_renamed_folders(&tx)?;
         tx.commit()?;
         Ok(report)
     }
@@ -351,16 +381,27 @@ impl ProfileStore {
         let r = root.to_string_lossy();
         self.db.execute("DELETE FROM local_item WHERE root = ?1", [&r])?;
         self.db.execute("DELETE FROM local_root WHERE path = ?1", [&r])?;
+        self.db.execute("DELETE FROM local_series_cover WHERE series NOT IN (SELECT series FROM local_item)", [])?;
         Ok(())
     }
 
-    /// Stop showing one item; remembered so a rescan of its folder doesn't bring it back.
+    /// Stop showing one item; remembered so a rescan of its folder doesn't bring it back. If it
+    /// was its folder's cover (and no copy of it is left there), the folder goes back to the
+    /// placeholder.
     pub fn remove_local_item(&self, id: i64) -> Result<()> {
         self.db.execute(
             "INSERT OR IGNORE INTO local_hidden (path) SELECT path FROM local_item WHERE id = ?1",
             [id],
         )?;
+        let item = self.local_item(id)?;
         self.db.execute("DELETE FROM local_item WHERE id = ?1", [id])?;
+        if let Some(it) = item {
+            self.db.execute(
+                "DELETE FROM local_series_cover WHERE series = ?1 AND fingerprint = ?2
+                 AND NOT EXISTS (SELECT 1 FROM local_item WHERE series = ?1 AND fingerprint = ?2)",
+                params![it.series, it.fingerprint],
+            )?;
+        }
         Ok(())
     }
 
@@ -520,5 +561,68 @@ mod tests {
         // Reset to the default.
         store.set_local_series_cover("Saga", None).unwrap();
         assert!(store.local_series_covers().unwrap().is_empty());
+    }
+
+    fn saga(tmp: &tempfile::TempDir, store: &ProfileStore) -> (PathBuf, LocalItem) {
+        let lib = tmp.path().join("Comics");
+        std::fs::create_dir_all(lib.join("Saga")).unwrap();
+        std::fs::create_dir_all(lib.join("Other")).unwrap();
+        std::fs::write(lib.join("Saga").join("Vol 1.cbz"), b"zip-bytes-vol-1").unwrap();
+        std::fs::write(lib.join("Saga").join("Vol 2.cbz"), b"zip-bytes-vol-2").unwrap();
+        std::fs::write(lib.join("Other").join("X.cbz"), b"zip-bytes-x").unwrap();
+        store.add_local_root(&lib, &scan(&lib)).unwrap();
+        let vol2 = store.local_items().unwrap().into_iter().find(|i| i.title == "Vol 2").unwrap();
+        store.set_local_series_cover("Saga", Some(&vol2.fingerprint)).unwrap();
+        (lib, vol2)
+    }
+
+    #[test]
+    fn folder_rename_keeps_series_cover() {
+        let (tmp, store) = store();
+        let (lib, vol2) = saga(&tmp, &store);
+        std::fs::rename(lib.join("Saga"), lib.join("Saga (2012)")).unwrap();
+        store.sync_local_root(&lib, &scan(&lib)).unwrap();
+        let covers = store.local_series_covers().unwrap();
+        assert_eq!(covers.get("Saga (2012)"), Some(&vol2.fingerprint));
+        assert!(!covers.contains_key("Saga"));
+    }
+
+    #[test]
+    fn cover_file_moved_into_another_folder_does_not_take_it_over() {
+        let (tmp, store) = store();
+        let (lib, _) = saga(&tmp, &store);
+        std::fs::rename(lib.join("Saga").join("Vol 2.cbz"), lib.join("Other").join("Vol 2.cbz")).unwrap();
+        store.sync_local_root(&lib, &scan(&lib)).unwrap();
+        let covers = store.local_series_covers().unwrap();
+        assert!(!covers.contains_key("Other"), "{covers:?}");
+    }
+
+    #[test]
+    fn removing_the_cover_file_clears_the_cover() {
+        let (tmp, store) = store();
+        let (_, vol2) = saga(&tmp, &store);
+        store.remove_local_item(vol2.id).unwrap();
+        assert!(store.local_series_covers().unwrap().is_empty());
+    }
+
+    #[test]
+    fn removing_the_folder_clears_its_cover() {
+        let (tmp, store) = store();
+        let (lib, _) = saga(&tmp, &store);
+        store.remove_local_root(&lib).unwrap();
+        assert!(store.local_series_covers().unwrap().is_empty());
+    }
+
+    #[test]
+    fn duplicate_copy_is_the_cover_when_the_first_is_missing() {
+        let (tmp, store) = store();
+        let (lib, vol2) = saga(&tmp, &store);
+        std::fs::copy(lib.join("Saga").join("Vol 2.cbz"), lib.join("Saga").join("Vol 2 copy.cbz")).unwrap();
+        std::fs::remove_file(lib.join("Saga").join("Vol 2.cbz")).unwrap();
+        store.sync_local_root(&lib, &scan(&lib)).unwrap();
+        let items = store.local_items().unwrap();
+        let refs: Vec<&LocalItem> = items.iter().filter(|i| i.series == "Saga").collect();
+        let cover = series_cover(&refs, Some(&vol2.fingerprint)).unwrap();
+        assert!(!cover.missing);
     }
 }

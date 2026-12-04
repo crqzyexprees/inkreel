@@ -11,7 +11,8 @@ Approved by the user 2026-12-04. Two small, independent changes; covers first, t
 - "Use as folder cover" on each file in a folder; "Reset to default cover" on the folder page.
 - The chosen cover is remembered by the file's content fingerprint (same as progress), so renames/moves keep it.
 - Folder page: List / Grid switch, both with each file's own cover. Choice saved per Profile (like `library_sort`).
-- Home's "On your computer" uses the same folder cover.
+- (Home's "On your computer" shows single files, not folders, so it is unchanged.)
+- A renamed folder keeps its cover; removing the cover file (or the folder) clears it.
 
 **Non-goals.** Nested folder navigation (subfolders stay separate series); custom cover images from outside the folder.
 

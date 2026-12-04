@@ -512,7 +512,8 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
     let chosen = state.covers.get(series).map(String::as_str);
     let cover_item = local::series_cover(&refs, chosen).cloned();
     let items: Vec<LocalItem> = refs.iter().map(|i| (*i).clone()).collect();
-    let cover_id = cover_item.as_ref().map(|i| i.id);
+    // Every copy of the cover file counts as the cover (copies share a fingerprint).
+    let cover_fp = cover_item.as_ref().map(|i| i.fingerprint.as_str());
     let header_cover: Element<'a, Message> = match &cover_item {
         Some(it) => {
             let key = CoverKey::Local(it.id);
@@ -566,7 +567,7 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
                     line = line.push(button(text("Locate…").size(12)).on_press(Message::Local(Msg::Locate(id))).style(ui::secondary));
                 }
                 line = line
-                    .push(cover_button(series, it, cover_id == Some(id), "Use as folder cover"))
+                    .push(cover_button(series, it, cover_fp == Some(it.fingerprint.as_str()), "Use as folder cover"))
                     .push(button(text("Remove").size(12)).on_press(Message::Local(Msg::Remove(id))).style(ui::ghost));
                 list = list.push(line);
             }
@@ -588,7 +589,7 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
                 .style(ui::ghost)
                 .height(Length::Fill);
                 let tools = row![
-                    cover_button(series, it, cover_id == Some(id), "Use as cover"),
+                    cover_button(series, it, cover_fp == Some(it.fingerprint.as_str()), "Use as cover"),
                     space().width(Length::Fill),
                     button(text("Remove").size(12)).on_press(Message::Local(Msg::Remove(id))).style(ui::ghost),
                 ]

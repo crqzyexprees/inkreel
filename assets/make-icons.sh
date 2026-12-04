@@ -11,14 +11,15 @@ w=$1 h=$2 x=${3#+} y=${4#+}
 side=$(( (w > h ? w : h) * 104 / 100 ))
 cx=$(( x + w / 2 )) cy=$(( y + h / 2 ))
 r=$(( side * 18 / 100 ))
+master=$(mktemp --suffix=.png)
+trap 'rm -f "$master"' EXIT
 magick "$src" -background "srgb(246,233,224)" -gravity NorthWest \
     -crop "${side}x${side}+$(( cx - side / 2 ))+$(( cy - side / 2 ))" +repage \
     -extent "${side}x${side}" \
     \( +clone -alpha extract -fill black -colorize 100 -fill white \
        -draw "roundrectangle 0,0 $(( side - 1 )),$(( side - 1 )) $r,$r" \) \
-    -alpha off -compose CopyOpacity -composite /tmp/inkreel-icon-master.png
+    -alpha off -compose CopyOpacity -composite "$master"
 for n in 16 24 32 48 64 128 256 512; do
-    magick /tmp/inkreel-icon-master.png -filter Lanczos -resize "${n}x${n}" -strip "icons/inkreel-$n.png"
+    magick "$master" -filter Lanczos -resize "${n}x${n}" -strip "icons/inkreel-$n.png"
 done
 cp icons/inkreel-256.png inkreel-256.png
-rm /tmp/inkreel-icon-master.png
