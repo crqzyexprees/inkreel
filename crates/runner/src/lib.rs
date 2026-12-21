@@ -10,6 +10,7 @@ mod phone_settings;
 mod process;
 mod repo;
 mod runtime;
+mod saved_filters;
 mod source_config;
 
 pub use api::*;
