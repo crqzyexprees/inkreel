@@ -521,10 +521,7 @@ impl App {
                     Ok(0) => None,
                     Ok(1) => Some("1 saved filter no longer exists on this Source".to_owned()),
                     Ok(n) => Some(format!("{n} saved filters no longer exist on this Source")),
-                    Err(_) => {
-                        list.reset();
-                        Some("This saved search's filters couldn't be read".to_owned())
-                    }
+                    Err(_) => Some("This saved search's filters couldn't be read".to_owned()),
                 };
                 state.close_saved_prompts();
                 state.query = saved.query;

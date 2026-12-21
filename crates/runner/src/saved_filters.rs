@@ -16,10 +16,11 @@ impl FilterList {
     }
 
     /// Reset to the Source's defaults, then apply a saved search's filters. Returns how many
-    /// saved filters with a value couldn't be applied. Blank `json` means no filters.
+    /// saved filters with a value couldn't be applied. Blank `json` means no filters; unreadable
+    /// `json` is an error, and leaves the defaults.
     pub fn apply_saved_json(&mut self, json: &str) -> Result<usize, serde_json::Error> {
-        let saved: Vec<Value> = if json.trim().is_empty() { Vec::new() } else { serde_json::from_str(json)? };
         self.reset();
+        let saved: Vec<Value> = if json.trim().is_empty() { Vec::new() } else { serde_json::from_str(json)? };
         Ok(apply_all(&mut self.filters, &saved))
     }
 }
@@ -387,8 +388,11 @@ mod tests {
 
     #[test]
     fn unreadable_json_is_an_error() {
-        let mut list = defaults();
-        assert!(list.apply_saved_json("{}").is_err());
-        assert!(list.apply_saved_json("not json").is_err());
+        for bad in ["{}", "not json"] {
+            // Nothing applies, and nothing set before stays set.
+            let mut list = set_list();
+            assert!(list.apply_saved_json(bad).is_err());
+            assert_eq!(list.filters, defaults().filters, "{bad}");
+        }
     }
 }
