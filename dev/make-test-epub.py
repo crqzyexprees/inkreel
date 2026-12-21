@@ -3,8 +3,9 @@
 
     python3 -I dev/make-test-epub.py OUT.epub [--page-list]
 
-Three chapters of generated filler text (nothing copyrighted): a plain one, one with a very long
-title (for the running head), and a vertical Japanese one with ruby. With --page-list the book also
+Three chapters of generated filler text (nothing copyrighted): a plain one (with a centred scene
+break and a right-aligned signature the publisher set), one with a very long title (for the running
+head), and a vertical Japanese one with ruby. With --page-list the book also
 has printed page numbers (a page-list in nav.xhtml and page breaks every 6 paragraphs).
 """
 
@@ -35,8 +36,8 @@ def paragraph(rng):
     return " ".join(sentence(rng) for _ in range(rng.randint(4, 7)))
 
 
-def chapter(title, paragraphs, lang, vertical, page_list, page_no):
-    style = ""
+def chapter(title, paragraphs, lang, vertical, page_list, page_no, extras=None):
+    style = "<style>p.scene { text-align: center; }</style>"
     if vertical:
         style = "<style>html { writing-mode: vertical-rl; -epub-writing-mode: vertical-rl; }</style>"
     body = [f"<h1>{title}</h1>"]
@@ -45,6 +46,8 @@ def chapter(title, paragraphs, lang, vertical, page_list, page_no):
             page_no += 1
             body.append(f'<span epub:type="pagebreak" id="p{page_no}" title="{page_no}"/>')
         body.append(f"<p>{p}</p>")
+        if extras and i in extras:
+            body.append(extras[i])
     doc = f"""<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="{lang}" xml:lang="{lang}">
@@ -70,9 +73,13 @@ def main():
         ("第三章　縦書き", [JA * 4 + "<ruby>漢字<rt>かんじ</rt></ruby>を読む。" for _ in range(30)], "ja", True),
     ]
     docs, pages, page_no = [], [], 0
+    extras = {
+        2: '<p class="scene">* * *</p>',
+        29: '<p class="attrib" style="text-align: right">— from the harbour log</p>',
+    }
     for n, (title, paras, lang, vertical) in enumerate(chapters, 1):
         start = page_no
-        doc, page_no = chapter(title, paras, lang, vertical, page_list, page_no)
+        doc, page_no = chapter(title, paras, lang, vertical, page_list, page_no, extras if n == 1 else None)
         docs.append((f"ch{n}.xhtml", title, doc))
         pages += [(f"ch{n}.xhtml#p{k}", k) for k in range(start + 1, page_no + 1)]
 

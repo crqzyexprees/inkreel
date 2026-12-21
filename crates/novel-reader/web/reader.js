@@ -50,9 +50,10 @@ const bookCSS = s => {
         html, body { background: ${t.bg}${book ? ` ${GRAIN}` : ''} !important; color: ${t.fg} !important; }
         :is(${TEXT}) { color: inherit !important; background-color: transparent !important; }
         a:any-link, a:any-link :is(${TEXT}) { color: ${t.link} !important; }`
-    // Justified like print, except vertical text (left as the publisher set it).
+    // Justified like print, except vertical text and paragraphs the publisher centred or aligned to
+    // the end (scene breaks, signatures; marked on load by markDoc).
     if (book) after += `
-        html:not([data-ink-vertical]) p { text-align: justify !important; hyphens: auto !important; -webkit-hyphens: auto !important; }`
+        html[data-ink-justify]:not([data-ink-vertical]) p:not([data-ink-keep-align]) { text-align: justify !important; hyphens: auto !important; -webkit-hyphens: auto !important; }`
     if (!s.publisher_font) after += `
         body, body :not(code, pre, kbd, samp, tt, code *, pre *) { font-family: serif !important; }`
     return [before, after]
@@ -98,6 +99,17 @@ function markDoc(doc) {
     if (typeof lang === 'string' && lang && !html.getAttribute('lang')
         && !html.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang'))
         html.setAttribute('lang', lang)
+    // Before Book's justify rule can apply (it needs data-ink-justify), keep the paragraphs the
+    // publisher centred or aligned to the end as they are.
+    if (!html.hasAttribute('data-ink-justify')) {
+        const keep = new Set(['center', 'right', 'end', '-webkit-center', '-webkit-right'])
+        for (const p of doc.querySelectorAll('p')) {
+            const style = doc.defaultView.getComputedStyle(p)
+            if (keep.has(style.textAlign) || (style.direction === 'rtl' && style.textAlign === 'left'))
+                p.setAttribute('data-ink-keep-align', '')
+        }
+        html.setAttribute('data-ink-justify', '')
+    }
 }
 
 const paged = () => settings?.flow !== 'scrolled'
@@ -167,21 +179,46 @@ function markPages() {
     const vertical = !!doc?.documentElement.hasAttribute('data-ink-vertical')
     book.classList.toggle('spread', on && !vertical && heads.length === 2)
     const label = on ? (lastDetail?.tocItem?.label ?? '').trim() : ''
-    for (const h of heads) {
-        h.textContent = label
+    // Vertical text has one page per screen: one head and one foot, across the whole margin.
+    const oneCell = (el, i) => {
+        const cell = el.parentElement
+        if (!cell) return
+        cell.style.gridColumn = on && vertical && i === 0 ? '1 / -1' : ''
+        cell.style.display = on && vertical && i > 0 ? 'none' : ''
+    }
+    heads.forEach((h, i) => {
+        h.textContent = vertical && i > 0 ? '' : label
         h.style.fontFamily = on ? 'serif' : ''
         h.style.fontStyle = on ? 'italic' : ''
-    }
+        oneCell(h, i)
+    })
     const n = vertical ? 1 : feet.length
-    const printed = lastDetail?.pageItem?.label
+    const printed = on ? printedLabel(r) : null
     feet.forEach((f, i) => {
         let text = ''
-        if (on && printed) text = i === 0 ? String(printed) : ''
+        if (printed != null) text = i === 0 ? String(printed) : ''
         else if (on && i < n && r.pages > 2) text = `${(r.page - 1) * n + i + 1} / ${(r.pages - 2) * n}`
         f.textContent = text
         f.style.fontFamily = on ? 'serif' : ''
-        f.style.textAlign = on ? (feet.length > 1 && i === 0 ? 'start' : 'end') : ''
+        f.style.textAlign = on ? (n > 1 && i === 0 ? 'start' : 'end') : ''
+        oneCell(f, i)
     })
+}
+
+// The book's printed page number where the screen starts (foliate's own pageItem is the page at the
+// screen's end, a page too late on two facing pages). Null when the book has no page list.
+function printedLabel(r) {
+    const d = lastDetail
+    if (!d?.pageItem) return null
+    const index = r.getContents?.()?.[0]?.index
+    let item = null
+    if (d.range && index != null) {
+        const start = d.range.cloneRange()
+        start.collapse(true)
+        // Before the section's first page break: that break's page.
+        item = view.getProgressOf(index, start)?.pageItem ?? view.getProgressOf(index)?.pageItem
+    }
+    return (item ?? d.pageItem).label ?? null
 }
 
 function changeSettings(change) {
@@ -213,33 +250,43 @@ function onRelocate({ detail }) {
 // Page turns slide (foliate's own animation) unless Instant is chosen; Pages layout only.
 const setAnimated = () => view?.renderer?.toggleAttribute('animated', paged() && settings.page_turn !== 'instant')
 
+// Instant turns lock foliate for about 100 ms, so it takes at most one press per this many ms.
+const INSTANT_PACE = 110
 let turning = false
-let queued = null
+let turnQueue = []
+let lastAsked = 0
 
 // Every page turn goes through here (`dir` is a foliate View method: next, prev, goLeft, goRight).
-// Foliate ignores turns while a slide runs, so the latest one asked for meanwhile is kept and done
-// right after it, without a slide: quick presses turn as many pages as with Instant.
+// Foliate ignores turns while a slide runs (300 ms). Presses made meanwhile are kept, at most one
+// per INSTANT_PACE (as many as Instant would have taken), and done right after it without a slide:
+// quick presses and a held key turn as many pages as with Instant, and stop soon after the key does.
 async function turn(dir) {
     if (!view) return
+    const now = performance.now()
     if (turning) {
-        queued = dir
+        if (now - lastAsked >= INSTANT_PACE) {
+            turnQueue.push(dir)
+            lastAsked = now
+        }
         return
     }
+    lastAsked = now
     if (!view.renderer?.hasAttribute('animated')) return view[dir]()
     turning = true
     try {
         await view[dir]()
+        while (turnQueue.length && view) {
+            const next = turnQueue.shift()
+            view.renderer?.removeAttribute('animated')
+            try {
+                await view[next]()
+            } finally {
+                setAnimated()
+            }
+        }
     } finally {
         turning = false
-    }
-    const next = queued
-    queued = null
-    if (!next || !view) return
-    view.renderer?.removeAttribute('animated')
-    try {
-        await view[next]()
-    } finally {
-        setAnimated()
+        turnQueue = []
     }
 }
 
@@ -412,6 +459,8 @@ async function devAction(action) {
         bookWidth: $('#book')?.clientWidth,
         stageWidth: $('#stage').clientWidth,
         bodyAlign: para?.textAlign,
+        sceneAlign: doc && doc.querySelector('p.scene') && doc.defaultView.getComputedStyle(doc.querySelector('p.scene')).textAlign,
+        attribAlign: doc && doc.querySelector('p.attrib') && doc.defaultView.getComputedStyle(doc.querySelector('p.attrib')).textAlign,
         hyphens: para && (para.hyphens || para.webkitHyphens),
         htmlBackground: doc && doc.defaultView.getComputedStyle(doc.documentElement).backgroundImage.slice(0, 40),
         cfi: view?.lastLocation?.cfi,
