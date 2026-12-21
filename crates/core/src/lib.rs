@@ -16,6 +16,7 @@ pub mod local;
 pub mod migrate;
 pub mod novel;
 pub mod profiles;
+pub mod saved_search;
 mod schema;
 pub mod watch;
 

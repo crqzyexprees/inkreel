@@ -225,4 +225,14 @@ CREATE TABLE IF NOT EXISTS local_novel (
     fraction     REAL NOT NULL DEFAULT 0,
     updated_at   INTEGER NOT NULL
 );
+
+-- Saved searches: a Source's search text and filters (Komikku's JSON) under a name.
+CREATE TABLE IF NOT EXISTS saved_search (
+    id           INTEGER PRIMARY KEY,
+    source       INTEGER NOT NULL,
+    name         TEXT NOT NULL COLLATE NOCASE,
+    query        TEXT NOT NULL DEFAULT '',
+    filters_json TEXT NOT NULL DEFAULT '[]',
+    UNIQUE (source, name)
+);
 "#;
