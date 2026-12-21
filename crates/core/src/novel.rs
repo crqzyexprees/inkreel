@@ -20,6 +20,8 @@ pub enum Theme {
     Light,
     Sepia,
     Dark,
+    /// Paper, a spine between facing pages, page numbers, on a dark desk.
+    Book,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +41,15 @@ pub enum Flow {
     Scrolled,
 }
 
+/// How a page turn looks in the Pages layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageTurn {
+    #[default]
+    Slide,
+    Instant,
+}
+
 /// How novels look. Publisher styling is the default; these only override it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -50,11 +61,12 @@ pub struct NovelSettings {
     /// Use the fonts the book asks for; off = the system's default serif.
     pub publisher_font: bool,
     pub flow: Flow,
+    pub page_turn: PageTurn,
 }
 
 impl Default for NovelSettings {
     fn default() -> Self {
-        Self { font_size: 100, theme: Theme::Light, margins: Margins::Normal, publisher_font: true, flow: Flow::Paged }
+        Self { font_size: 100, theme: Theme::Light, margins: Margins::Normal, publisher_font: true, flow: Flow::Paged, page_turn: PageTurn::Slide }
     }
 }
 
@@ -204,5 +216,34 @@ mod tests {
         let msg: FromReader = serde_json::from_str(r#"{"type":"position","cfi":"epubcfi(/6/2!)","fraction":0.5,"at_end":false,"chapter":null}"#).unwrap();
         assert!(matches!(msg, FromReader::Position { .. }));
         assert!(serde_json::from_str::<FromReader>(r#"{"type":"eval","js":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn book_and_page_turn_round_trip() {
+        let s = NovelSettings { theme: Theme::Book, page_turn: PageTurn::Instant, ..Default::default() };
+        let v = serde_json::to_value(s).unwrap();
+        assert_eq!(v["theme"], "book");
+        assert_eq!(v["page_turn"], "instant");
+        assert_eq!(serde_json::from_value::<NovelSettings>(v).unwrap(), s);
+    }
+
+    #[test]
+    fn old_settings_still_load() {
+        let old = r#"{"font_size":120,"theme":"sepia","margins":"wide","publisher_font":false,"flow":"paged"}"#;
+        let s = serde_json::from_str::<NovelSettings>(old).unwrap();
+        assert_eq!(s.page_turn, PageTurn::Slide);
+        assert_eq!(s.theme, Theme::Sepia);
+        assert_eq!(s.font_size, 120);
+    }
+
+    #[test]
+    fn unknown_theme_falls_back_to_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path().join("data"));
+        let profiles = Profiles::open(data.clone()).unwrap();
+        let p = profiles.create("A", None).unwrap();
+        let store = ProfileStore::open(&data, p.id).unwrap();
+        store.set_setting(SETTINGS_KEY, r#"{"theme":"neon"}"#).unwrap();
+        assert_eq!(store.novel_settings(), NovelSettings::default());
     }
 }
