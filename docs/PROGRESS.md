@@ -10,7 +10,7 @@ Last updated: 2026-12-04 (Local folder covers + List/Grid, new Inkreel logo). Go
 |---|---|---|
 | `crates/tachibk` | Mihon `.tachibk` read/write (prost), Mihon's quirks handled: `favorite` defaults to true and is always written, required zero fields always written, categories unpacked, preferences kept as raw bytes (source preferences also decodable into typed values) | 8 tests pass, including a byte-identical round trip of the real backup |
 | `crates/core` | Profiles (`app.db`, argon2 PIN, rename/delete), per-Profile SQLite (`profiles/<id>/profile.db`), Library/chapters/categories/history/tracking/repos/settings, **Restore** (add-only merge; read on either side = read; Reading Time uses MAX so a repeat restore doesn't double it; Repos returned for confirmation, never auto-added), **Backup create** (only this Profile; keeps non-library manga with history; dense category orders, so no "Default" category) | 5 tests pass. The real-backup test shows all 13 non-library manga, Reading Time, Reading Modes, categories and prefs survive (Suwayomi lost these) |
-| `crates/runner` | Finds Java and the Suwayomi jar (downloads the pinned **v2.4.2373** with a SHA-256 check), starts it tuned (SerialGC, 320 MB heap, AppCDS, `kcefEnabled=false`, `globalUpdateInterval=0`, auth none, 127.0.0.1, random port), clean SIGTERM stop. Typed GraphQL client: sources, browse (popular/latest/search), find/introduce/resolve manga by (source, url), fetch manga+chapters ("No chapters found" → empty list; Suwayomi's 1=oldest sourceOrder converted to Mihon's 0=newest), chapter pages, thumbnails, repos, extensions install/uninstall/update | `examples/smoke.rs` verified for real: ready in 2.8 s, 1,723 extensions, MangaDex installed, browse, chapters, a 1.5 MB page fetched |
+| `crates/runner` | Finds Java and the Suwayomi jar (downloads the pinned **v2.4.2373** with a SHA-256 check), starts it tuned (SerialGC, 320 MB heap, AppCDS, built-in browser (CEF) on: one shared copy in `<data>/runtime/kcef` (243 MB download, 529 MB unpacked, fetched in the background on first start), linked into each Profile's runner dir, `globalUpdateInterval=0`, auth none, 127.0.0.1, random port), clean SIGTERM stop. Typed GraphQL client: sources, browse (popular/latest/search), find/introduce/resolve manga by (source, url), fetch manga+chapters ("No chapters found" → empty list; Suwayomi's 1=oldest sourceOrder converted to Mihon's 0=newest), chapter pages, thumbnails, repos, extensions install/uninstall/update | `examples/smoke.rs` verified for real: ready in 2.8 s, 1,723 extensions, MangaDex installed, browse, chapters, a 1.5 MB page fetched |
 | `app` (iced 0.14) | Profile picker (PIN, new Profile, new from phone Backup), Library (category tabs, search, sorts, lazy covers, unread badges), manga page, **reader** (5 Mihon modes, laptop controls, zoom, fullscreen, memory window, ≤4096 px slices, 500 MB page cache, offline re-reading, progress + Reading Time), Browse, Extensions (per-Profile repos incl. Keiyoushi `index.pb`, install/uninstall/update/Update all, **"Your Library needs N Extensions" + Install all** from the Repo index), Stats, Settings, Library Update (skips manga whose Source isn't installed), runner idle stop, Repo confirm banner, **Downloads** (per chapter / next 5 unread / all unread / all; CBZ with ComicInfo.xml at `downloads/<Source>/<Manga>/<Chapter>.cbz`; `.part` then rename; queue with cancel; reuses cached pages; reader reads CBZ offline; delete-after-read toggle; counts in Settings + Stats) | **Verified end to end 2026-12-01** with the real backup (screenshots via autopilot) |
 | `app/src/autopilot.rs` | Dev-only scripted driver + in-app screenshots (`INKREEL_AUTOPILOT=<script>`); commands listed at the top of the file | Working |
 
@@ -171,18 +171,45 @@ Found while building Source settings and Browse filters, by comparing against Mi
 | Gap | Size | Notes |
 |---|---|---|
 | Source settings in Backup create | half a day | Backup create still writes the phone's raw copy of the source prefs, not settings changed in Inkreel (read `runner/settings/source_<id>.xml` back into `BackupSourcePreferences`; types are lost in the file, so the Source's preference screen or the phone's copy would have to supply them). The other direction is done: a new Profile from a phone Backup offers the phone's settings (above) |
-| Cloudflare-protected Sources fail | ~1 day now, or via the slim runner | the runner's built-in browser is off and Suwayomi's Cloudflare handling needs an external FlareSolverr |
+| Cloudflare-protected Sources fail | ~1 day now, or via the slim runner | the runner's built-in browser is on since 2026-12-20 (fixes Extensions that open a WebView), but Suwayomi's Cloudflare handling still only calls an external FlareSolverr |
 | Saved filter presets in Browse | half a day | |
 | Trust prompt before installing an unofficial Extension | half a day, debatable | Mihon has one; Suwayomi installs anything |
 | Browse filters forgotten after leaving a Source | — | Mihon doesn't keep them either |
 
 Name: **Inkreel** (chosen 2026-12-01; "ink" = manga/comics, "reel" = anime/film). The working name Mangadesk collided with darylhjd/mangadesk, and "Anidesk" with theDesConnet/AniDesk + AnyDesk. The repo folder was renamed to `~/Documents/projects/Inkreel` on 2026-12-01.
 
+## Planned next (2026-12-20): Sync with Komikku, then Komikku features
+
+The user is moving their phone from Mihon to **Komikku** (Mihon has no sync) so the phone and Inkreel stay in step. Nothing here is designed yet: each item gets its own design before code.
+
+**1. Sync — on hold (user, 2026-12-20: "wait").** Way to connect not chosen yet: Komikku's WebDAV file (recommended: works with Komikku today, no server to run), SyncYomi v1, or SyncYomi v2; see notes. Also wait for a Komikku build after 2026-12-19 (see below).
+- Change tracking: a `version` and last-modified time per manga, chapter and category, bumped on every meaningful change (Mihon/Komikku do it with SQL triggers). `manga.favorite_modified_at` already exists.
+- Removal records: deleted categories and Tracker unlinks must reach other devices (SyncYomi v2 calls them tombstones).
+- Backup fields sync needs, which `tachibk` drops today (numbers from SyncYomi's `backup.proto`): BackupManga `last_modified_at`=106, `version`=109; BackupChapter `last_modified_at`=11, `version`=12; BackupCategory `version`=601, `uid`=602, `last_modified_at`=603; Backup `saved_searches`=600, `deletions`=11000, `items`=11001.
+- The sync connection, and a sync merge separate from Restore: the newer change wins, so unread and Library removals carry over. Komikku's client merge (`SyncService.mergeSyncData`): manga by higher `version` (tie keeps local), Library state by newer `favorite_modified_at`, chapters by higher `version`.
+- Sync settings per Profile (address, key), Sync now, last sync time or error.
+- Komikku-only data in the synced Backup is kept untouched, even what Inkreel can't show yet.
+
+Found 2026-12-20:
+- Komikku v1.14.2 (latest) speaks only SyncYomi v1: whole library down, merge on the device, whole library up with `If-Match`. Request for v2: komikku#1884, open since 2026-09, no maintainer reply. SyncYomi (v1.9.1) marks v1 deprecated and plans to remove it in 2.0. TachiyomiSY already has v2 in preview.
+- Komikku WebDAV sync (since v1.13.6): one file `<url>/<folder>/backup.proto`, GET with `If-None-Match`, the same merge, PUT with `If-Match`. Open bugs: #2042 (Apache mod_deflate ETag makes every upload fail silently), #1948 (source settings reverted).
+- Komikku bug: library entries restored from a Backup never sync (`favorite_modified_at` NULL). Fixed in komikku#2110 on 2026-12-19, **not in v1.14.2 or preview r10821**: restoring a Backup into Komikku and syncing needs a build after that.
+- Open Komikku SyncYomi bugs: #1828 (pulls not applied on big libraries; works with history/tracking off), #1832 (categories empty on a new device), #1306 (out of memory).
+
+**2. Komikku features** (user asked 2026-12-20; one design each; not waiting on Sync)
+- Saved searches in Browse (the "Saved filter presets" gap below; they travel in Backup field 600, so they'd sync)
+- Feed tab: latest from several Sources or saved searches
+- Merge one manga from several Sources into one entry
+- Suggestions (similar titles) on a manga's page
+- Edit manga info locally (title, description, cover)
+- Library search with exclude and exact-phrase operators; hidden categories
+- Reader: automatic webtoon detection; background colour matched to the page
+
 ## Parked (the user's "put a pin in it")
 
 **All Trackers — parked 2026-12-01, don't build yet.** When resumed: manga Trackers (all Mihon ones, per Profile, reading auto-updates progress), anime lists, and movie Trackers Simkl + Trakt + TMDB with view and edit of watchlist/watched/ratings. Letterboxd skipped (no open API). Each needs OAuth client ids the user registers.
 
-Sync, Windows/macOS beyond the installer plan, encryption, opening several Profiles at once, Tracker-tab manga sync, Trackers for local files, local items (name+link) in Backups, two-page spread, splitting wide double pages, novel highlights/notes/TTS, 
+Windows/macOS beyond the installer plan, encryption, opening several Profiles at once, Tracker-tab manga sync, Trackers for local files, local items (name+link) in Backups, two-page spread, splitting wide double pages, novel highlights/notes/TTS, 
 
 ## Useful dev facts
 
