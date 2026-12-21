@@ -12,7 +12,15 @@ const THEMES = {
     light: { bg: '#ffffff', fg: '#1b1b1b', link: '#1c5fb8', ui: '#f2f1ef', uiFg: '#4a4a4a', line: 'rgba(0,0,0,.12)' },
     sepia: { bg: '#f5ecd9', fg: '#43341f', link: '#8a4b12', ui: '#eadfc6', uiFg: '#5b4a31', line: 'rgba(67,52,31,.16)' },
     dark: { bg: '#17171b', fg: '#d9d5cc', link: '#8fb8f2', ui: '#202026', uiFg: '#c4c0b8', line: 'rgba(255,255,255,.12)' },
+    // Paper on a dark desk; the bars and panels are the desk.
+    book: { bg: '#f3e9d2', fg: '#2f2418', link: '#7a4a24', ui: '#2a2520', uiFg: '#e6d8bb', line: 'rgba(243,233,210,.14)', desk: '#2a2520' },
 }
+// Book's paper grain: faint brown noise, as an inline SVG (the page's CSP allows data: images).
+const GRAIN = `url("data:image/svg+xml,${encodeURIComponent(
+    "<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'>"
+    + "<filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/>"
+    + "<feColorMatrix values='0 0 0 0 .32  0 0 0 0 .24  0 0 0 0 .13  0 0 0 .16 0'/></filter>"
+    + "<rect width='100%' height='100%' filter='url(#n)'/></svg>")}")`
 const MARGINS = {
     narrow: { gap: '3%', margin: '28px', inline: '960px' },
     normal: { gap: '6%', margin: '48px', inline: '720px' },
@@ -29,8 +37,9 @@ const TEXT = 'p, div, span, li, dd, dt, dl, blockquote, h1, h2, h3, h4, h5, h6, 
 // Publisher styling by default: the "before" sheet loses to the book's own CSS, "after" wins.
 const bookCSS = s => {
     const t = THEMES[s.theme] ?? THEMES.light
+    const book = s.theme === 'book'
     const before = `
-        html { color-scheme: ${s.theme === 'dark' ? 'dark' : 'light'}; background: ${t.bg}; color: ${t.fg}; }
+        html { color-scheme: ${s.theme === 'dark' ? 'dark' : 'light'}; background: ${t.bg}; color: ${t.fg};${book ? ' font-family: serif;' : ''} }
         a:any-link { color: ${t.link}; }`
     let after = `
         pre { white-space: pre-wrap !important; }`
@@ -38,9 +47,12 @@ const bookCSS = s => {
     if (s.font_size !== 100) after += `
         html[data-ink-base] { font-size: calc(var(--ink-base) * ${s.font_size / 100}) !important; }`
     if (s.theme !== 'light') after += `
-        html, body { background: ${t.bg} !important; color: ${t.fg} !important; }
+        html, body { background: ${t.bg}${book ? ` ${GRAIN}` : ''} !important; color: ${t.fg} !important; }
         :is(${TEXT}) { color: inherit !important; background-color: transparent !important; }
         a:any-link, a:any-link :is(${TEXT}) { color: ${t.link} !important; }`
+    // Justified like print, except vertical text (left as the publisher set it).
+    if (book) after += `
+        html:not([data-ink-vertical]) p { text-align: justify !important; hyphens: auto !important; -webkit-hyphens: auto !important; }`
     if (!s.publisher_font) after += `
         body, body :not(code, pre, kbd, samp, tt, code *, pre *) { font-family: serif !important; }`
     return [before, after]
@@ -74,13 +86,25 @@ function markBase(doc) {
     html.setAttribute('data-ink-base', '')
 }
 
+// Mark vertical documents (Book leaves their alignment alone), and give documents with no language
+// the book's, so hyphenation knows the language.
+function markDoc(doc) {
+    const html = doc.documentElement
+    if (doc.body && doc.defaultView.getComputedStyle(doc.body).writingMode.startsWith('vertical'))
+        html.setAttribute('data-ink-vertical', '')
+    const lang = [].concat(view?.book?.metadata?.language ?? [])[0]
+    if (typeof lang === 'string' && lang && !html.getAttribute('lang')
+        && !html.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang'))
+        html.setAttribute('lang', lang)
+}
+
 const paged = () => settings?.flow !== 'scrolled'
 
 function applyChrome() {
     const t = THEMES[settings.theme] ?? THEMES.light
     const root = document.documentElement
     root.dataset.theme = settings.theme
-    for (const [k, v] of Object.entries({ bg: t.bg, fg: t.fg, ui: t.ui, 'ui-fg': t.uiFg, line: t.line }))
+    for (const [k, v] of Object.entries({ bg: t.bg, fg: t.fg, ui: t.ui, 'ui-fg': t.uiFg, line: t.line, desk: t.desk ?? t.ui }))
         root.style.setProperty(`--${k}`, v)
     $('#font-size').textContent = `${settings.font_size}%`
     for (const seg of document.querySelectorAll('.seg[data-key]')) {
@@ -237,6 +261,7 @@ async function open({ title, cfi, settings: s, dev: d }) {
     view.addEventListener('relocate', onRelocate)
     view.addEventListener('load', ({ detail: { doc } }) => {
         markBase(doc)
+        markDoc(doc)
         doc.addEventListener('keydown', onKeydown)
         doc.addEventListener('wheel', onWheel, { passive: false })
     })
@@ -270,7 +295,12 @@ async function devAction(action) {
     await new Promise(r => setTimeout(r, 600))
     const doc = view?.renderer?.getContents?.()?.[0]?.doc
     const body = doc?.body && doc.defaultView.getComputedStyle(doc.body)
+    const p = doc?.querySelector('p')
+    const para = p && doc.defaultView.getComputedStyle(p)
     return JSON.stringify({
+        bodyAlign: para?.textAlign,
+        hyphens: para && (para.hyphens || para.webkitHyphens),
+        htmlBackground: doc && doc.defaultView.getComputedStyle(doc.documentElement).backgroundImage.slice(0, 40),
         cfi: view?.lastLocation?.cfi,
         fraction: view?.lastLocation?.fraction,
         chapter: view?.lastLocation?.tocItem?.label,

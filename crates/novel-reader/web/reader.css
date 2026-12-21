@@ -10,6 +10,8 @@
     font: 14px/1.4 system-ui, sans-serif;
 }
 :root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="book"] { color-scheme: dark; --accent: #b9773f; }
+:root[data-theme="book"] #stage { background: var(--desk); }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg); }
 body { display: grid; grid-template-rows: auto 1fr auto; }
