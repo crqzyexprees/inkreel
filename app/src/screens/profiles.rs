@@ -435,6 +435,9 @@ pub fn restore_summary(r: &RestoreReport) -> String {
     if r.categories_added > 0 {
         parts.push(format!("{} categories", r.categories_added));
     }
+    if r.saved_searches_added > 0 {
+        parts.push(format!("{} saved searches", r.saved_searches_added));
+    }
     format!("Backup restored: {}", parts.join(", "))
 }
 
@@ -661,6 +664,14 @@ mod tests {
     use tachibk::{BackupSource, PrefValue, Preference};
 
     use super::*;
+
+    #[test]
+    fn restore_summary_counts_saved_searches() {
+        let r = RestoreReport { manga_added: 1, saved_searches_added: 2, ..Default::default() };
+        assert!(restore_summary(&r).contains("2 saved searches"), "{}", restore_summary(&r));
+        let none = RestoreReport { manga_added: 1, ..Default::default() };
+        assert!(!restore_summary(&none).contains("saved search"));
+    }
 
     fn backup(ids: &[i64], named: &[(i64, &str)]) -> Backup {
         let pref = |id: i64| {

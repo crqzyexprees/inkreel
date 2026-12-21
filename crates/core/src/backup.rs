@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use prost::Message;
 use rusqlite::{OptionalExtension, params};
 use tachibk::{
-    Backup, BackupCategory, BackupChapter, BackupExtensionRepo, BackupHistory, BackupManga, BackupSource,
-    BackupTracking,
+    Backup, BackupCategory, BackupChapter, BackupExtensionRepo, BackupHistory, BackupManga, BackupSavedSearch,
+    BackupSource, BackupTracking,
 };
 
 use crate::{Result, library::ProfileStore};
@@ -25,6 +25,8 @@ pub struct RestoreReport {
     /// Extension Repos in the Backup that this Profile doesn't have yet. They are *not* added:
     /// Repos are code from the internet, so the person confirms each one (see `ProfileStore::add_extension_repo`).
     pub new_repos: Vec<BackupExtensionRepo>,
+    /// Saved searches added (one whose Source and name are already here is skipped).
+    pub saved_searches_added: usize,
 }
 
 /// Just the key of a raw `BackupPreference` / `BackupSourcePreferences` message.
@@ -261,6 +263,19 @@ pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
         }
     }
 
+    // Saved searches: only added; one whose Source and name are already here stays as it is.
+    for saved in &backup.saved_searches {
+        let name = saved.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let filters = if saved.filter_list.trim().is_empty() { "[]" } else { saved.filter_list.as_str() };
+        report.saved_searches_added += tx.execute(
+            "INSERT OR IGNORE INTO saved_search (source, name, query, filters_json) VALUES (?1, ?2, ?3, ?4)",
+            params![saved.source, name, saved.query, filters],
+        )?;
+    }
+
     tx.commit()?;
     Ok(report)
 }
@@ -410,6 +425,13 @@ pub fn create(store: &ProfileStore) -> Result<Backup> {
         }
     }
 
+    let mut ss = db.prepare("SELECT source, name, query, filters_json FROM saved_search ORDER BY id")?;
+    for row in ss.query_map([], |r| {
+        Ok(BackupSavedSearch { source: r.get(0)?, name: r.get(1)?, query: r.get(2)?, filter_list: r.get(3)? })
+    })? {
+        backup.saved_searches.push(row?);
+    }
+
     Ok(backup)
 }
 
@@ -484,6 +506,58 @@ mod tests {
         assert_eq!(a.categories.len(), 1);
         // Same history restored twice: Reading Time not doubled.
         assert_eq!(s.reading_time_by_manga().unwrap().iter().find(|r| r.1 == "/a").unwrap().2, 500);
+    }
+
+    fn saved(source: i64, name: &str, filter_list: &str) -> BackupSavedSearch {
+        BackupSavedSearch { name: name.into(), query: format!("q-{name}"), filter_list: filter_list.into(), source }
+    }
+
+    #[test]
+    fn restore_adds_saved_searches_once() {
+        let (_d, _p, s) = store();
+        s.save_search(42, "Romance", "mine", "[1]").unwrap();
+        let backup = Backup {
+            saved_searches: vec![
+                saved(42, "romance", "[2]"),
+                saved(42, "Isekai", "[3]"),
+                saved(7, "Isekai", "[4]"),
+                saved(7, "  ", "[5]"),
+                saved(7, "No filters", ""),
+            ],
+            ..Default::default()
+        };
+        let report = restore(&s, &backup).unwrap();
+        assert_eq!(report.saved_searches_added, 3);
+        let at42 = s.saved_searches(42).unwrap();
+        assert_eq!(at42.iter().map(|x| (x.name.as_str(), x.filters_json.as_str())).collect::<Vec<_>>(),
+                   [("Romance", "[1]"), ("Isekai", "[3]")]);
+        assert_eq!(at42[0].query, "mine");
+        let at7 = s.saved_searches(7).unwrap();
+        assert_eq!(at7.iter().map(|x| (x.name.as_str(), x.filters_json.as_str())).collect::<Vec<_>>(),
+                   [("Isekai", "[4]"), ("No filters", "[]")]);
+        assert_eq!(restore(&s, &backup).unwrap().saved_searches_added, 0);
+    }
+
+    #[test]
+    fn create_includes_every_saved_search() {
+        let (_d, _p, s) = store();
+        s.save_search(9, "B", "b", "[]").unwrap();
+        s.save_search(5, "A", "a", "[]").unwrap();
+        // Source 123 was never installed here (no `source` row): kept anyway.
+        s.save_search(123, "C", "", "[]").unwrap();
+        let out = create(&s).unwrap();
+        assert_eq!(
+            out.saved_searches.iter().map(|x| (x.source, x.name.as_str(), x.query.as_str())).collect::<Vec<_>>(),
+            [(9, "B", "b"), (5, "A", "a"), (123, "C", "")]
+        );
+    }
+
+    #[test]
+    fn saved_search_json_passes_through_unchanged() {
+        let (_d, _p, s) = store();
+        let komikku = r#"[{"_type":"AUTOCOMPLETE","name":"Tags","state":["a","b"],"_cmaps":{"name":"java.lang.String"}}]"#;
+        restore(&s, &Backup { saved_searches: vec![saved(3, "Tags", komikku)], ..Default::default() }).unwrap();
+        assert_eq!(create(&s).unwrap().saved_searches[0].filter_list, komikku);
     }
 
     #[test]
