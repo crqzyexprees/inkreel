@@ -52,30 +52,8 @@ impl Runner {
         let tmp = cfg.root_dir.join("tmp");
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp)?;
-        let p = "-Dsuwayomi.tachidesk.config.server";
-        let mut cmd = Command::new(&cfg.runtime.java);
-        cmd.args([
-            "-XX:+UseSerialGC",
-            "-XX:TieredStopAtLevel=1",
-            "-Xss512k",
-            "-XX:+AutoCreateSharedArchive",
-        ])
-        .arg(format!("-Xmx{}m", cfg.heap_mb))
-        .arg(format!("-XX:SharedArchiveFile={}", cfg.runtime.cds_archive.display()))
-        .arg(format!("-Djava.io.tmpdir={}", tmp.display()))
-        .arg(format!("{p}.rootDir={}", cfg.root_dir.display()))
-        .arg(format!("{p}.ip=127.0.0.1"))
-        .arg(format!("{p}.port={port}"))
-        .arg(format!("{p}.webUIEnabled=false"))
-        .arg(format!("{p}.initialOpenInBrowserEnabled=false"))
-        .arg(format!("{p}.systemTrayEnabled=false"))
-        .arg(format!("{p}.kcefEnabled={}", cfg.browser_engine))
-        // Inkreel runs Library Updates itself; the runner must not.
-        .arg(format!("{p}.globalUpdateInterval=0"))
-        .arg(format!("{p}.authMode=none"))
-        .arg("-jar")
-        .arg(&cfg.runtime.jar)
-        .stdin(Stdio::null())
+        let mut cmd = java_command(cfg, port, &tmp);
+        cmd.stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
         .kill_on_drop(true);
@@ -149,6 +127,39 @@ impl Runner {
         }
         let _ = self.child.kill().await;
     }
+}
+
+/// The runner's Java command line and environment (no stdio or process hooks).
+fn java_command(cfg: &RunnerConfig, port: u16, tmp: &Path) -> Command {
+    let p = "-Dsuwayomi.tachidesk.config.server";
+    let mut cmd = Command::new(&cfg.runtime.java);
+    cmd.args([
+        "-XX:+UseSerialGC",
+        "-XX:TieredStopAtLevel=1",
+        "-Xss512k",
+        "-XX:+AutoCreateSharedArchive",
+    ])
+    .arg(format!("-Xmx{}m", cfg.heap_mb))
+    .arg(format!("-XX:SharedArchiveFile={}", cfg.runtime.cds_archive.display()))
+    .arg(format!("-Djava.io.tmpdir={}", tmp.display()))
+    .arg(format!("{p}.rootDir={}", cfg.root_dir.display()))
+    .arg(format!("{p}.ip=127.0.0.1"))
+    .arg(format!("{p}.port={port}"))
+    .arg(format!("{p}.webUIEnabled=false"))
+    .arg(format!("{p}.initialOpenInBrowserEnabled=false"))
+    .arg(format!("{p}.systemTrayEnabled=false"))
+    .arg(format!("{p}.kcefEnabled={}", cfg.browser_engine))
+    // Inkreel runs Library Updates itself; the runner must not.
+    .arg(format!("{p}.globalUpdateInterval=0"))
+    .arg(format!("{p}.authMode=none"))
+    .arg("-jar")
+    .arg(&cfg.runtime.jar)
+    // No desktop message bus: with it, the embedded Chromium asks KDE Wallet / GNOME Keyring for
+    // a cookie-encryption key every time a Profile opens (an unlock prompt if the wallet is
+    // locked). Without it Chromium uses its built-in key; Suwayomi keeps the cookies Sources
+    // need in its own plain cookie store anyway, and nothing else in the runner uses the bus.
+    .env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+    cmd
 }
 
 /// Suwayomi keeps its embedded Chromium in `<rootDir>/bin/kcef`, and every Profile has its own
@@ -239,6 +250,22 @@ mod tests {
         std::fs::write(link(&root).join("libcef.so"), b"dupe").unwrap();
         share_browser_dir(&root, &shared).unwrap();
         assert_eq!(std::fs::read(link(&root).join("libcef.so")).unwrap(), b"shared");
+    }
+
+    #[test]
+    fn runner_has_no_desktop_message_bus() {
+        // The runner's Chromium would otherwise ask KDE Wallet / GNOME Keyring for a key each
+        // time a Profile opens, prompting to unlock a locked wallet.
+        let runtime = crate::Runtime {
+            java: "java".into(),
+            jar: "runner.jar".into(),
+            cds_archive: "runner.jsa".into(),
+            browser_dir: "kcef".into(),
+        };
+        let cfg = crate::RunnerConfig::new(runtime, "profile".into());
+        let cmd = super::java_command(&cfg, 4567, Path::new("tmp"));
+        let bus = cmd.as_std().get_envs().find(|(k, _)| *k == "DBUS_SESSION_BUS_ADDRESS").and_then(|(_, v)| v);
+        assert_eq!(bus, Some(std::ffi::OsStr::new("disabled:")));
     }
 
     #[test]
