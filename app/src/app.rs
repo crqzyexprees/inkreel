@@ -857,6 +857,7 @@ impl App {
                 let reload = st.loading && st.results.is_empty() && st.source.is_some();
                 st.loading = false;
                 st.reload_saved(s);
+                st.close_saved_prompts();
                 self.screen = Screen::Browse(st);
                 if reload { Task::done(Message::Browse(browse::Msg::Reload)) } else { Task::none() }
             }

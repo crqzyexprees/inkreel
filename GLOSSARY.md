@@ -60,6 +60,10 @@ _Avoid_: Plugin, addon
 A URL that lists Extensions available to install, such as Keiyoushi. Each Profile has its own Extension Repos, installed Extensions and Source settings.
 _Avoid_: Store, index
 
+**Saved search**:
+A Source's search text and filters kept under a name, to run again with one click from Browse's Filters panel. Saved searches belong to one Profile and one Source, and travel in Backups in Komikku's format.
+_Avoid_: Preset, favourite search
+
 ## Tracking
 
 **Tracker**:

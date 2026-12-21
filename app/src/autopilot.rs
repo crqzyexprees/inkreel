@@ -38,6 +38,7 @@
 //!   filter-apply / filter-reset
 //!   save-search <name>            Filters panel: Save under <name> (answers "Replace?" with yes)
 //!   saved-name-open               press Save and leave the name box open
+//!   saved-name <text> / saved-cancel   type into the open name box and submit it / press Cancel
 //!   saved-search <name>           run a saved search
 //!   saved-rename <name>=<new> / saved-delete <name>   through a saved search's right-click menu
 //!   log-saved                     write this Source's saved searches, query, filters set, results tab,
@@ -929,6 +930,11 @@ impl App {
                 };
                 operation::snap_to(id, RelativeOffset { x: 0.0, y })
             }
+            "saved-name" => {
+                let _ = self.update_browse(browse::Msg::SavedName(arg.clone()));
+                self.update_browse(browse::Msg::SubmitSavedName)
+            }
+            "saved-cancel" => self.update_browse(browse::Msg::CancelSaved),
             "save-search" | "saved-name-open" | "saved-search" | "saved-rename" | "saved-delete" => {
                 use browse::{Msg as B, SavedConfirm};
                 let find = |app: &Self, name: &str| match &app.screen {
@@ -972,11 +978,14 @@ impl App {
                     let names: Vec<&str> = b.saved.iter().map(|x| x.name.as_str()).collect();
                     let active = b.filters.as_ref().map_or(0, inkreel_runner::FilterList::active);
                     tracing::info!(
-                        "autopilot: saved={names:?} query={:?} active={active} label={:?} note={:?} naming={:?}",
+                        "autopilot: saved={names:?} query={:?} active={active} label={:?} note={:?} naming={:?} confirm={:?} menu={} panel={}",
                         b.query,
                         browse::results_label(b),
                         b.saved_note,
-                        b.naming
+                        b.naming,
+                        b.confirm,
+                        b.saved_menu.is_some(),
+                        b.filters_open
                     );
                 }
                 Task::none()

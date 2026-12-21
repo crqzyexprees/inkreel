@@ -99,7 +99,7 @@ impl State {
     }
 
     /// Close the name box, a question and a saved search's menu.
-    fn close_saved_prompts(&mut self) {
+    pub fn close_saved_prompts(&mut self) {
         self.naming = None;
         self.confirm = None;
         self.saved_menu = None;
@@ -360,7 +360,12 @@ impl App {
                 return Task::batch(tasks);
             }
             Msg::FiltersLoaded(source, result) => state.filters_loaded(source, result),
-            Msg::ToggleFilters => state.filters_open = !state.filters_open,
+            Msg::ToggleFilters => {
+                state.filters_open = !state.filters_open;
+                if !state.filters_open {
+                    state.close_saved_prompts();
+                }
+            }
             Msg::Expand(i) => {
                 if !state.expanded.remove(&i) {
                     state.expanded.insert(i);
@@ -484,10 +489,14 @@ impl App {
                         Ok(false) => self.toast(format!("There's already a saved search called \"{name}\"")),
                         Err(e) => self.error(format!("Couldn't rename the saved search: {e}")),
                     },
+                    // The search text and filters may have been cleared since Save was pressed.
+                    None if !can_save(state) => {}
                     None => match s.store.saved_search_exists(source, &name) {
                         Ok(true) => {
+                            // Ask with the name as it's saved ("Korean", not "korean").
+                            let stored = state.saved.iter().find(|x| x.name.eq_ignore_ascii_case(&name)).map(|x| x.name.clone());
                             state.naming = None;
-                            state.confirm = Some(SavedConfirm::Replace(name));
+                            state.confirm = Some(SavedConfirm::Replace(stored.unwrap_or(name)));
                         }
                         Ok(false) => {
                             if let Err(e) = state.save_current(s, &name) {
@@ -501,17 +510,23 @@ impl App {
             Msg::CancelSaved => state.close_saved_prompts(),
             Msg::ConfirmSaved => {
                 let result = match state.confirm.take() {
-                    Some(SavedConfirm::Replace(name)) => state.save_current(s, &name),
+                    Some(SavedConfirm::Replace(name)) => {
+                        state.save_current(s, &name).map_err(|e| format!("Couldn't save the search: {e}"))
+                    }
                     Some(SavedConfirm::Delete(id)) => {
+                        // The one on the results tab: its name and note go with it.
                         if state.saved.iter().any(|x| x.id == id && state.active_saved.as_deref() == Some(x.name.as_str())) {
-                            state.active_saved = None;
+                            state.saved_changed();
                         }
-                        s.store.delete_saved_search(id).map(|()| state.reload_saved(s))
+                        s.store
+                            .delete_saved_search(id)
+                            .map(|()| state.reload_saved(s))
+                            .map_err(|e| format!("Couldn't delete the saved search: {e}"))
                     }
                     None => Ok(()),
                 };
                 if let Err(e) = result {
-                    self.error(e.to_string());
+                    self.error(e);
                 }
             }
             Msg::RunSaved(id) => {
@@ -928,7 +943,9 @@ fn saved_section(state: &State) -> Element<'_, Message> {
                     .id(saved_name_box())
                     .on_input(move |v| msg(Msg::SavedName(v)))
                     .on_submit(msg(Msg::SubmitSavedName)),
-                button(text("Save").size(13)).on_press(msg(Msg::SubmitSavedName)).style(ui::primary),
+                button(text("Save").size(13))
+                    .on_press_maybe((target.is_some() || can_save(state)).then_some(msg(Msg::SubmitSavedName)))
+                    .style(ui::primary),
                 button(text("Cancel").size(13)).on_press(msg(Msg::CancelSaved)).style(ui::ghost),
             ]
             .spacing(6)
