@@ -15,6 +15,8 @@ pub struct Runtime {
     pub jar: PathBuf,
     /// Shared AppCDS archive: makes the runner start faster after the first launch.
     pub cds_archive: PathBuf,
+    /// Shared embedded-Chromium folder, so Profiles don't each download their own copy.
+    pub browser_dir: PathBuf,
 }
 
 impl Runtime {
@@ -33,7 +35,12 @@ impl Runtime {
             .map(PathBuf::from)
             .or_else(|| bundled(Path::new(&jar_name())))
             .unwrap_or_else(|| runtime_dir.join(jar_name()));
-        Ok(Self { java, jar, cds_archive: runtime_dir.join("runner.jsa") })
+        Ok(Self {
+            java,
+            jar,
+            cds_archive: runtime_dir.join("runner.jsa"),
+            browser_dir: runtime_dir.join("kcef"),
+        })
     }
 
     pub fn jar_present(&self) -> bool {

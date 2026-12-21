@@ -1,6 +1,10 @@
 //! Starting and stopping the runner process.
 
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use tokio::process::{Child, Command};
 
@@ -13,13 +17,14 @@ pub struct RunnerConfig {
     pub root_dir: PathBuf,
     /// Max Java heap in MB. Measured: 256–320 MB keeps an idle runner around 320–400 MB RSS.
     pub heap_mb: u32,
-    /// Let Suwayomi download its embedded Chromium for Sources that need a real browser.
+    /// Let Suwayomi download its embedded Chromium (~243 MB, once, shared by every Profile) for
+    /// Sources and Extensions that need a real browser.
     pub browser_engine: bool,
 }
 
 impl RunnerConfig {
     pub fn new(runtime: Runtime, root_dir: PathBuf) -> Self {
-        Self { runtime, root_dir, heap_mb: 320, browser_engine: false }
+        Self { runtime, root_dir, heap_mb: 320, browser_engine: true }
     }
 }
 
@@ -35,6 +40,10 @@ impl Runner {
         std::fs::create_dir_all(&cfg.root_dir)?;
         if let Some(dir) = cfg.runtime.cds_archive.parent() {
             std::fs::create_dir_all(dir)?;
+        }
+        #[cfg(unix)]
+        if cfg.browser_engine {
+            share_browser_dir(&cfg.root_dir, &cfg.runtime.browser_dir)?;
         }
         let log = std::fs::File::create(cfg.root_dir.join("runner.log"))?;
         // Suwayomi caches covers and pages under `<java.io.tmpdir>/Tachidesk`, keyed by its own
@@ -142,7 +151,103 @@ impl Runner {
     }
 }
 
+/// Suwayomi keeps its embedded Chromium in `<rootDir>/bin/kcef`, and every Profile has its own
+/// rootDir, so each Profile would download its own ~243 MB copy. Point them all at one shared
+/// folder instead, keeping a copy a Profile already downloaded if the shared folder is empty.
+#[cfg(unix)]
+fn share_browser_dir(root_dir: &Path, shared: &Path) -> std::io::Result<()> {
+    let link = root_dir.join("bin").join("kcef");
+    match link.symlink_metadata() {
+        Ok(m) if m.file_type().is_symlink() => {
+            if std::fs::read_link(&link)? == shared {
+                return std::fs::create_dir_all(shared);
+            }
+            std::fs::remove_file(&link)?;
+        }
+        Ok(m) if m.is_dir() => {
+            let shared_empty = std::fs::read_dir(shared).map(|mut d| d.next().is_none()).unwrap_or(true);
+            let moved = shared_empty && {
+                let _ = std::fs::remove_dir(shared);
+                if let Some(parent) = shared.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::rename(&link, shared).is_ok()
+            };
+            if !moved {
+                std::fs::remove_dir_all(&link)?;
+            }
+        }
+        Ok(_) => std::fs::remove_file(&link)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::create_dir_all(shared)?;
+    std::fs::create_dir_all(root_dir.join("bin"))?;
+    std::os::unix::fs::symlink(shared, &link)
+}
+
 fn free_port() -> Result<u16> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     Ok(listener.local_addr()?.port())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::share_browser_dir;
+
+    fn tempdir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("inkreel-browser-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn link(root: &Path) -> PathBuf {
+        root.join("bin").join("kcef")
+    }
+
+    #[test]
+    fn profile_browser_folder_is_the_shared_one() {
+        let dir = tempdir("fresh");
+        let (root, shared) = (dir.join("profile"), dir.join("shared"));
+        share_browser_dir(&root, &shared).unwrap();
+        assert!(link(&root).symlink_metadata().unwrap().file_type().is_symlink());
+        std::fs::write(link(&root).join("libcef.so"), b"x").unwrap();
+        assert!(shared.join("libcef.so").is_file());
+    }
+
+    #[test]
+    fn a_profile_download_moves_into_the_shared_folder() {
+        let dir = tempdir("move");
+        let (root, shared) = (dir.join("profile"), dir.join("shared"));
+        std::fs::create_dir_all(link(&root)).unwrap();
+        std::fs::write(link(&root).join("libcef.so"), b"old").unwrap();
+        share_browser_dir(&root, &shared).unwrap();
+        assert_eq!(std::fs::read(shared.join("libcef.so")).unwrap(), b"old");
+        assert!(link(&root).symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn a_second_copy_is_dropped_when_the_shared_folder_has_one() {
+        let dir = tempdir("dupe");
+        let (root, shared) = (dir.join("profile"), dir.join("shared"));
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("libcef.so"), b"shared").unwrap();
+        std::fs::create_dir_all(link(&root)).unwrap();
+        std::fs::write(link(&root).join("libcef.so"), b"dupe").unwrap();
+        share_browser_dir(&root, &shared).unwrap();
+        assert_eq!(std::fs::read(link(&root).join("libcef.so")).unwrap(), b"shared");
+    }
+
+    #[test]
+    fn sharing_twice_changes_nothing() {
+        let dir = tempdir("twice");
+        let (root, shared) = (dir.join("profile"), dir.join("shared"));
+        share_browser_dir(&root, &shared).unwrap();
+        std::fs::write(shared.join("libcef.so"), b"x").unwrap();
+        share_browser_dir(&root, &shared).unwrap();
+        assert!(link(&root).join("libcef.so").is_file());
+    }
 }
