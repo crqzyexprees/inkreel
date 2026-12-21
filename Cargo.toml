@@ -15,7 +15,6 @@ inkreel-runner = { path = "crates/runner" }
 prost = "0.14"
 flate2 = "1"
 thiserror = "2"
-anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }

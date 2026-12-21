@@ -298,7 +298,6 @@ impl State {
         let entry = inkreel_core::LibraryEntry {
             id: -1,
             source: 0,
-            source_name: Some("Local".into()),
             url: String::new(),
             title: series.to_owned(),
             author: None,

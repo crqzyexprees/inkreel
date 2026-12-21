@@ -2768,7 +2768,6 @@ dependencies = [
 name = "inkreel"
 version = "1.2.0"
 dependencies = [
- "anyhow",
  "chrono",
  "compress-tools",
  "flate2",
@@ -2810,7 +2809,6 @@ dependencies = [
  "tachibk",
  "tempfile",
  "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]

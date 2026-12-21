@@ -1,3 +1,4 @@
 target/
 *.tachibk
 dist/
+__pycache__/

@@ -22,4 +22,3 @@ magick "$src" -background "srgb(246,233,224)" -gravity NorthWest \
 for n in 16 24 32 48 64 128 256 512; do
     magick "$master" -filter Lanczos -resize "${n}x${n}" -strip "icons/inkreel-$n.png"
 done
-cp icons/inkreel-256.png inkreel-256.png

@@ -22,7 +22,6 @@ assets! {
     "foliate-js/progress.js" => "text/javascript; charset=utf-8",
     "foliate-js/overlayer.js" => "text/javascript; charset=utf-8",
     "foliate-js/text-walker.js" => "text/javascript; charset=utf-8",
-    "foliate-js/search.js" => "text/javascript; charset=utf-8",
     "foliate-js/vendor/zip.js" => "text/javascript; charset=utf-8",
 }
 

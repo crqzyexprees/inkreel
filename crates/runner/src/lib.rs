@@ -25,8 +25,6 @@ pub enum Error {
     JavaMissing,
     #[error("the extension runner did not start: {0}")]
     StartFailed(String),
-    #[error("the extension runner stopped unexpectedly")]
-    Stopped,
     #[error("network error: {0}")]
     Http(#[from] reqwest::Error),
     #[error("{0}")]

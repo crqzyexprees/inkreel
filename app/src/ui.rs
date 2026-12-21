@@ -265,16 +265,7 @@ pub fn status_label(status: i32) -> &'static str {
 }
 
 /// A cover-card title clipped to two lines so long names don't spill into the next row.
-pub fn card_title<'a, M: 'a>(title: &'a str) -> Element<'a, M> {
-    container(text(title).size(14).line_height(1.3).wrapping(text::Wrapping::WordOrGlyph))
-        .height(37)
-        .width(Length::Fill)
-        .clip(true)
-        .into()
-}
-
-/// [`card_title`] for a title the view builds on the fly.
-pub fn card_title_owned<'a, M: 'a>(title: String) -> Element<'a, M> {
+pub fn card_title<'a, M: 'a>(title: impl text::IntoFragment<'a>) -> Element<'a, M> {
     container(text(title).size(14).line_height(1.3).wrapping(text::Wrapping::WordOrGlyph))
         .height(37)
         .width(Length::Fill)

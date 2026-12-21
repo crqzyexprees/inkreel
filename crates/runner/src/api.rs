@@ -84,7 +84,6 @@ pub struct Extension {
     pub is_installed: bool,
     pub has_update: bool,
     pub is_obsolete: bool,
-    pub store_index_url: Option<String>,
     #[serde(default)]
     pub is_nsfw: bool,
 }
@@ -105,7 +104,7 @@ pub enum Listing {
 pub(crate) const MANGA_FIELDS: &str = "id sourceId url title artist author description genre status thumbnailUrl realUrl";
 const CHAPTER_FIELDS: &str = "id url name scanlator uploadDate chapterNumber sourceOrder";
 const EXTENSION_FIELDS: &str =
-    "pkgName name lang versionName iconUrl isInstalled hasUpdate isObsolete storeIndexUrl isNsfw";
+    "pkgName name lang versionName iconUrl isInstalled hasUpdate isObsolete isNsfw";
 
 impl Client {
     pub fn new(base: String) -> Result<Self> {

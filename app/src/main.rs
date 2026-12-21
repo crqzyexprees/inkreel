@@ -44,7 +44,7 @@ pub const APP_ID: &str = "io.github.crqzyexprees.inkreel";
 fn window_settings() -> iced::window::Settings {
     iced::window::Settings {
         // Used where the desktop file isn't (X11, XWayland, dev runs).
-        icon: iced::window::icon::from_file_data(include_bytes!("../../assets/inkreel-256.png"), None).ok(),
+        icon: iced::window::icon::from_file_data(include_bytes!("../../assets/icons/inkreel-256.png"), None).ok(),
         #[cfg(target_os = "linux")]
         platform_specific: iced::window::settings::PlatformSpecific { application_id: APP_ID.into(), ..Default::default() },
         ..Default::default()

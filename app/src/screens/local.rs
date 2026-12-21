@@ -401,7 +401,7 @@ fn series_grid<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, 
             let label = name.clone();
             let body = column![
                 container(layers).height(Length::Fill).width(Length::Fill),
-                ui::card_title_owned(label),
+                ui::card_title(label),
                 ui::muted(sub),
             ]
             .spacing(4);
@@ -579,7 +579,7 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
                 let open = button(
                     column![
                         container(item_cover(s, it)).height(Length::Fill).width(Length::Fill),
-                        ui::card_title_owned(it.title.clone()),
+                        ui::card_title(it.title.clone()),
                         ui::muted(item_status(s, it)).size(12).wrapping(text::Wrapping::None),
                     ]
                     .spacing(4),

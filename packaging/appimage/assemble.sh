@@ -109,7 +109,7 @@ for n in 16 24 32 48 64 128 256 512; do
     install -Dm644 "$src/assets/icons/inkreel-$n.png" "$appdir/usr/share/icons/hicolor/${n}x$n/apps/$app_id.png"
 done
 cp "$appdir/usr/share/applications/$app_id.desktop" "$appdir/"
-cp "$src/assets/inkreel-256.png" "$appdir/$app_id.png"
+cp "$src/assets/icons/inkreel-256.png" "$appdir/$app_id.png"
 ln -s "$app_id.png" "$appdir/.DirIcon"
 
 # Licences.

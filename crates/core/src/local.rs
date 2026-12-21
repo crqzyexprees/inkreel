@@ -94,8 +94,6 @@ pub struct LocalItem {
     pub finished: bool,
     pub last_read: i64,
     pub missing: bool,
-    /// The added file or folder this item was found under.
-    pub root: PathBuf,
 }
 
 /// One readable thing found on disk.
@@ -257,7 +255,7 @@ fn follow_renamed_folders(tx: &rusqlite::Transaction) -> Result<()> {
     Ok(())
 }
 
-const ITEM_SELECT: &str = "SELECT id, path, kind, fingerprint, series, title, pages, last_page, finished, last_read, missing, root
+const ITEM_SELECT: &str = "SELECT id, path, kind, fingerprint, series, title, pages, last_page, finished, last_read, missing
                            FROM local_item";
 
 fn item_from_row(r: &rusqlite::Row) -> rusqlite::Result<LocalItem> {
@@ -274,7 +272,6 @@ fn item_from_row(r: &rusqlite::Row) -> rusqlite::Result<LocalItem> {
         finished: r.get(8)?,
         last_read: r.get(9)?,
         missing: r.get(10)?,
-        root: PathBuf::from(r.get::<_, String>(11)?),
     })
 }
 

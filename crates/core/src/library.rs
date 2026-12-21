@@ -23,7 +23,6 @@ pub struct Category {
 pub struct LibraryEntry {
     pub id: i64,
     pub source: i64,
-    pub source_name: Option<String>,
     pub url: String,
     pub title: String,
     pub author: Option<String>,
@@ -103,7 +102,7 @@ pub struct SourceChapter {
 
 // Chapter counts leave out scanlators the manga hides (Mihon does the same).
 const LIBRARY_SELECT: &str = r#"
-SELECT m.id, m.source, s.name, m.url, m.title, m.author, m.description, m.genre, m.status,
+SELECT m.id, m.source, m.url, m.title, m.author, m.description, m.genre, m.status,
        m.thumbnail_url, m.favorite, m.viewer_flags,
        (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND #SHOWN#),
        (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND c.read = 0 AND #SHOWN#),
@@ -113,7 +112,7 @@ SELECT m.id, m.source, s.name, m.url, m.title, m.author, m.description, m.genre,
        (SELECT COUNT(*) FROM download d JOIN chapter c ON c.id = d.chapter_id WHERE c.manga_id = m.id AND #SHOWN#),
        (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND c.bookmark = 1 AND #SHOWN#),
        EXISTS (SELECT 1 FROM chapter c WHERE c.manga_id = m.id AND (c.read = 1 OR c.last_page_read > 0) AND #SHOWN#)
-FROM manga m LEFT JOIN source s ON s.id = m.source
+FROM manga m
 "#;
 
 fn library_select() -> String {
@@ -124,31 +123,30 @@ fn library_select() -> String {
 }
 
 fn entry_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryEntry> {
-    let genre: String = r.get(7)?;
-    let cats: Option<String> = r.get(14)?;
+    let genre: String = r.get(6)?;
+    let cats: Option<String> = r.get(13)?;
     Ok(LibraryEntry {
         id: r.get(0)?,
         source: r.get(1)?,
-        source_name: r.get(2)?,
-        url: r.get(3)?,
-        title: r.get(4)?,
-        author: r.get(5)?,
-        description: r.get(6)?,
+        url: r.get(2)?,
+        title: r.get(3)?,
+        author: r.get(4)?,
+        description: r.get(5)?,
         genre: serde_json::from_str(&genre).unwrap_or_default(),
-        status: r.get(8)?,
-        thumbnail_url: r.get(9)?,
-        favorite: r.get(10)?,
-        viewer_flags: r.get(11)?,
-        total_chapters: r.get(12)?,
-        unread_chapters: r.get(13)?,
+        status: r.get(7)?,
+        thumbnail_url: r.get(8)?,
+        favorite: r.get(9)?,
+        viewer_flags: r.get(10)?,
+        total_chapters: r.get(11)?,
+        unread_chapters: r.get(12)?,
         categories: cats
             .map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect())
             .unwrap_or_default(),
-        last_read: r.get(15)?,
-        date_added: r.get(16)?,
-        downloaded_chapters: r.get(17)?,
-        bookmarked_chapters: r.get(18)?,
-        started: r.get(19)?,
+        last_read: r.get(14)?,
+        date_added: r.get(15)?,
+        downloaded_chapters: r.get(16)?,
+        bookmarked_chapters: r.get(17)?,
+        started: r.get(18)?,
     })
 }
 
