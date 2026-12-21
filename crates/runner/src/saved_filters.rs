@@ -112,8 +112,8 @@ fn apply_one(f: &mut Filter, entry: &Value, skipped: &mut usize) -> bool {
             true
         }
         Filter::Text { name, state: s } if same("TEXT", name.as_str()) => state.as_str().map(|t| *s = t.to_owned()).is_some(),
-        Filter::Select { name, values, state: s } if same("SELECT", name.as_str()) => match as_index(state) {
-            Some(i) if i < values.len() => {
+        Filter::Select { name, values, state: s } if same("SELECT", name.as_str()) => match as_index(state).and_then(|i| choice(entry, i, values)) {
+            Some(i) => {
                 *s = i;
                 true
             }
@@ -124,8 +124,8 @@ fn apply_one(f: &mut Filter, entry: &Value, skipped: &mut usize) -> bool {
                 *s = None;
                 true
             }
-            Value::Object(o) => match (o.get("index").and_then(as_index), o.get("ascending").and_then(as_bool)) {
-                (Some(index), Some(ascending)) if index < values.len() => {
+            Value::Object(o) => match (o.get("index").and_then(as_index).and_then(|i| choice(entry, i, values)), o.get("ascending").and_then(as_bool)) {
+                (Some(index), Some(ascending)) => {
                     *s = Some(SortState { index, ascending });
                     true
                 }
@@ -138,6 +138,19 @@ fn apply_one(f: &mut Filter, entry: &Value, skipped: &mut usize) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// Where a saved Select / Sort choice is now. Komikku saves the option labels too: the choice
+/// follows its label (options can be added or reordered by an extension update) and is gone if
+/// the label is. Without labels (other forks), the saved position if it still exists.
+fn choice(entry: &Value, index: usize, values: &[String]) -> Option<usize> {
+    match entry["values"].as_array() {
+        Some(saved) => {
+            let label = saved.get(index)?.as_str()?;
+            values.iter().position(|v| v == label)
+        }
+        None => (index < values.len()).then_some(index),
     }
 }
 
@@ -339,6 +352,37 @@ mod tests {
         let mut list = defaults();
         assert_eq!(list.apply_saved_json(&saved.to_string()).unwrap(), 2);
         assert_eq!(list.filters, defaults().filters);
+    }
+
+    /// After an extension update a Select or Sort can gain or reorder options: a saved choice
+    /// follows its label, and is skipped (counted) when the label is gone.
+    #[test]
+    fn select_and_sort_choices_follow_their_label() {
+        let mut list = FilterList::new(vec![
+            Filter::Select {
+                name: "Status".into(),
+                values: vec!["Any".into(), "Ongoing".into(), "Hiatus".into(), "Completed".into()],
+                state: 0,
+            },
+            Filter::Sort { name: "Sort".into(), values: vec!["New".into(), "Popular".into(), "Latest".into()], state: None },
+            Filter::Select { name: "Type".into(), values: vec!["Any".into(), "Manga".into()], state: 0 },
+        ]);
+        let saved = json!([
+            {"_type": "SELECT", "name": "Status", "values": ["Any", "Ongoing", "Completed"], "state": "2",
+             "_cmaps": {"name": S, "state": "java.lang.Integer"}},
+            {"_type": "SORT", "name": "Sort", "values": ["Popular", "Latest"], "state": {"index": 1, "ascending": true},
+             "_cmaps": {"name": S}},
+            {"_type": "SELECT", "name": "Type", "values": ["Any", "Webtoon"], "state": "1",
+             "_cmaps": {"name": S, "state": "java.lang.Integer"}}
+        ]);
+        assert_eq!(list.apply_saved_json(&saved.to_string()).unwrap(), 1);
+        assert!(matches!(&list.filters[0], Filter::Select { state: 3, .. }), "Completed moved to 3: {:?}", list.filters[0]);
+        assert!(
+            matches!(&list.filters[1], Filter::Sort { state: Some(SortState { index: 2, ascending: true }), .. }),
+            "Latest moved to 2: {:?}",
+            list.filters[1]
+        );
+        assert!(matches!(&list.filters[2], Filter::Select { state: 0, .. }), "Webtoon is gone: {:?}", list.filters[2]);
     }
 
     #[test]

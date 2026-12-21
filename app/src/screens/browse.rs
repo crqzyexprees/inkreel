@@ -111,7 +111,8 @@ impl State {
         self.saved_note = None;
     }
 
-    fn reload_saved(&mut self, s: &Session) {
+    /// This Source's saved searches, read again (a Restore in Settings can add some).
+    pub fn reload_saved(&mut self, s: &Session) {
         self.saved = self.source.and_then(|id| s.store.saved_searches(id).ok()).unwrap_or_default();
     }
 

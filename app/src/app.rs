@@ -856,6 +856,7 @@ impl App {
                 // results couldn't be kept) is asked for again.
                 let reload = st.loading && st.results.is_empty() && st.source.is_some();
                 st.loading = false;
+                st.reload_saved(s);
                 self.screen = Screen::Browse(st);
                 if reload { Task::done(Message::Browse(browse::Msg::Reload)) } else { Task::none() }
             }
