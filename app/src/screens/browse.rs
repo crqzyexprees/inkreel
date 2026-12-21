@@ -2,9 +2,11 @@
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, checkbox, column, container, grid, image, pick_list, row, scrollable, sensor, space, text},
+    widget::{
+        button, checkbox, column, container, grid, image, mouse_area, pick_list, row, scrollable, sensor, space, text,
+    },
 };
-use inkreel_core::library::MangaDetails;
+use inkreel_core::{library::MangaDetails, saved_search::SavedSearch};
 use inkreel_runner::{Filter, FilterList, Listing, MangaPage, RunnerManga, SortState, TriState};
 
 use crate::{
@@ -32,6 +34,25 @@ pub struct State {
     /// Filter groups shown open, by position.
     pub expanded: std::collections::HashSet<usize>,
     pub filter_error: Option<String>,
+    /// This Source's saved searches.
+    pub saved: Vec<SavedSearch>,
+    /// The name box: `None` saves a new search, `Some(id)` renames one; and the name typed.
+    pub naming: Option<(Option<i64>, String)>,
+    pub confirm: Option<SavedConfirm>,
+    /// The saved search whose Rename / Delete menu is open (right-click).
+    pub saved_menu: Option<i64>,
+    /// The saved search last run: its name is on the results tab until something changes.
+    pub active_saved: Option<String>,
+    /// What running a saved search couldn't do ("2 saved filters no longer exist…").
+    pub saved_note: Option<String>,
+}
+
+/// A question shown under the saved searches.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SavedConfirm {
+    /// Saving under a name this Source already has.
+    Replace(String),
+    Delete(i64),
 }
 
 impl Default for State {
@@ -52,6 +73,12 @@ impl Default for State {
             filters_open: false,
             expanded: Default::default(),
             filter_error: None,
+            saved: Vec::new(),
+            naming: None,
+            confirm: None,
+            saved_menu: None,
+            active_saved: None,
+            saved_note: None,
         }
     }
 }
@@ -69,6 +96,33 @@ impl State {
             }
             Err(e) => self.error = Some(e),
         }
+    }
+
+    /// Close the name box, a question and a saved search's menu.
+    fn close_saved_prompts(&mut self) {
+        self.naming = None;
+        self.confirm = None;
+        self.saved_menu = None;
+    }
+
+    /// Something changed after a saved search ran: the results tab goes back to normal.
+    fn saved_changed(&mut self) {
+        self.active_saved = None;
+        self.saved_note = None;
+    }
+
+    fn reload_saved(&mut self, s: &Session) {
+        self.saved = self.source.and_then(|id| s.store.saved_searches(id).ok()).unwrap_or_default();
+    }
+
+    /// Save the search text and filters as they are now under `name` (replacing one with that name).
+    fn save_current(&mut self, s: &Session, name: &str) -> inkreel_core::Result<()> {
+        let Some(source) = self.source else { return Ok(()) };
+        let filters = self.filters.as_ref().map_or_else(|| "[]".to_owned(), FilterList::saved_json);
+        s.store.save_search(source, name, self.query.trim(), &filters)?;
+        self.close_saved_prompts();
+        self.reload_saved(s);
+        Ok(())
     }
 
     fn filters_loaded(&mut self, source: i64, result: Result<FilterList, String>) {
@@ -113,6 +167,19 @@ pub enum Msg {
     Expand(usize),
     ResetFilters,
     ApplyFilters,
+    /// Save: open the name box.
+    SaveSearch,
+    SavedName(String),
+    SubmitSavedName,
+    /// Close the name box, a question, or a saved search's menu.
+    CancelSaved,
+    /// Yes to the question (replace / delete).
+    ConfirmSaved,
+    RunSaved(i64),
+    /// Right-click on a saved search: its Rename / Delete menu.
+    SavedMenu(i64),
+    RenameSaved(i64),
+    AskDeleteSaved(i64),
 }
 
 /// A change to one filter in the panel.
@@ -135,6 +202,17 @@ impl std::fmt::Display for Indexed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.1)
     }
+}
+
+/// The name box for saving or renaming a saved search.
+fn saved_name_box() -> iced::widget::Id {
+    iced::widget::Id::new("browse-saved-name")
+}
+
+/// Save needs something to save: search text or a filter set.
+fn can_save(state: &State) -> bool {
+    state.source.is_some()
+        && (!state.query.trim().is_empty() || state.filters.as_ref().is_some_and(|f| f.active() > 0))
 }
 
 /// Search boxes Ctrl+F focuses: the open Source's, or "Search all sources" on the Source list.
@@ -288,11 +366,13 @@ impl App {
                 }
             }
             Msg::SetFilter(pos, input) => {
+                state.saved_changed();
                 if let Some(f) = state.filters.as_mut().and_then(|l| l.get_mut(pos)) {
                     set_filter(f, input);
                 }
             }
             Msg::ResetFilters => {
+                state.saved_changed();
                 if let Some(f) = &mut state.filters {
                     f.reset();
                 }
@@ -337,17 +417,25 @@ impl App {
                 state.filters_open = false;
                 state.expanded.clear();
                 state.filter_error = None;
+                state.close_saved_prompts();
+                state.saved_changed();
+                state.reload_saved(s);
                 return Task::batch([fetch(state, s, 1), load_filters(state, s)]);
             }
             Msg::Listing(l) => {
+                state.saved_changed();
                 state.listing = l;
                 if l != Listing::Search {
                     return fetch(state, s, 1);
                 }
                 state.results.clear();
             }
-            Msg::Query(q) => state.query = q,
+            Msg::Query(q) => {
+                state.saved_changed();
+                state.query = q;
+            }
             Msg::Search => {
+                state.saved_changed();
                 if !state.query.trim().is_empty() || state.filters.as_ref().is_some_and(|f| f.active() > 0) {
                     state.listing = Listing::Search;
                     return fetch(state, s, 1);
@@ -363,6 +451,100 @@ impl App {
             Msg::Open(runner_id) => {
                 let Some(m) = state.results.iter().find(|m| m.id == runner_id).cloned() else { return Task::none() };
                 return self.open_found(m);
+            }
+            Msg::SaveSearch => {
+                if can_save(state) {
+                    state.close_saved_prompts();
+                    state.naming = Some((None, state.query.trim().to_owned()));
+                    return iced::widget::operation::focus(saved_name_box());
+                }
+            }
+            Msg::SavedName(v) => {
+                if let Some((_, name)) = &mut state.naming {
+                    *name = v;
+                }
+            }
+            Msg::SubmitSavedName => {
+                let (Some((target, name)), Some(source)) = (state.naming.clone(), state.source) else { return Task::none() };
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    return Task::none();
+                }
+                match target {
+                    Some(id) => match s.store.rename_saved_search(id, &name) {
+                        Ok(true) => {
+                            let old = state.saved.iter().find(|x| x.id == id).map(|x| x.name.clone());
+                            if state.active_saved.is_some() && state.active_saved == old {
+                                state.active_saved = Some(name.clone());
+                            }
+                            state.naming = None;
+                            state.reload_saved(s);
+                        }
+                        Ok(false) => self.toast(format!("There's already a saved search called \"{name}\"")),
+                        Err(e) => self.error(format!("Couldn't rename the saved search: {e}")),
+                    },
+                    None => match s.store.saved_search_exists(source, &name) {
+                        Ok(true) => {
+                            state.naming = None;
+                            state.confirm = Some(SavedConfirm::Replace(name));
+                        }
+                        Ok(false) => {
+                            if let Err(e) = state.save_current(s, &name) {
+                                self.error(format!("Couldn't save the search: {e}"));
+                            }
+                        }
+                        Err(e) => self.error(format!("Couldn't save the search: {e}")),
+                    },
+                }
+            }
+            Msg::CancelSaved => state.close_saved_prompts(),
+            Msg::ConfirmSaved => {
+                let result = match state.confirm.take() {
+                    Some(SavedConfirm::Replace(name)) => state.save_current(s, &name),
+                    Some(SavedConfirm::Delete(id)) => {
+                        if state.saved.iter().any(|x| x.id == id && state.active_saved.as_deref() == Some(x.name.as_str())) {
+                            state.active_saved = None;
+                        }
+                        s.store.delete_saved_search(id).map(|()| state.reload_saved(s))
+                    }
+                    None => Ok(()),
+                };
+                if let Err(e) = result {
+                    self.error(e.to_string());
+                }
+            }
+            Msg::RunSaved(id) => {
+                let Some(saved) = state.saved.iter().find(|x| x.id == id).cloned() else { return Task::none() };
+                let Some(list) = state.filters.as_mut() else { return Task::none() };
+                state.saved_note = match list.apply_saved_json(&saved.filters_json) {
+                    Ok(0) => None,
+                    Ok(1) => Some("1 saved filter no longer exists on this Source".to_owned()),
+                    Ok(n) => Some(format!("{n} saved filters no longer exist on this Source")),
+                    Err(_) => {
+                        list.reset();
+                        Some("This saved search's filters couldn't be read".to_owned())
+                    }
+                };
+                state.close_saved_prompts();
+                state.query = saved.query;
+                state.listing = Listing::Search;
+                state.active_saved = Some(saved.name);
+                return fetch(state, s, 1);
+            }
+            Msg::SavedMenu(id) => {
+                let open = state.saved_menu != Some(id);
+                state.close_saved_prompts();
+                state.saved_menu = open.then_some(id);
+            }
+            Msg::RenameSaved(id) => {
+                let Some(name) = state.saved.iter().find(|x| x.id == id).map(|x| x.name.clone()) else { return Task::none() };
+                state.close_saved_prompts();
+                state.naming = Some((Some(id), name));
+                return iced::widget::operation::focus(saved_name_box());
+            }
+            Msg::AskDeleteSaved(id) => {
+                state.close_saved_prompts();
+                state.confirm = Some(SavedConfirm::Delete(id));
             }
         }
         Task::none()
@@ -585,6 +767,11 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
     .into()
 }
 
+/// The search results tab: the saved search last run, else what was searched.
+pub fn results_label(state: &State) -> &str {
+    state.active_saved.as_deref().unwrap_or(if state.query.trim().is_empty() { "Filtered" } else { "Search results" })
+}
+
 fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Message> {
     let src = s.sources.iter().find(|x| x.id == source);
     let supports_latest = src.is_some_and(|x| x.supports_latest);
@@ -598,7 +785,7 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
     }
     let active = state.filters.as_ref().map_or(0, FilterList::active);
     if state.listing == Listing::Search && (state.results.len() + usize::from(state.loading)) > 0 {
-        let label = if state.query.trim().is_empty() { "Filtered" } else { "Search results" };
+        let label = results_label(state);
         tabs = tabs.push(button(text(label).size(14)).on_press(Message::Browse(Msg::ApplyFilters)).padding([5, 12]).style(ui::primary));
     }
     let mut toolbar = row![
@@ -695,6 +882,9 @@ fn filter_panel<'a>(state: &'a State, list: &'a FilterList) -> Element<'a, Messa
         ui::muted(if active > 0 { format!("{active} set") } else { String::new() }),
         space().width(Length::Fill),
         button(text("Reset").size(13)).on_press(Message::Browse(Msg::ResetFilters)).style(ui::ghost),
+        button(text("Save").size(13))
+            .on_press_maybe(can_save(state).then_some(Message::Browse(Msg::SaveSearch)))
+            .style(ui::secondary),
         button(text("Apply").size(13)).on_press(Message::Browse(Msg::ApplyFilters)).style(ui::primary),
     ]
     .spacing(8)
@@ -709,6 +899,7 @@ fn filter_panel<'a>(state: &'a State, list: &'a FilterList) -> Element<'a, Messa
     container(
         column![
             head,
+            saved_section(state),
             ui::muted(if state.query.trim().is_empty() {
                 "Apply shows what the Source has for these filters."
             } else {
@@ -723,6 +914,77 @@ fn filter_panel<'a>(state: &'a State, list: &'a FilterList) -> Element<'a, Messa
     .height(Length::Fill)
     .style(ui::surface)
     .into()
+}
+
+/// Saved searches under the panel's header: a chip each (click runs it, right-click offers
+/// Rename / Delete), the name box when saving or renaming, a question, and what the last one
+/// couldn't apply.
+fn saved_section(state: &State) -> Element<'_, Message> {
+    let msg = |m: Msg| Message::Browse(m);
+    let name_of = |id: i64| state.saved.iter().find(|x| x.id == id).map_or("", |x| x.name.as_str());
+    let mut col = column![].spacing(8);
+    if let Some((target, name)) = &state.naming {
+        col = col.push(
+            row![
+                ui::text_input(if target.is_some() { "New name" } else { "Name this search" }, name)
+                    .id(saved_name_box())
+                    .on_input(move |v| msg(Msg::SavedName(v)))
+                    .on_submit(msg(Msg::SubmitSavedName)),
+                button(text("Save").size(13)).on_press(msg(Msg::SubmitSavedName)).style(ui::primary),
+                button(text("Cancel").size(13)).on_press(msg(Msg::CancelSaved)).style(ui::ghost),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    } else if let Some(c) = &state.confirm {
+        let (question, action) = match c {
+            SavedConfirm::Replace(name) => (format!("Replace \"{name}\"?"), "Replace"),
+            SavedConfirm::Delete(id) => (format!("Delete \"{}\"?", name_of(*id)), "Delete"),
+        };
+        col = col.push(
+            row![
+                text(question).size(13).width(Length::Fill),
+                button(text(action).size(13)).on_press(msg(Msg::ConfirmSaved)).style(ui::primary),
+                button(text("Cancel").size(13)).on_press(msg(Msg::CancelSaved)).style(ui::ghost),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+    if !state.saved.is_empty() {
+        let chips = state.saved.iter().map(|x| {
+            let current = state.active_saved.as_deref() == Some(x.name.as_str()) || state.saved_menu == Some(x.id);
+            mouse_area(
+                button(text(&x.name).size(13))
+                    .on_press(msg(Msg::RunSaved(x.id)))
+                    .padding([4, 10])
+                    .style(ui::chip(current)),
+            )
+            .on_right_press(msg(Msg::SavedMenu(x.id)))
+            .into()
+        });
+        col = col.push(
+            row![ui::muted("Saved"), row(chips).spacing(6).wrap().vertical_spacing(6)]
+                .spacing(10)
+                .align_y(Alignment::Center),
+        );
+    }
+    if let Some(id) = state.saved_menu {
+        col = col.push(
+            row![
+                ui::muted(name_of(id)).width(Length::Fill),
+                button(text("Rename").size(13)).on_press(msg(Msg::RenameSaved(id))).style(ui::ghost),
+                button(text("Delete").size(13)).on_press(msg(Msg::AskDeleteSaved(id))).style(ui::ghost),
+                button(text("Close").size(13)).on_press(msg(Msg::CancelSaved)).style(ui::ghost),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        );
+    }
+    if let Some(note) = &state.saved_note {
+        col = col.push(ui::muted(note));
+    }
+    col.into()
 }
 
 fn filter_view<'a>(state: &'a State, f: &'a Filter, pos: (usize, Option<usize>)) -> Element<'a, Message> {

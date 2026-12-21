@@ -36,6 +36,12 @@
 //!   expand <group>                 open a filter group
 //!   filter <name>[/<child>]=<value>  on/off, include/exclude/ignore, a Select entry, a Sort entry[:asc], text
 //!   filter-apply / filter-reset
+//!   save-search <name>            Filters panel: Save under <name> (answers "Replace?" with yes)
+//!   saved-name-open               press Save and leave the name box open
+//!   saved-search <name>           run a saved search
+//!   saved-rename <name>=<new> / saved-delete <name>   through a saved search's right-click menu
+//!   log-saved                     write this Source's saved searches, query, filters set, results tab,
+//!                                 note and name box to the log
 //!   log-results                    write the first Browse results to the log
 //!   restart-runner                 stop the runner and start it again
 //!   ext-settings <extension name>  open an installed Extension's Source settings
@@ -922,6 +928,58 @@ impl App {
                     _ => crate::screens::source_settings::scroll_id(),
                 };
                 operation::snap_to(id, RelativeOffset { x: 0.0, y })
+            }
+            "save-search" | "saved-name-open" | "saved-search" | "saved-rename" | "saved-delete" => {
+                use browse::{Msg as B, SavedConfirm};
+                let find = |app: &Self, name: &str| match &app.screen {
+                    Screen::Browse(b) => b.saved.iter().find(|x| x.name.eq_ignore_ascii_case(name.trim())).map(|x| x.id),
+                    _ => None,
+                };
+                match cmd {
+                    "saved-name-open" => self.update_browse(B::SaveSearch),
+                    "save-search" => {
+                        let _ = self.update_browse(B::SaveSearch);
+                        let _ = self.update_browse(B::SavedName(arg.clone()));
+                        let _ = self.update_browse(B::SubmitSavedName);
+                        let replace = matches!(&self.screen, Screen::Browse(b) if matches!(b.confirm, Some(SavedConfirm::Replace(_))));
+                        if replace { self.update_browse(B::ConfirmSaved) } else { Task::none() }
+                    }
+                    "saved-search" => find(self, &arg).map_or_else(Task::none, |id| self.update_browse(B::RunSaved(id))),
+                    "saved-rename" => match arg.split_once('=') {
+                        Some((old, new)) => match find(self, old) {
+                            Some(id) => {
+                                let _ = self.update_browse(B::SavedMenu(id));
+                                let _ = self.update_browse(B::RenameSaved(id));
+                                let _ = self.update_browse(B::SavedName(new.to_owned()));
+                                self.update_browse(B::SubmitSavedName)
+                            }
+                            None => Task::none(),
+                        },
+                        None => Task::none(),
+                    },
+                    _ => match find(self, &arg) {
+                        Some(id) => {
+                            let _ = self.update_browse(B::SavedMenu(id));
+                            let _ = self.update_browse(B::AskDeleteSaved(id));
+                            self.update_browse(B::ConfirmSaved)
+                        }
+                        None => Task::none(),
+                    },
+                }
+            }
+            "log-saved" => {
+                if let Screen::Browse(b) = &self.screen {
+                    let names: Vec<&str> = b.saved.iter().map(|x| x.name.as_str()).collect();
+                    let active = b.filters.as_ref().map_or(0, inkreel_runner::FilterList::active);
+                    tracing::info!(
+                        "autopilot: saved={names:?} query={:?} active={active} label={:?} note={:?} naming={:?}",
+                        b.query,
+                        browse::results_label(b),
+                        b.saved_note,
+                        b.naming
+                    );
+                }
+                Task::none()
             }
             "log-results" => {
                 if let Screen::Browse(b) = &self.screen {

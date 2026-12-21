@@ -138,7 +138,7 @@ Last updated: 2026-12-04 (Local folder covers + List/Grid, new Inkreel logo). Go
 
 **Testing without the user's screens**: the user needs both monitors, so every app run goes in an invisible virtual KDE display: `env -u WAYLAND_DISPLAY -u DISPLAY dbus-run-session --config-file=dev/test-session-bus.conf -- kwin_wayland --virtual --xwayland --no-lockscreen --no-global-shortcuts --socket <name> --width 1800 --height 1125 --exit-with-session <script>`. Why each part: the displays are unset so nothing can open on the real screens; `dev/test-session-bus.conf` is a session bus that can't start services, so no portal or KDE Wallet helper starts (with the real display they showed prompts on the real screen, without it they crashed into the real session's DrKonqi); `--xwayland` gives the session its own X display, which the runner's Chromium needs (with no `DISPLAY` it aborts: `Check failed: g_xdisplay`); inside it `spectacle -b -n -f -o shot.png` captures the whole virtual display (incl. the novel pop-out). Redirect its output to a file: piping into `tail` hangs (portal daemons keep stdout open). It renders through GLES, not Vulkan.
 
-New autopilot commands (2026-12-01): `search-all`, `source-settings`, `pref`, `back`, `filters`, `expand`, `filter`, `filter-apply`, `filter-reset`, `waitfor browse|settings|novel`, `log-results`, `restart-runner`, `ext-settings`, `nsfw`, `chapter-bookmark`, `mark-previous`, plus the novel ones above. Live runner test: `INKREEL_TEST_RUNNER=http://127.0.0.1:<port> cargo test -p inkreel-runner -- --ignored live`.
+New autopilot commands (2026-12-01): `search-all`, `source-settings`, `pref`, `back`, `filters`, `expand`, `filter`, `filter-apply`, `filter-reset`, `waitfor browse|settings|novel`, `log-results`, `restart-runner`, (2026-12-21) `save-search`, `saved-name-open`, `saved-search`, `saved-rename`, `saved-delete`, `log-saved`, `ext-settings`, `nsfw`, `chapter-bookmark`, `mark-previous`, plus the novel ones above. Live runner test: `INKREEL_TEST_RUNNER=http://127.0.0.1:<port> cargo test -p inkreel-runner -- --ignored live`.
 
 ## Next step (resume here) ▶️
 
@@ -172,7 +172,7 @@ Found while building Source settings and Browse filters, by comparing against Mi
 |---|---|---|
 | Source settings in Backup create | half a day | Backup create still writes the phone's raw copy of the source prefs, not settings changed in Inkreel (read `runner/settings/source_<id>.xml` back into `BackupSourcePreferences`; types are lost in the file, so the Source's preference screen or the phone's copy would have to supply them). The other direction is done: a new Profile from a phone Backup offers the phone's settings (above) |
 | Cloudflare-protected Sources fail | ~1 day now, or via the slim runner | the runner's built-in browser is on since 2026-12-20 (fixes Extensions that open a WebView), but Suwayomi's Cloudflare handling still only calls an external FlareSolverr |
-| Saved filter presets in Browse | half a day | |
+| ~~Saved filter presets in Browse~~ | done 2026-12-21 | saved searches, see Planned next |
 | Trust prompt before installing an unofficial Extension | half a day, debatable | Mihon has one; Suwayomi installs anything |
 | Browse filters forgotten after leaving a Source | — | Mihon doesn't keep them either |
 
@@ -197,7 +197,7 @@ Found 2026-12-20:
 - Open Komikku SyncYomi bugs: #1828 (pulls not applied on big libraries; works with history/tracking off), #1832 (categories empty on a new device), #1306 (out of memory).
 
 **2. Komikku features** (user asked 2026-12-20; one design each; not waiting on Sync)
-- Saved searches in Browse (the "Saved filter presets" gap below; they travel in Backup field 600, so they'd sync)
+- ~~Saved searches in Browse~~ **done 2026-12-21** (branch `saved-searches`): Filters panel → Save / a chip per saved search (click runs it, right-click Rename/Delete); per Profile and Source; Komikku's filter JSON, checked by kind + name per position (changed filters are skipped and counted); Backup field 600 both ways (restore only adds; same Source+name skipped). Design: `docs/superpowers/specs/2026-12-20-saved-searches-design.md`
 - Feed tab: latest from several Sources or saved searches
 - Merge one manga from several Sources into one entry
 - Suggestions (similar titles) on a manga's page
