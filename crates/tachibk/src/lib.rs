@@ -42,6 +42,23 @@ pub struct Backup {
     pub source_preferences: Vec<Vec<u8>>,
     #[prost(message, repeated, tag = "106")]
     pub extension_repos: Vec<BackupExtensionRepo>,
+    /// Saved searches (TachiyomiSY / Komikku; Mihon ignores them).
+    #[prost(message, repeated, tag = "600")]
+    pub saved_searches: Vec<BackupSavedSearch>,
+}
+
+/// One saved search: a Source's search text and filters under a name. `filter_list` is
+/// Komikku's filter JSON, kept as text.
+#[derive(Clone, PartialEq, Message)]
+pub struct BackupSavedSearch {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(string, tag = "2")]
+    pub query: String,
+    #[prost(string, tag = "3")]
+    pub filter_list: String,
+    #[prost(int64, tag = "4")]
+    pub source: i64,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -446,6 +463,23 @@ impl Backup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_searches_are_field_600() {
+        let backup = Backup {
+            saved_searches: vec![BackupSavedSearch {
+                name: "Romance".into(),
+                query: "love".into(),
+                filter_list: "[]".into(),
+                source: 42,
+            }],
+            ..Default::default()
+        };
+        let bytes = backup.encode_to_vec();
+        // Field 600, length-delimited: (600 << 3) | 2 = 4802, as a varint.
+        assert!(bytes.starts_with(&[0xC2, 0x25]), "{bytes:02x?}");
+        assert_eq!(Backup::decode(bytes.as_slice()).unwrap(), backup);
+    }
 
     #[test]
     fn non_favorite_survives_roundtrip() {

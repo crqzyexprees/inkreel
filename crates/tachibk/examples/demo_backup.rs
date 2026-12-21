@@ -5,7 +5,8 @@
 //!     cargo run -p tachibk --example demo_backup -- demo.tachibk http://127.0.0.1:8765
 
 use tachibk::{
-    Backup, BackupCategory, BackupChapter, BackupHistory, BackupManga, BackupSource, PrefValue, Preference,
+    Backup, BackupCategory, BackupChapter, BackupHistory, BackupManga, BackupSavedSearch, BackupSource, PrefValue,
+    Preference,
     SourcePreferences,
 };
 
@@ -87,6 +88,14 @@ fn main() {
         ],
         sources: vec![BackupSource { name: "MangaDex".into(), source_id: Some(MANGADEX_EN) }],
         source_preferences: phone_source_settings(),
+        // A saved search as Komikku writes it, whose one filter no Source has: running it shows
+        // the "no longer exists" note.
+        saved_searches: vec![BackupSavedSearch {
+            name: "Demo moon".into(),
+            query: "moon".into(),
+            filter_list: r#"[{"_type":"CHECKBOX","name":"Gone filter","state":"true","_cmaps":{"name":"java.lang.String","state":"java.lang.Boolean"}}]"#.into(),
+            source: MANGADEX_EN,
+        }],
         ..Default::default()
     };
     std::fs::write(&out, backup.encode_gzip().expect("encode")).expect("write");
