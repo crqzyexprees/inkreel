@@ -59,6 +59,8 @@ enum PageMsg {
     Error { message: String },
     Close,
     DevDone { info: String },
+    /// Developer autopilot only: resize the reader's own window (to check layouts by width).
+    DevResize { width: f64, height: f64 },
 }
 
 fn send(msg: &FromReader) {
@@ -323,6 +325,12 @@ fn main() {
                     }
                     PageMsg::DevDone { info } if dev => send(&FromReader::DevDone { info: clip(info, 4000) }),
                     PageMsg::DevDone { .. } => {}
+                    PageMsg::DevResize { width, height } if dev => {
+                        if let Some(w) = window.as_ref() {
+                            w.set_inner_size(LogicalSize::new(width.clamp(360.0, 4000.0), height.clamp(400.0, 4000.0)));
+                        }
+                    }
+                    PageMsg::DevResize { .. } => {}
                 }
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => begin_close(control_flow),

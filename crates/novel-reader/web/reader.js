@@ -65,6 +65,8 @@ let pending = null
 let timer = 0
 let tocButtons = []
 let lastWheel = 0
+let lastDetail = null
+let layoutFrame = 0
 
 const showMessage = text => {
     const m = $('#message')
@@ -123,6 +125,62 @@ function applySettings() {
     r.setAttribute('margin', m.margin)
     r.setAttribute('max-inline-size', m.inline)
     r.setStyles?.(bookCSS(settings))
+    layoutBook()
+}
+
+const bookPages = () => settings?.theme === 'book' && paged()
+
+// Book in Pages: the book lies on the desk, one or two pages wide by foliate's own rule (a landscape
+// area wider than one column). Elsewhere it fills the stage.
+function layoutBook() {
+    const book = $('#book')
+    const r = view?.renderer
+    if (!book || !r) return
+    const stage = $('#stage')
+    if (bookPages()) {
+        const inline = parseFloat((MARGINS[settings.margins] ?? MARGINS.normal).inline)
+        const columns = stage.clientWidth > stage.clientHeight && stage.clientWidth > inline ? 2 : 1
+        r.setAttribute('max-column-count', columns)
+        book.classList.add('pages')
+        book.style.width = `${Math.max(0, Math.min(stage.clientWidth - 48, columns * (inline + 96)))}px`
+    } else {
+        r.setAttribute('max-column-count', 2)
+        book.classList.remove('pages')
+        book.style.width = ''
+    }
+    markPages()
+}
+
+// The running head (chapter title) and page numbers in each page's margins, and the spine when
+// foliate laid out two facing pages. Numbers are the book's printed ones when it has a page list,
+// else pages within the chapter. Vertical text gets no spine: foliate's two marginals there follow
+// the window's width, not facing pages, so it counts one page per screen.
+function markPages() {
+    const r = view?.renderer
+    const book = $('#book')
+    if (!r || !book) return
+    const heads = r.heads ?? []
+    const feet = r.feet ?? []
+    const on = bookPages()
+    const doc = r.getContents?.()?.[0]?.doc
+    const vertical = !!doc?.documentElement.hasAttribute('data-ink-vertical')
+    book.classList.toggle('spread', on && !vertical && heads.length === 2)
+    const label = on ? (lastDetail?.tocItem?.label ?? '').trim() : ''
+    for (const h of heads) {
+        h.textContent = label
+        h.style.fontFamily = on ? 'serif' : ''
+        h.style.fontStyle = on ? 'italic' : ''
+    }
+    const n = vertical ? 1 : feet.length
+    const printed = lastDetail?.pageItem?.label
+    feet.forEach((f, i) => {
+        let text = ''
+        if (on && printed) text = i === 0 ? String(printed) : ''
+        else if (on && i < n && r.pages > 2) text = `${(r.page - 1) * n + i + 1} / ${(r.pages - 2) * n}`
+        f.textContent = text
+        f.style.fontFamily = on ? 'serif' : ''
+        f.style.textAlign = on ? (feet.length > 1 && i === 0 ? 'start' : 'end') : ''
+    })
 }
 
 function changeSettings(change) {
@@ -138,6 +196,8 @@ function flush() {
 }
 
 function onRelocate({ detail }) {
+    lastDetail = detail
+    markPages()
     const { fraction, tocItem, cfi } = detail
     $('#percent').textContent = `${Math.round(fraction * 100)}%`
     $('#progress').value = fraction
@@ -249,7 +309,10 @@ async function open({ title, cfi, settings: s, dev: d }) {
         return
     }
     showMessage('')
-    $('#stage').append(view)
+    const frame = document.createElement('div')
+    frame.id = 'book'
+    frame.append(view)
+    $('#stage').append(frame)
     const { book } = view
     // A resource that fails to load shouldn't stop the section from showing.
     book.transformTarget?.addEventListener('data', ({ detail }) => {
@@ -292,12 +355,23 @@ async function devAction(action) {
         changeSettings({ [k]: k === 'font_size' ? Number(v) : k === 'publisher_font' ? v === 'true' : v })
     }
     else if (cmd === 'key') key(arg === 'Space' ? ' ' : arg)
-    await new Promise(r => setTimeout(r, 600))
+    else if (cmd === 'size') {
+        const [width, height] = arg.split('x').map(Number)
+        post({ type: 'dev_resize', width, height })
+    }
+    await new Promise(r => setTimeout(r, cmd === 'size' ? 1500 : 600))
+    const r = view?.renderer
     const doc = view?.renderer?.getContents?.()?.[0]?.doc
     const body = doc?.body && doc.defaultView.getComputedStyle(doc.body)
     const p = doc?.querySelector('p')
     const para = p && doc.defaultView.getComputedStyle(p)
     return JSON.stringify({
+        columns: r?.heads?.length ?? 0,
+        heads: r?.heads?.map(h => h.textContent.slice(0, 40)),
+        feet: r?.feet?.map(f => f.textContent),
+        spread: $('#book')?.classList.contains('spread') ?? false,
+        bookWidth: $('#book')?.clientWidth,
+        stageWidth: $('#stage').clientWidth,
         bodyAlign: para?.textAlign,
         hyphens: para && (para.hyphens || para.webkitHyphens),
         htmlBackground: doc && doc.defaultView.getComputedStyle(doc.documentElement).backgroundImage.slice(0, 40),
@@ -325,6 +399,10 @@ window.inkreel = {
 
 document.addEventListener('keydown', onKeydown)
 document.addEventListener('wheel', onWheel, { passive: false })
+window.addEventListener('resize', () => {
+    cancelAnimationFrame(layoutFrame)
+    layoutFrame = requestAnimationFrame(layoutBook)
+})
 $('#toc-button').addEventListener('click', () => openPanel('#toc'))
 $('#settings-button').addEventListener('click', () => openPanel('#settings'))
 $('#close-button').addEventListener('click', close)
