@@ -125,6 +125,7 @@ function applySettings() {
     r.setAttribute('margin', m.margin)
     r.setAttribute('max-inline-size', m.inline)
     r.setStyles?.(bookCSS(settings))
+    setAnimated()
     layoutBook()
 }
 
@@ -209,6 +210,39 @@ function onRelocate({ detail }) {
     timer = setTimeout(flush, 400)
 }
 
+// Page turns slide (foliate's own animation) unless Instant is chosen; Pages layout only.
+const setAnimated = () => view?.renderer?.toggleAttribute('animated', paged() && settings.page_turn !== 'instant')
+
+let turning = false
+let queued = null
+
+// Every page turn goes through here (`dir` is a foliate View method: next, prev, goLeft, goRight).
+// Foliate ignores turns while a slide runs, so the latest one asked for meanwhile is kept and done
+// right after it, without a slide: quick presses turn as many pages as with Instant.
+async function turn(dir) {
+    if (!view) return
+    if (turning) {
+        queued = dir
+        return
+    }
+    if (!view.renderer?.hasAttribute('animated')) return view[dir]()
+    turning = true
+    try {
+        await view[dir]()
+    } finally {
+        turning = false
+    }
+    const next = queued
+    queued = null
+    if (!next || !view) return
+    view.renderer?.removeAttribute('animated')
+    try {
+        await view[next]()
+    } finally {
+        setAnimated()
+    }
+}
+
 // Returns true if the key was used.
 function key(k, shift = false) {
     if (k === 'Escape') {
@@ -216,12 +250,12 @@ function key(k, shift = false) {
         return true
     }
     if (!view) return false
-    if (k === 'ArrowLeft') view.goLeft()
-    else if (k === 'ArrowRight') view.goRight()
-    else if (k === 'PageDown' || (k === ' ' && !shift)) view.next()
-    else if (k === 'PageUp' || (k === ' ' && shift)) view.prev()
-    else if (paged() && k === 'ArrowDown') view.next()
-    else if (paged() && k === 'ArrowUp') view.prev()
+    if (k === 'ArrowLeft') turn('goLeft')
+    else if (k === 'ArrowRight') turn('goRight')
+    else if (k === 'PageDown' || (k === ' ' && !shift)) turn('next')
+    else if (k === 'PageUp' || (k === ' ' && shift)) turn('prev')
+    else if (paged() && k === 'ArrowDown') turn('next')
+    else if (paged() && k === 'ArrowUp') turn('prev')
     else return false
     return true
 }
@@ -238,8 +272,8 @@ function onWheel(e) {
     const now = Date.now()
     if (now - lastWheel < 250) return
     lastWheel = now
-    if (e.deltaY > 0) view.next()
-    else if (e.deltaY < 0) view.prev()
+    if (e.deltaY > 0) turn('next')
+    else if (e.deltaY < 0) turn('prev')
 }
 
 function buildTOC(items) {
@@ -355,6 +389,10 @@ async function devAction(action) {
         changeSettings({ [k]: k === 'font_size' ? Number(v) : k === 'publisher_font' ? v === 'true' : v })
     }
     else if (cmd === 'key') key(arg === 'Space' ? ' ' : arg)
+    else if (cmd === 'keys') for (const k of arg.split(',')) {
+        key(k === 'Space' ? ' ' : k)
+        await new Promise(r => setTimeout(r, 60))
+    }
     else if (cmd === 'size') {
         const [width, height] = arg.split('x').map(Number)
         post({ type: 'dev_resize', width, height })
@@ -366,6 +404,7 @@ async function devAction(action) {
     const p = doc?.querySelector('p')
     const para = p && doc.defaultView.getComputedStyle(p)
     return JSON.stringify({
+        animated: r?.hasAttribute('animated') ?? false,
         columns: r?.heads?.length ?? 0,
         heads: r?.heads?.map(h => h.textContent.slice(0, 40)),
         feet: r?.feet?.map(f => f.textContent),
@@ -407,8 +446,8 @@ $('#toc-button').addEventListener('click', () => openPanel('#toc'))
 $('#settings-button').addEventListener('click', () => openPanel('#settings'))
 $('#close-button').addEventListener('click', close)
 $('#scrim').addEventListener('click', closePanels)
-$('#left').addEventListener('click', () => view?.goLeft())
-$('#right').addEventListener('click', () => view?.goRight())
+$('#left').addEventListener('click', () => turn('goLeft'))
+$('#right').addEventListener('click', () => turn('goRight'))
 $('#progress').addEventListener('change', e => view?.goToFraction(parseFloat(e.target.value)))
 $('#font-down').addEventListener('click', () => {
     const smaller = FONT_STEPS.filter(x => x < settings.font_size)

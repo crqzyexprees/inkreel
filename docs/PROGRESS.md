@@ -70,12 +70,13 @@ Last updated: 2026-12-04 (Local folder covers + List/Grid, new Inkreel logo). Go
 
 **EPUB novels** (verified e2e 2026-12-01, ADR 0007): EPUBs the comic detector calls novels open in `inkreel-novel`, a separate helper program (`crates/novel-reader`: tao + wry + foliate-js pinned at `78914aef`, served from the binary via `inkreel://app/`), so Inkreel never links WebKitGTK and still starts without it (a missing-WebKit page gives install commands).
 - Linux default: its own native Wayland window, Inkreel stays usable. Settings → "Show EPUB novels inside the main window" runs Inkreel via XWayland from the next start; the helper embeds as an X11 child (`--embed <xid>`), keys forwarded.
-- Reader: publisher styling plus overrides (size, light/sepia/dark, margins, book or default font, pages or scroll), contents panel, ←/→/PageUp/PageDown/Space/Esc, wheel paging; settings per Profile (`novel_settings`). Vertical text and ruby verified with Kusamakura.
+- Reader: publisher styling plus overrides (size, light/sepia/dark/book, margins, book or default font, pages or scroll), contents panel, ←/→/PageUp/PageDown/Space/Esc, wheel paging; settings per Profile (`novel_settings`). Vertical text and ruby verified with Kusamakura.
 - Position = EPUB CFI per content fingerprint (`local_novel`), saved on each page turn with Reading Time; Local shows "N% read", Home shows the bar; covers from the EPUB cover image.
 - Security: CSP (no book scripts; only inkreel:/blob:/data:), dead HTTP proxy, navigation limited, six checked page messages, only http(s)/mailto links, opened in the system browser. Verified with a hostile EPUB: no script ran, zero network requests.
 - Build: needs `webkit2gtk4.1-devel` / `libwebkit2gtk-4.1-dev`; `cargo build --workspace` builds the helper (plain `cargo run` doesn't). Packaging must ship `inkreel-novel` next to `inkreel`.
 - Not verified: real keypresses in the pop-out (driven through the same `key()` the page uses), clicking an external link live, embedded mode with fractional scaling. Rough: text size only scales books that don't set px sizes; "finished" = 99.9% (back matter counts); pop-out has the generic Wayland icon. Not built: Windows embedding.
-- Autopilot: `waitfor novel`, `novel <action>`, `novel-shot <png>` (WebKit snapshot), `novel-close`.
+- **Book look** (2026-12-21, branch `novel-book-theme`): Theme → Book = warm paper with a faint grain, ink-brown justified and hyphenated text (never vertical text), serif unless "The book's" font; in Pages the book lies on a dark desk (bars match): one page with an edge on a narrow window, two facing pages with a spine on a wide one (foliate's column rule), the chapter title in each page's top margin (not on a chapter's first screen, as in print) and page numbers in the outer bottom corners (printed numbers from a page list, else pages within the chapter). Scroll = paper only. **Page turn** row (Slide default / Instant, every theme, Pages only): foliate's slide; a press during a slide is done right after it, so quick presses turn as many pages as Instant.
+- Autopilot: `waitfor novel`, `novel <action>`, `novel-shot <png>` (WebKit snapshot), `novel-close`. Novel actions added 2026-12-21: `size:WxH` (resize the pop-out window), `keys:K1,K2,…` (60 ms apart); the info line gains columns, heads, feet, spread, widths, animated, text alignment and background. Test book: `python3 -I dev/make-test-epub.py out.epub [--page-list]`.
 
 **Source settings** (2026-12-01): ⚙ on Browse Source rows, in a Source's toolbar and on installed Extensions opens `screens/source_settings.rs`: the Source's own settings (switch, checkbox, text, list, multi-select) through `Client::source_preferences` / `set_source_preference` (`crates/runner/src/source_config.rs`). Stored by the runner in `profiles/<id>/runner/settings/source_<id>.xml`, so per Profile and kept across restarts. Verified: MangaDex "Filter original languages = Korean" changed Popular, and still applied after `restart-runner`.
 
@@ -204,6 +205,7 @@ Found 2026-12-20:
 - Edit manga info locally (title, description, cover)
 - Library search with exclude and exact-phrase operators; hidden categories
 - Reader: automatic webtoon detection; background colour matched to the page
+- Book look for manga (paper, two-page spreads): later, after the novel Book look (user: "novels first")
 
 ## Parked (the user's "put a pin in it")
 
