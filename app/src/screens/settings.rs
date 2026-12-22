@@ -552,7 +552,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             .padding(0)
             .style(move |_, _| button::Style {
                 background: Some(ui::AVATAR_COLORS[c as usize].into()),
-                border: iced::Border { radius: 999.0.into(), width: if selected { 3.0 } else { 0.0 }, color: iced::Color::WHITE },
+                border: iced::Border { radius: 999.0.into(), width: if selected { 3.0 } else { 0.0 }, color: ui::look().strong },
                 ..Default::default()
             })
             .into()
@@ -588,7 +588,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             .spacing(12),
         ]
         .spacing(24),
-        container(space()).height(1).width(Length::Fill).style(|_| container::Style { background: Some(ui::BORDER.into()), ..Default::default() }),
+        container(space()).height(1).width(Length::Fill).style(|_| container::Style { background: Some(ui::look().border.into()), ..Default::default() }),
         hidden,
     ]
     .spacing(14);

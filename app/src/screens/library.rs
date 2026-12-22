@@ -294,7 +294,7 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
     let failing = s.failing().len();
     if failing > 0 {
         let label = if failing == 1 { "1 manga is failing to update".to_owned() } else { format!("{failing} manga are failing to update") };
-        notices = notices.push(notice(ui::DANGER, label, Message::Failures(crate::screens::update_failures::Msg::Show)));
+        notices = notices.push(notice(ui::look().danger, label, Message::Failures(crate::screens::update_failures::Msg::Show)));
     }
     let unchecked = s.unchecked_missing_extension();
     if unchecked > 0 {
@@ -303,7 +303,7 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
         } else {
             format!("{unchecked} manga weren't checked: their Extensions aren't installed")
         };
-        notices = notices.push(notice(ui::WARNING, label, Message::Nav(crate::app::Tab::Extensions)));
+        notices = notices.push(notice(ui::look().warning, label, Message::Nav(crate::app::Tab::Extensions)));
     }
 
     let items = visible(state, s);
@@ -335,7 +335,7 @@ fn notice<'a>(color: iced::Color, label: String, on_press: Message) -> Element<'
         border: iced::Border { radius: 999.0.into(), ..Default::default() },
         ..Default::default()
     });
-    button(row![dot, text(label).size(14), space().width(Length::Fill), text("Show →").size(13).color(ui::TEXT_DIM)].spacing(10).align_y(Alignment::Center))
+    button(row![dot, text(label).size(14), space().width(Length::Fill), text("Show →").size(13).color(ui::look().text_dim)].spacing(10).align_y(Alignment::Center))
         .on_press(on_press)
         .width(Length::Fill)
         .padding([8, 14])
@@ -343,7 +343,7 @@ fn notice<'a>(color: iced::Color, label: String, on_press: Message) -> Element<'
             let mut b = ui::secondary(t, st);
             b.border.color = color.scale_alpha(0.45);
             b.background = Some(color.scale_alpha(if matches!(st, button::Status::Hovered) { 0.16 } else { 0.08 }).into());
-            b.text_color = ui::TEXT;
+            b.text_color = ui::look().text;
             b
         })
         .into()
@@ -360,7 +360,7 @@ fn filter_chip<'a>(f: Filter, v: i8) -> Element<'a, Message> {
 }
 
 fn category_button<'a>(label: String, id: Option<i64>, active: Option<i64>, count: usize) -> Element<'a, Message> {
-    button(row![text(label).size(13), text(count.to_string()).size(12).color(ui::TEXT_DIM)].spacing(8))
+    button(row![text(label).size(13), text(count.to_string()).size(12).color(ui::look().text_dim)].spacing(8))
         .on_press(Message::Library(Msg::Category(id)))
         .padding([5, 12])
         .style(ui::chip(id == active))
@@ -402,9 +402,9 @@ fn warning_mark<'a>() -> Element<'a, Message> {
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
         .style(|_: &Theme| container::Style {
-            background: Some(ui::DANGER.into()),
-            border: iced::Border { radius: 999.0.into(), width: 2.0, color: ui::BG },
-            shadow: iced::Shadow { color: iced::Color::BLACK.scale_alpha(0.4), offset: iced::Vector::new(0.0, 2.0), blur_radius: 6.0 },
+            background: Some(ui::look().danger.into()),
+            border: iced::Border { radius: 999.0.into(), width: 2.0, color: ui::look().bg },
+            shadow: iced::Shadow { color: ui::shadow(0.4), offset: iced::Vector::new(0.0, 2.0), blur_radius: 6.0 },
             ..Default::default()
         })
         .into()
@@ -418,10 +418,10 @@ pub fn cover_view<'a>(state: Option<&CoverState>, title: &str) -> Element<'a, Me
 pub fn cover_image<'a>(state: Option<&CoverState>, title: &str, zoom: f32) -> Element<'a, Message> {
     let frame = move |hovered: bool| {
         move |_: &Theme| container::Style {
-            background: Some(ui::SURFACE_HI.into()),
-            border: iced::Border { radius: 12.0.into(), width: 1.0, color: if hovered { ui::ACCENT.scale_alpha(0.7) } else { ui::BORDER } },
+            background: Some(ui::look().surface_hi.into()),
+            border: iced::Border { radius: ui::look().cover_radius.into(), width: 1.0, color: if hovered { ui::look().accent.scale_alpha(0.7) } else { ui::look().border } },
             shadow: iced::Shadow {
-                color: iced::Color::BLACK.scale_alpha(if hovered { 0.55 } else { 0.35 }),
+                color: ui::shadow(if hovered { 0.55 } else { 0.35 }),
                 offset: iced::Vector::new(0.0, if hovered { 10.0 } else { 4.0 }),
                 blur_radius: if hovered { 24.0 } else { 12.0 },
             },
@@ -451,7 +451,7 @@ pub fn cover_image<'a>(state: Option<&CoverState>, title: &str, zoom: f32) -> El
             } else {
                 String::new()
             };
-            container(text(label).size(13).color(ui::TEXT_DIM).align_x(Alignment::Center))
+            container(text(label).size(13).color(ui::look().text_dim).align_x(Alignment::Center))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(10)

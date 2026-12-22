@@ -94,7 +94,7 @@ pub fn view<'a>(_state: &'a State, s: &'a Session) -> Element<'a, Message> {
                     column![
                         text(&job.chapter_name).size(14),
                         ui::muted(&job.manga_title).size(12),
-                        text(error).size(12).color(ui::DANGER),
+                        text(error).size(12).color(ui::look().danger),
                     ]
                     .spacing(1)
                     .width(Length::Fill),

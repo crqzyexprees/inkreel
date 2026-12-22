@@ -420,7 +420,7 @@ fn failure_block<'a>(f: &'a inkreel_core::UpdateFailure, loading: bool) -> Eleme
     container(
         row![
             column![
-                text("Failing to update").size(15).font(ui::SEMIBOLD).color(ui::DANGER),
+                text("Failing to update").size(15).font(ui::SEMIBOLD).color(ui::look().danger),
                 text(&f.reason).size(13),
                 ui::muted(crate::screens::update_failures::since_line(f)).size(12),
             ]
@@ -435,8 +435,8 @@ fn failure_block<'a>(f: &'a inkreel_core::UpdateFailure, loading: bool) -> Eleme
     )
     .padding([10, 14])
     .style(|_: &Theme| container::Style {
-        background: Some(ui::DANGER.scale_alpha(0.08).into()),
-        border: iced::Border { radius: 10.0.into(), width: 1.0, color: ui::DANGER.scale_alpha(0.45) },
+        background: Some(ui::look().danger.scale_alpha(0.08).into()),
+        border: iced::Border { radius: 10.0.into(), width: 1.0, color: ui::look().danger.scale_alpha(0.45) },
         ..Default::default()
     })
     .into()
@@ -706,7 +706,7 @@ fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl, pages: Option<i64>, bookmarks: us
         color: Some(t.extended_palette().background.base.text.scale_alpha(if read { 0.45 } else { 1.0 })),
     };
     let title: Element<'a, Message> = if c.bookmark {
-        row![text("★").size(14).color(ui::WARNING), text(&c.name).size(15).style(dim)].spacing(6).align_y(Alignment::Center).into()
+        row![text("★").size(14).color(ui::look().warning), text(&c.name).size(15).style(dim)].spacing(6).align_y(Alignment::Center).into()
     } else {
         text(&c.name).size(15).style(dim).into()
     };

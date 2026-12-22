@@ -427,7 +427,7 @@ fn folder_cover<'a>(s: &'a crate::app::Session, cover: Option<&LocalItem>, name:
 /// The default folder cover: a plain folder shape with the folder's name, like a file manager.
 fn folder_placeholder<'a>(name: &str) -> Element<'a, Message> {
     let shape = |_: &iced::Theme| container::Style {
-        background: Some(ui::TEXT_DIM.scale_alpha(0.28).into()),
+        background: Some(ui::look().text_dim.scale_alpha(0.28).into()),
         border: iced::Border { radius: 6.0.into(), ..Default::default() },
         ..Default::default()
     };
@@ -437,15 +437,15 @@ fn folder_placeholder<'a>(name: &str) -> Element<'a, Message> {
     ]
     .spacing(0);
     container(
-        column![folder, text(name.to_owned()).size(14).color(ui::TEXT_DIM).align_x(Alignment::Center)]
+        column![folder, text(name.to_owned()).size(14).color(ui::look().text_dim).align_x(Alignment::Center)]
             .spacing(14)
             .align_x(Alignment::Center)
             .padding(12),
     )
     .center(Length::Fill)
     .style(|_: &iced::Theme| container::Style {
-        background: Some(ui::SURFACE_HI.into()),
-        border: iced::Border { radius: 12.0.into(), width: 1.0, color: ui::BORDER },
+        background: Some(ui::look().surface_hi.into()),
+        border: iced::Border { radius: 12.0.into(), width: 1.0, color: ui::look().border },
         ..Default::default()
     })
     .into()

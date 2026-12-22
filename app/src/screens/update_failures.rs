@@ -119,7 +119,7 @@ fn failure_row<'a>(s: &'a Session, f: &'a UpdateFailure) -> Element<'a, Message>
     let info = column![
         text(&f.title).size(15).font(ui::SEMIBOLD),
         ui::muted(format!("{} · {}", s.source_name(f.source), since_line(f))).size(12),
-        text(&f.reason).size(13).color(ui::DANGER),
+        text(&f.reason).size(13).color(ui::look().danger),
     ]
     .spacing(3)
     .width(Length::Fill);

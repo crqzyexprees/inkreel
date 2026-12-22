@@ -1274,7 +1274,7 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
     container(stack![column![slot, body], overlay])
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(|_| container::Style { background: Some(iced::Color::from_rgb8(14, 14, 18).into()), ..Default::default() })
+        .style(|_| container::Style { background: Some(ui::look().reader_bg.into()), ..Default::default() })
         .into()
 }
 
@@ -1317,7 +1317,7 @@ fn slider_style(_: &Theme, status: slider::Status) -> slider::Style {
     let hot = !matches!(status, slider::Status::Active);
     slider::Style {
         rail: slider::Rail {
-            backgrounds: (ui::ACCENT.into(), iced::Color::WHITE.scale_alpha(0.14).into()),
+            backgrounds: (ui::look().accent.into(), iced::Color::WHITE.scale_alpha(0.14).into()),
             width: 4.0,
             border: iced::Border { radius: 2.0.into(), ..Default::default() },
         },
@@ -1325,7 +1325,7 @@ fn slider_style(_: &Theme, status: slider::Status) -> slider::Style {
             shape: slider::HandleShape::Circle { radius: if hot { 8.0 } else { 7.0 } },
             background: iced::Color::WHITE.into(),
             border_width: 2.0,
-            border_color: ui::ACCENT,
+            border_color: ui::look().accent,
         },
     }
 }
@@ -1407,7 +1407,7 @@ fn with_rail<'a>(state: &'a State, body: Element<'a, Message>, controls: bool) -
         .width(26)
         .height(Length::Fill)
         .on_release(Message::Reader(Msg::RailDone))
-        .style(|t, st| rail_style(t, st, ui::ACCENT));
+        .style(|t, st| rail_style(t, st, ui::look().accent));
     let mut page_layers = stack![backing(), page_slider].width(26).height(Length::Fill);
     for &b in &state.bookmarks {
         let mark = container(container(space()).width(14).height(3).style(|_| container::Style {
@@ -1420,7 +1420,7 @@ fn with_rail<'a>(state: &'a State, body: Element<'a, Message>, controls: bool) -
         page_layers = page_layers.push(along((b as f32 + 0.5) / total, mark.into()));
     }
     let page_rail = column![
-        container(caption("PAGES", ui::ACCENT)).width(26).align_x(Alignment::Center),
+        container(caption("PAGES", ui::look().accent)).width(26).align_x(Alignment::Center),
         mouse_area(page_layers)
             .on_enter(Message::Reader(Msg::RailHover(true)))
             .on_exit(Message::Reader(Msg::RailHover(false)))
@@ -1431,7 +1431,7 @@ fn with_rail<'a>(state: &'a State, body: Element<'a, Message>, controls: bool) -
     let page_bubble: Element<'a, Message> = if state.rail_hover || state.rail_drag.is_some() {
         let page = if state.mode.is_paged() { state.current + 1 } else { (value.floor() as usize + 1).min(n) };
         let mark = if state.bookmarks.contains(&(page - 1)) { "  ·  bookmarked" } else { "" };
-        column![space().height(18), along(value / total, bubble(format!("Page {page} / {n}{mark}"), ui::ACCENT, Alignment::End))]
+        column![space().height(18), along(value / total, bubble(format!("Page {page} / {n}{mark}"), ui::look().accent, Alignment::End))]
             .width(190)
             .into()
     } else {

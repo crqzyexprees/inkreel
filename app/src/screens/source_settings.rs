@@ -244,7 +244,7 @@ pub fn scroll_id() -> iced::widget::Id {
 fn pref_row<'a>(state: &'a State, p: &'a SourcePreference) -> Element<'a, Message> {
     let pos = p.position;
     let live = p.enabled && !state.saving;
-    let title = text(&p.title).size(15).color(if p.enabled { ui::TEXT } else { ui::TEXT_DIM });
+    let title = text(&p.title).size(15).color(if p.enabled { ui::look().text } else { ui::look().text_dim });
     let mut label = column![title].spacing(3).width(Length::Fill);
     if let Some(sum) = p.summary_text() {
         label = label.push(ui::muted(sum));

@@ -240,7 +240,7 @@ fn confirm<'a>(state: &'a State, s: &'a crate::app::Session, p: &'a RunnerManga)
     ]
     .spacing(12);
     if let Some(e) = &state.error {
-        col = col.push(text(format!("Couldn't migrate: {e}")).size(14).color(ui::DANGER));
+        col = col.push(text(format!("Couldn't migrate: {e}")).size(14).color(ui::look().danger));
     }
     ui::card(col).into()
 }

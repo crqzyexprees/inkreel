@@ -164,7 +164,7 @@ fn resume_card<'a>(s: &'a Session, fx: &'a crate::fx::Fx, r: &'a Resume) -> Elem
             ui::muted(format!("{} of {} chapters", r.read, r.total)).size(12),
             space().width(Length::Fill),
             container(text("Resume").size(13)).padding([6, 14]).style(|_| iced::widget::container::Style {
-                background: Some(ui::ACCENT.into()),
+                background: Some(ui::look().accent.into()),
                 text_color: Some(iced::Color::WHITE),
                 border: iced::Border { radius: 999.0.into(), ..Default::default() },
                 ..Default::default()
@@ -224,21 +224,19 @@ pub fn chapter_fraction(last_page_read: i64, pages: Option<i64>) -> f32 {
 
 /// A thin rounded progress bar (0..=1).
 pub fn progress<'a>(fraction: f32) -> Element<'a, Message> {
-    progress_bar(fraction, ui::ACCENT, 4.0)
+    progress_bar(fraction, ui::look().accent, 4.0)
 }
 
 /// The chapter-level bar: thinner and softer than the manga-level one.
 pub fn chapter_progress<'a>(fraction: f32) -> Element<'a, Message> {
-    progress_bar(fraction, CHAPTER_BAR, 3.0)
+    progress_bar(fraction, ui::look().chapter_bar, 3.0)
 }
 
-/// Colour of the within-a-chapter bars.
-pub const CHAPTER_BAR: iced::Color = iced::Color::from_rgb(0.98, 0.70, 0.40);
 
 fn progress_bar<'a>(fraction: f32, color: iced::Color, height: f32) -> Element<'a, Message> {
     let fraction = fraction.clamp(0.0, 1.0);
     let track = |_: &iced::Theme| iced::widget::container::Style {
-        background: Some(iced::Color::WHITE.scale_alpha(0.1).into()),
+        background: Some(ui::look().tint.scale_alpha(0.1).into()),
         border: iced::Border { radius: 999.0.into(), ..Default::default() },
         ..Default::default()
     };

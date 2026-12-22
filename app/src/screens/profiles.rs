@@ -475,17 +475,17 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
             let plus = column![
                 button(
                     column![
-                        container(text("+").size(52).color(ui::TEXT_DIM))
+                        container(text("+").size(52).color(ui::look().text_dim))
                             .width(112)
                             .height(112)
                             .align_x(Alignment::Center)
                             .align_y(Alignment::Center)
                             .style(|_| container::Style {
-                                background: Some(ui::SURFACE.into()),
-                                border: iced::Border { radius: 28.0.into(), width: 2.0, color: ui::BORDER },
+                                background: Some(ui::look().surface.into()),
+                                border: iced::Border { radius: 28.0.into(), width: 2.0, color: ui::look().border },
                                 ..Default::default()
                             }),
-                        text("Add profile").size(16).color(ui::TEXT_DIM),
+                        text("Add profile").size(16).color(ui::look().text_dim),
                     ]
                     .spacing(10)
                     .align_x(Alignment::Center),
@@ -641,7 +641,7 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
                 .on_submit(Message::Profiles(Msg::UnlockSubmit))
                 .width(260)
                 .size(18),
-            error.as_ref().map_or_else(|| ui::muted(" "), |e| text(e).size(14).color(ui::DANGER)),
+            error.as_ref().map_or_else(|| ui::muted(" "), |e| text(e).size(14).color(ui::look().danger)),
             row![
                 button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
                 button("Open").on_press(Message::Profiles(Msg::UnlockSubmit)).style(ui::primary),

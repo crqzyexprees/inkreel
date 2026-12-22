@@ -1018,7 +1018,7 @@ impl App {
         // Same tree shape whether fading or not, so widget state (scroll positions) survives
         // the end of the fade.
         let veil = container(space()).width(Length::Fill).height(Length::Fill).style(move |_: &Theme| container::Style {
-            background: (p < 1.0).then(|| ui::BG.scale_alpha(1.0 - p).into()),
+            background: (p < 1.0).then(|| ui::look().bg.scale_alpha(1.0 - p).into()),
             ..Default::default()
         });
         let body: Element<'_, Message> =
@@ -1037,7 +1037,7 @@ impl App {
         let error = t.error;
         let p = self.fx.toast.interpolate(0.0, 1.0, Instant::now());
         let dot = container(space()).width(8).height(8).style(move |_: &Theme| container::Style {
-            background: Some((if error { ui::DANGER } else { ui::SUCCESS }).into()),
+            background: Some((if error { ui::look().danger } else { ui::look().success }).into()),
             border: iced::Border { radius: 999.0.into(), ..Default::default() },
             ..Default::default()
         });
@@ -1046,15 +1046,15 @@ impl App {
             line = line.push(button(text(label.as_str()).size(13)).on_press(msg.clone()).style(ui::secondary).padding([4, 10]));
         }
         let line = line.push(
-            button(text("Dismiss").size(13).color(ui::TEXT_DIM)).on_press(Message::DismissToast).style(ui::ghost).padding([4, 8]),
+            button(text("Dismiss").size(13).color(ui::look().text_dim)).on_press(Message::DismissToast).style(ui::ghost).padding([4, 8]),
         );
         let toast = container(line)
         .padding(iced::Padding { top: 10.0, right: 10.0, bottom: 10.0, left: 16.0 })
         .style(move |_: &Theme| container::Style {
-            background: Some(ui::SURFACE_HI.into()),
-            text_color: Some(ui::TEXT),
-            border: iced::Border { radius: 14.0.into(), width: 1.0, color: if error { ui::DANGER.scale_alpha(0.5) } else { ui::BORDER } },
-            shadow: iced::Shadow { color: iced::Color::BLACK.scale_alpha(0.5 * p), offset: iced::Vector::new(0.0, 10.0), blur_radius: 30.0 },
+            background: Some(ui::look().surface_hi.into()),
+            text_color: Some(ui::look().text),
+            border: iced::Border { radius: ui::look().card_radius.into(), width: 1.0, color: if error { ui::look().danger.scale_alpha(0.5) } else { ui::look().border } },
+            shadow: iced::Shadow { color: ui::shadow(0.5 * p), offset: iced::Vector::new(0.0, 10.0), blur_radius: 30.0 },
             ..Default::default()
         });
         // Slides up from below the window edge.
@@ -1095,12 +1095,12 @@ impl App {
             .width(TAB_WIDTH)
             .height(36)
             .style(move |_: &Theme| container::Style {
-                background: Some(ui::ACCENT_SOFT.scale_alpha(shown).into()),
-                border: iced::Border { radius: 10.0.into(), width: 1.0, color: ui::ACCENT.scale_alpha(0.35 * shown) },
+                background: Some(ui::look().accent_soft.scale_alpha(shown).into()),
+                border: iced::Border { radius: 10.0.into(), width: 1.0, color: ui::look().accent.scale_alpha(0.35 * shown) },
                 ..Default::default()
             });
         let underline = container(space()).width(TAB_WIDTH - 44.0).height(2).style(move |_: &Theme| container::Style {
-            background: Some(ui::ACCENT.scale_alpha(shown).into()),
+            background: Some(ui::look().accent.scale_alpha(shown).into()),
             border: iced::Border { radius: 999.0.into(), ..Default::default() },
             ..Default::default()
         });
@@ -1113,7 +1113,7 @@ impl App {
         let on_home = active == Tab::Home;
         let mark = iced::widget::image(LOGO.clone()).width(30).height(30);
         let wordmark = button(
-            row![mark, text("Inkreel").size(19).font(ui::BOLD).color(if on_home { ui::TEXT } else { ui::TEXT.scale_alpha(0.92) })]
+            row![mark, text("Inkreel").size(19).font(ui::BOLD).color(if on_home { ui::look().text } else { ui::look().text.scale_alpha(0.92) })]
                 .spacing(10)
                 .align_y(Alignment::Center),
         )
@@ -1135,20 +1135,20 @@ impl App {
             .into()
         };
         let runner = match &s.runner_state {
-            RunnerState::Ready => status(ui::SUCCESS, "Sources ready".into()),
+            RunnerState::Ready => status(ui::look().success, "Sources ready".into()),
             RunnerState::Starting => {
                 let (done, total) = (
                     s.runner.download.0.load(std::sync::atomic::Ordering::Relaxed),
                     s.runner.download.1.load(std::sync::atomic::Ordering::Relaxed),
                 );
                 if total > 0 && done < total {
-                    status(ui::WARNING, format!("Downloading sources engine {}%", done * 100 / total))
+                    status(ui::look().warning, format!("Downloading sources engine {}%", done * 100 / total))
                 } else {
-                    status(ui::WARNING, "Starting sources…".into())
+                    status(ui::look().warning, "Starting sources…".into())
                 }
             }
-            RunnerState::Stopped => status(ui::TEXT_DIM, "Sources asleep".into()),
-            RunnerState::Failed(_) => status(ui::DANGER, "Sources unavailable".into()),
+            RunnerState::Stopped => status(ui::look().text_dim, "Sources asleep".into()),
+            RunnerState::Failed(_) => status(ui::look().danger, "Sources unavailable".into()),
         };
         let mut right = row![].spacing(16).align_y(Alignment::Center);
         // Download status; opens the Downloads view.
@@ -1160,10 +1160,10 @@ impl App {
             let (color, label) = match &q.active {
                 Some(a) => {
                     let pct = if a.total > 0 { a.done * 100 / a.total } else { 0 };
-                    (ui::ACCENT, format!("Downloading {pct}%{tail}{failed}"))
+                    (ui::look().accent, format!("Downloading {pct}%{tail}{failed}"))
                 }
-                None if q.paused && more > 0 => (ui::WARNING, format!("Download queue paused{tail}{failed}")),
-                None => (ui::DANGER, format!("{} downloads failed", q.failed.len())),
+                None if q.paused && more > 0 => (ui::look().warning, format!("Download queue paused{tail}{failed}")),
+                None => (ui::look().danger, format!("{} downloads failed", q.failed.len())),
             };
             right = right.push(
                 button(status(color, label))
@@ -1175,8 +1175,8 @@ impl App {
         if let Some((done, total)) = &s.update.progress {
             right = right.push(
                 row![
-                    status(ui::ACCENT, format!("Checking for new chapters {done}/{total}")),
-                    button(text("Cancel").size(12).color(ui::TEXT_DIM))
+                    status(ui::look().accent, format!("Checking for new chapters {done}/{total}")),
+                    button(text("Cancel").size(12).color(ui::look().text_dim))
                         .on_press(Message::Update(update::Msg::Cancel))
                         .padding([2, 6])
                         .style(ui::ghost),
@@ -1195,9 +1195,9 @@ impl App {
             container(row![wordmark, space().width(18), tabs, space().width(Length::Fill), right].align_y(Alignment::Center))
                 .padding([10, 18])
                 .width(Length::Fill)
-                .style(|_: &Theme| container::Style { background: Some(ui::SURFACE.into()), ..Default::default() }),
+                .style(|_: &Theme| container::Style { background: Some(ui::look().surface.into()), ..Default::default() }),
             container(space()).width(Length::Fill).height(1).style(|_: &Theme| container::Style {
-                background: Some(ui::BORDER.into()),
+                background: Some(ui::look().border.into()),
                 ..Default::default()
             }),
         ]

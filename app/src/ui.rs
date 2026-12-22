@@ -1,6 +1,8 @@
 //! Inkreel's look: the palette and theme, widget styles shared by every screen, and small
 //! view helpers. Screens use these instead of iced's stock styles so the app looks consistent.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Shadow, Theme, Vector,
     theme::Palette,
@@ -9,30 +11,174 @@ use iced::{
 
 use crate::app::Message;
 
-// ---- palette --------------------------------------------------------------------------------
+// ---- themes --------------------------------------------------------------------------------
 
-pub const BG: Color = Color::from_rgb(0.055, 0.059, 0.075);
-/// Raised surfaces: cards, the nav bar, menus.
-pub const SURFACE: Color = Color::from_rgb(0.086, 0.094, 0.118);
-/// Hovered or selected surfaces.
-pub const SURFACE_HI: Color = Color::from_rgb(0.125, 0.133, 0.165);
-pub const BORDER: Color = Color::from_rgb(0.165, 0.176, 0.212);
-pub const TEXT: Color = Color::from_rgb(0.906, 0.910, 0.933);
-pub const TEXT_DIM: Color = Color::from_rgb(0.584, 0.600, 0.659);
-/// "Ink" accent.
-pub const ACCENT: Color = Color::from_rgb(1.0, 0.365, 0.478);
-pub const ACCENT_SOFT: Color = Color::from_rgba(1.0, 0.365, 0.478, 0.16);
-pub const SUCCESS: Color = Color::from_rgb(0.239, 0.839, 0.549);
-pub const WARNING: Color = Color::from_rgb(0.969, 0.725, 0.333);
-pub const DANGER: Color = Color::from_rgb(1.0, 0.353, 0.373);
+/// The app's look: today's Dark, or Book (paper, ink and a bookmark-red accent).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeKind {
+    #[default]
+    Dark,
+    Book,
+}
 
-pub const RADIUS: f32 = 10.0;
+impl ThemeKind {
+    pub const ALL: [ThemeKind; 2] = [ThemeKind::Dark, ThemeKind::Book];
 
+    /// How it is stored in settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            ThemeKind::Dark => "dark",
+            ThemeKind::Book => "book",
+        }
+    }
+
+    /// Anything unknown is Dark.
+    pub fn from_key(s: &str) -> ThemeKind {
+        ThemeKind::ALL.into_iter().find(|k| k.key() == s).unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeKind::Dark => "Dark",
+            ThemeKind::Book => "Book",
+        }
+    }
+}
+
+/// One theme's colours and shapes. Screens read the current one through [`look`].
+pub struct Look {
+    pub bg: Color,
+    /// Raised surfaces: cards, menus.
+    pub surface: Color,
+    /// Hovered or selected surfaces.
+    pub surface_hi: Color,
+    pub border: Color,
+    pub text: Color,
+    pub text_dim: Color,
+    pub accent: Color,
+    pub accent_soft: Color,
+    pub success: Color,
+    pub warning: Color,
+    pub danger: Color,
+    /// The top bar.
+    pub bar: Color,
+    /// Behind the manga reader's pages.
+    pub reader_bg: Color,
+    /// The strongest text: a hovered cover's title, the ring around the chosen colour.
+    pub strong: Color,
+    /// Washes laid over surfaces (hover, pressed, progress tracks): white on Dark, ink on Book.
+    pub tint: Color,
+    /// Shadows: this colour, at the strength a call site asks for times `shadow_strength`.
+    pub shadow: Color,
+    pub shadow_strength: f32,
+    /// Primary buttons glow in their own colour.
+    pub glow: bool,
+    /// Hover and selection shades go lighter (dark themes) or darker (light ones).
+    pub dark: bool,
+    /// Within-a-chapter progress bars.
+    pub chapter_bar: Color,
+    pub radius: f32,
+    pub card_radius: f32,
+    pub cover_radius: f32,
+}
+
+const fn hex(rgb: u32) -> Color {
+    Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+pub const DARK: Look = Look {
+    bg: Color::from_rgb(0.055, 0.059, 0.075),
+    surface: Color::from_rgb(0.086, 0.094, 0.118),
+    surface_hi: Color::from_rgb(0.125, 0.133, 0.165),
+    border: Color::from_rgb(0.165, 0.176, 0.212),
+    text: Color::from_rgb(0.906, 0.910, 0.933),
+    text_dim: Color::from_rgb(0.584, 0.600, 0.659),
+    accent: Color::from_rgb(1.0, 0.365, 0.478),
+    accent_soft: Color::from_rgba(1.0, 0.365, 0.478, 0.16),
+    success: Color::from_rgb(0.239, 0.839, 0.549),
+    warning: Color::from_rgb(0.969, 0.725, 0.333),
+    danger: Color::from_rgb(1.0, 0.353, 0.373),
+    bar: Color::from_rgb(0.086, 0.094, 0.118),
+    reader_bg: Color::from_rgb8(14, 14, 18),
+    strong: Color::WHITE,
+    tint: Color::WHITE,
+    shadow: Color::BLACK,
+    shadow_strength: 1.0,
+    glow: true,
+    dark: true,
+    chapter_bar: Color::from_rgb(0.98, 0.70, 0.40),
+    radius: 10.0,
+    card_radius: 14.0,
+    cover_radius: 12.0,
+};
+
+/// Paper and ink, the novel reader's Book paper; a bookmark-red accent.
+pub const BOOK: Look = Look {
+    bg: hex(0xf3e9d2),
+    surface: hex(0xf8f1e1),
+    surface_hi: hex(0xeadcbf),
+    border: hex(0xd8c9a8),
+    text: hex(0x2f2418),
+    text_dim: hex(0x6b5a46),
+    accent: hex(0x9b3426),
+    accent_soft: Color::from_rgba(0x9b as f32 / 255.0, 0x34 as f32 / 255.0, 0x26 as f32 / 255.0, 0.12),
+    success: hex(0x3f6b3a),
+    warning: hex(0x8a500f),
+    danger: hex(0xa32a20),
+    bar: hex(0xe8dbbd),
+    reader_bg: hex(0xf3e9d2),
+    strong: hex(0x1d150d),
+    tint: hex(0x2f2418),
+    shadow: Color::from_rgb8(60, 40, 20),
+    shadow_strength: 0.45,
+    glow: false,
+    dark: false,
+    chapter_bar: hex(0x8a500f),
+    radius: 4.0,
+    card_radius: 6.0,
+    cover_radius: 4.0,
+};
+
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+/// Switch the whole app's look; the next frame draws in it.
+pub fn set_theme(kind: ThemeKind) {
+    CURRENT.store(kind as u8, Ordering::Relaxed);
+}
+
+pub fn theme_kind() -> ThemeKind {
+    if CURRENT.load(Ordering::Relaxed) == ThemeKind::Book as u8 { ThemeKind::Book } else { ThemeKind::Dark }
+}
+
+pub fn look() -> &'static Look {
+    match theme_kind() {
+        ThemeKind::Dark => &DARK,
+        ThemeKind::Book => &BOOK,
+    }
+}
+
+/// iced's own theme (menus, scrollbars and other stock widgets) from the current look.
 pub fn theme() -> Theme {
+    let l = look();
+    let name = if l.dark { "Inkreel" } else { "Inkreel Book" };
     Theme::custom(
-        "Inkreel".to_owned(),
-        Palette { background: BG, text: TEXT, primary: ACCENT, success: SUCCESS, warning: WARNING, danger: DANGER },
+        name.to_owned(),
+        Palette { background: l.bg, text: l.text, primary: l.accent, success: l.success, warning: l.warning, danger: l.danger },
     )
+}
+
+/// A shadow colour at `alpha` (softened on Book).
+pub fn shadow(alpha: f32) -> Color {
+    look().shadow.scale_alpha(alpha * look().shadow_strength)
+}
+
+/// Lighter on dark themes, darker on light ones: hover and selection shades.
+pub fn shade(c: Color, by: f32) -> Color {
+    if look().dark { lighten(c, by) } else { darken(c, by) }
+}
+
+fn darken(c: Color, by: f32) -> Color {
+    Color { r: (c.r - by).max(0.0), g: (c.g - by).max(0.0), b: (c.b - by).max(0.0), a: c.a }
 }
 
 fn lighten(c: Color, by: f32) -> Color {
@@ -41,11 +187,16 @@ fn lighten(c: Color, by: f32) -> Color {
 
 // ---- widget styles ----------------------------------------------------------------------------
 
+/// The primary button's glow, on themes that have one.
+fn glow(s: Shadow) -> Shadow {
+    if look().glow { s } else { Shadow::default() }
+}
+
 fn button_base(bg: Option<Color>, fg: Color, border: Color) -> button::Style {
     button::Style {
         background: bg.map(Background::Color),
         text_color: fg,
-        border: Border { radius: RADIUS.into(), width: if border.a > 0.0 { 1.0 } else { 0.0 }, color: border },
+        border: Border { radius: look().radius.into(), width: if border.a > 0.0 { 1.0 } else { 0.0 }, color: border },
         shadow: Shadow::default(),
         snap: true,
     }
@@ -55,49 +206,49 @@ fn button_base(bg: Option<Color>, fg: Color, border: Color) -> button::Style {
 pub fn primary(_: &Theme, status: button::Status) -> button::Style {
     match status {
         button::Status::Active => button::Style {
-            shadow: Shadow { color: ACCENT.scale_alpha(0.25), offset: Vector::new(0.0, 4.0), blur_radius: 14.0 },
-            ..button_base(Some(ACCENT), Color::WHITE, Color::TRANSPARENT)
+            shadow: glow(Shadow { color: look().accent.scale_alpha(0.25), offset: Vector::new(0.0, 4.0), blur_radius: 14.0 }),
+            ..button_base(Some(look().accent), Color::WHITE, Color::TRANSPARENT)
         },
         button::Status::Hovered => button::Style {
-            shadow: Shadow { color: ACCENT.scale_alpha(0.4), offset: Vector::new(0.0, 6.0), blur_radius: 20.0 },
-            ..button_base(Some(lighten(ACCENT, 0.06)), Color::WHITE, Color::TRANSPARENT)
+            shadow: glow(Shadow { color: look().accent.scale_alpha(0.4), offset: Vector::new(0.0, 6.0), blur_radius: 20.0 }),
+            ..button_base(Some(shade(look().accent, 0.06)), Color::WHITE, Color::TRANSPARENT)
         },
-        button::Status::Pressed => button_base(Some(ACCENT.scale_alpha(0.85)), Color::WHITE, Color::TRANSPARENT),
-        button::Status::Disabled => button_base(Some(ACCENT.scale_alpha(0.3)), Color::WHITE.scale_alpha(0.5), Color::TRANSPARENT),
+        button::Status::Pressed => button_base(Some(look().accent.scale_alpha(0.85)), Color::WHITE, Color::TRANSPARENT),
+        button::Status::Disabled => button_base(Some(look().accent.scale_alpha(0.3)), Color::WHITE.scale_alpha(0.5), Color::TRANSPARENT),
     }
 }
 
 /// Other actions: quiet raised buttons.
 pub fn secondary(_: &Theme, status: button::Status) -> button::Style {
     match status {
-        button::Status::Active => button_base(Some(SURFACE_HI), TEXT, BORDER),
-        button::Status::Hovered => button_base(Some(lighten(SURFACE_HI, 0.04)), TEXT, lighten(BORDER, 0.08)),
-        button::Status::Pressed => button_base(Some(SURFACE), TEXT, BORDER),
-        button::Status::Disabled => button_base(Some(SURFACE), TEXT_DIM.scale_alpha(0.5), BORDER.scale_alpha(0.5)),
+        button::Status::Active => button_base(Some(look().surface_hi), look().text, look().border),
+        button::Status::Hovered => button_base(Some(shade(look().surface_hi, 0.04)), look().text, shade(look().border, 0.08)),
+        button::Status::Pressed => button_base(Some(look().surface), look().text, look().border),
+        button::Status::Disabled => button_base(Some(look().surface), look().text_dim.scale_alpha(0.5), look().border.scale_alpha(0.5)),
     }
 }
 
 /// Links, list rows and cards: no chrome until hovered.
 pub fn ghost(_: &Theme, status: button::Status) -> button::Style {
     match status {
-        button::Status::Active => button_base(None, TEXT, Color::TRANSPARENT),
-        button::Status::Hovered => button_base(Some(Color::WHITE.scale_alpha(0.05)), TEXT, Color::TRANSPARENT),
-        button::Status::Pressed => button_base(Some(Color::WHITE.scale_alpha(0.08)), TEXT, Color::TRANSPARENT),
-        button::Status::Disabled => button_base(None, TEXT_DIM.scale_alpha(0.5), Color::TRANSPARENT),
+        button::Status::Active => button_base(None, look().text, Color::TRANSPARENT),
+        button::Status::Hovered => button_base(Some(look().tint.scale_alpha(0.05)), look().text, Color::TRANSPARENT),
+        button::Status::Pressed => button_base(Some(look().tint.scale_alpha(0.08)), look().text, Color::TRANSPARENT),
+        button::Status::Disabled => button_base(None, look().text_dim.scale_alpha(0.5), Color::TRANSPARENT),
     }
 }
 
 /// Cover cards: no background at all (the cover itself reacts to hover).
 pub fn bare(_: &Theme, status: button::Status) -> button::Style {
-    let fg = if matches!(status, button::Status::Hovered) { Color::WHITE } else { TEXT };
+    let fg = if matches!(status, button::Status::Hovered) { look().strong } else { look().text };
     button_base(None, fg, Color::TRANSPARENT)
 }
 
 pub fn danger(_: &Theme, status: button::Status) -> button::Style {
     match status {
-        button::Status::Hovered => button_base(Some(DANGER.scale_alpha(0.25)), DANGER, DANGER.scale_alpha(0.6)),
-        button::Status::Disabled => button_base(None, DANGER.scale_alpha(0.4), DANGER.scale_alpha(0.2)),
-        _ => button_base(Some(DANGER.scale_alpha(0.12)), DANGER, DANGER.scale_alpha(0.4)),
+        button::Status::Hovered => button_base(Some(look().danger.scale_alpha(0.25)), look().danger, look().danger.scale_alpha(0.6)),
+        button::Status::Disabled => button_base(None, look().danger.scale_alpha(0.4), look().danger.scale_alpha(0.2)),
+        _ => button_base(Some(look().danger.scale_alpha(0.12)), look().danger, look().danger.scale_alpha(0.4)),
     }
 }
 
@@ -106,11 +257,11 @@ pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered);
         let mut st = if selected {
-            button_base(Some(ACCENT_SOFT), lighten(ACCENT, 0.15), ACCENT.scale_alpha(0.45))
+            button_base(Some(look().accent_soft), shade(look().accent, 0.15), look().accent.scale_alpha(0.45))
         } else if hovered {
-            button_base(Some(SURFACE_HI), TEXT, BORDER)
+            button_base(Some(look().surface_hi), look().text, look().border)
         } else {
-            button_base(None, TEXT_DIM, BORDER)
+            button_base(None, look().text_dim, look().border)
         };
         st.border.radius = 999.0.into();
         st
@@ -119,8 +270,8 @@ pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
 
 /// A pill for something excluded (a filter's "not this").
 pub fn chip_excluded(_: &Theme, status: button::Status) -> button::Style {
-    let bg = if matches!(status, button::Status::Hovered) { DANGER.scale_alpha(0.24) } else { DANGER.scale_alpha(0.14) };
-    let mut st = button_base(Some(bg), lighten(DANGER, 0.1), DANGER.scale_alpha(0.45));
+    let bg = if matches!(status, button::Status::Hovered) { look().danger.scale_alpha(0.24) } else { look().danger.scale_alpha(0.14) };
+    let mut st = button_base(Some(bg), shade(look().danger, 0.1), look().danger.scale_alpha(0.45));
     st.border.radius = 999.0.into();
     st
 }
@@ -128,24 +279,24 @@ pub fn chip_excluded(_: &Theme, status: button::Status) -> button::Style {
 /// A top-bar tab; the moving highlight behind the active one is drawn separately.
 pub fn nav_tab(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
-        let fg = if active || matches!(status, button::Status::Hovered) { TEXT } else { TEXT_DIM };
+        let fg = if active || matches!(status, button::Status::Hovered) { look().text } else { look().text_dim };
         button_base(None, fg, Color::TRANSPARENT)
     }
 }
 
 pub fn input(_: &Theme, status: input_widget::Status) -> input_widget::Style {
     let border = match status {
-        input_widget::Status::Focused { .. } => ACCENT.scale_alpha(0.8),
-        input_widget::Status::Hovered => lighten(BORDER, 0.1),
-        _ => BORDER,
+        input_widget::Status::Focused { .. } => look().accent.scale_alpha(0.8),
+        input_widget::Status::Hovered => shade(look().border, 0.1),
+        _ => look().border,
     };
     input_widget::Style {
-        background: Background::Color(SURFACE),
-        border: Border { radius: RADIUS.into(), width: 1.0, color: border },
-        icon: TEXT_DIM,
-        placeholder: TEXT_DIM.scale_alpha(0.8),
-        value: TEXT,
-        selection: ACCENT.scale_alpha(0.35),
+        background: Background::Color(look().surface),
+        border: Border { radius: look().radius.into(), width: 1.0, color: border },
+        icon: look().text_dim,
+        placeholder: look().text_dim.scale_alpha(0.8),
+        value: look().text,
+        selection: look().accent.scale_alpha(0.35),
     }
 }
 
@@ -155,21 +306,21 @@ pub fn text_input<'a>(placeholder: &str, value: &str) -> input_widget::TextInput
 }
 
 pub fn select(_: &Theme, status: pick_list::Status) -> pick_list::Style {
-    let border = if matches!(status, pick_list::Status::Hovered | pick_list::Status::Opened { .. }) { lighten(BORDER, 0.1) } else { BORDER };
+    let border = if matches!(status, pick_list::Status::Hovered | pick_list::Status::Opened { .. }) { shade(look().border, 0.1) } else { look().border };
     pick_list::Style {
-        text_color: TEXT,
-        placeholder_color: TEXT_DIM,
-        handle_color: TEXT_DIM,
-        background: Background::Color(SURFACE),
-        border: Border { radius: RADIUS.into(), width: 1.0, color: border },
+        text_color: look().text,
+        placeholder_color: look().text_dim,
+        handle_color: look().text_dim,
+        background: Background::Color(look().surface),
+        border: Border { radius: look().radius.into(), width: 1.0, color: border },
     }
 }
 
 /// A raised panel.
 pub fn surface(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(SURFACE)),
-        border: Border { radius: 14.0.into(), width: 1.0, color: BORDER },
+        background: Some(Background::Color(look().surface)),
+        border: Border { radius: look().card_radius.into(), width: 1.0, color: look().border },
         ..container::Style::default()
     }
 }
@@ -205,9 +356,9 @@ pub fn badge<'a>(label: String) -> Element<'a, Message> {
     container(text(label).size(12).color(Color::WHITE).font(BOLD))
         .padding([2, 7])
         .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(ACCENT)),
+            background: Some(Background::Color(look().accent)),
             border: Border { radius: 999.0.into(), ..Border::default() },
-            shadow: Shadow { color: Color::BLACK.scale_alpha(0.4), offset: Vector::new(0.0, 2.0), blur_radius: 6.0 },
+            shadow: Shadow { color: shadow(0.4), offset: Vector::new(0.0, 2.0), blur_radius: 6.0 },
             ..container::Style::default()
         })
         .into()
@@ -221,7 +372,7 @@ pub fn card<'a>(content: impl Into<Element<'a, Message>>) -> container::Containe
 }
 
 pub fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(13).color(TEXT_DIM)
+    text(s).size(13).color(look().text_dim)
 }
 
 pub fn section_title<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
@@ -277,4 +428,68 @@ pub fn card_title<'a, M: 'a>(title: impl text::IntoFragment<'a>) -> Element<'a, 
 pub fn duration_words(secs: u64) -> String {
     let (n, unit) = if secs < 90 { (secs, "second") } else if secs < 5400 { (secs.div_ceil(60), "minute") } else { (secs.div_ceil(3600), "hour") };
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(c: Color) -> f32 {
+        let f = |x: f32| if x <= 0.03928 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn theme_keys_round_trip_and_unknown_is_dark() {
+        for k in ThemeKind::ALL {
+            assert_eq!(ThemeKind::from_key(k.key()), k);
+        }
+        assert_eq!(ThemeKind::from_key("neon"), ThemeKind::Dark);
+        assert_eq!(ThemeKind::from_key(""), ThemeKind::Dark);
+        assert_eq!((ThemeKind::Dark.label(), ThemeKind::Book.label()), ("Dark", "Book"));
+    }
+
+    #[test]
+    fn dark_is_todays_look() {
+        assert_eq!(DARK.bg, Color::from_rgb(0.055, 0.059, 0.075));
+        assert_eq!(DARK.surface, Color::from_rgb(0.086, 0.094, 0.118));
+        assert_eq!(DARK.text_dim, Color::from_rgb(0.584, 0.600, 0.659));
+        assert_eq!(DARK.accent, Color::from_rgb(1.0, 0.365, 0.478));
+        assert_eq!(DARK.accent_soft, Color::from_rgba(1.0, 0.365, 0.478, 0.16));
+        assert_eq!(DARK.reader_bg, Color::from_rgb8(14, 14, 18));
+        assert_eq!((DARK.radius, DARK.card_radius), (10.0, 14.0));
+    }
+
+    #[test]
+    fn text_is_readable_in_every_theme() {
+        for look in [&DARK, &BOOK] {
+            for bg in [look.bg, look.surface, look.surface_hi, look.bar] {
+                assert!(contrast(look.text, bg) >= 4.5, "text on {bg:?}: {}", contrast(look.text, bg));
+                assert!(contrast(look.text_dim, bg) >= 4.5, "text_dim on {bg:?}: {}", contrast(look.text_dim, bg));
+            }
+        }
+        for c in [BOOK.accent, BOOK.danger] {
+            assert!(contrast(Color::WHITE, c) >= 4.5, "white on {c:?}");
+        }
+        for c in [BOOK.accent, BOOK.success, BOOK.warning, BOOK.danger] {
+            assert!(contrast(c, BOOK.bg) >= 4.5, "{c:?} on paper");
+        }
+    }
+
+    #[test]
+    fn iced_theme_follows_the_look() {
+        for k in ThemeKind::ALL {
+            set_theme(k);
+            assert_eq!(theme_kind(), k);
+            assert_eq!(theme().palette().background, look().bg);
+            assert_eq!(theme().palette().text, look().text);
+            assert_eq!(theme().palette().primary, look().accent);
+        }
+        set_theme(ThemeKind::Dark);
+    }
 }

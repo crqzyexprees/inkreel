@@ -313,8 +313,8 @@ pub fn source_icon<'a>(s: &'a Session, url: &str, name: &str, size: f32) -> Elem
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
             .style(move |_| container::Style {
-                background: Some(ui::SURFACE_HI.into()),
-                text_color: Some(ui::TEXT_DIM),
+                background: Some(ui::look().surface_hi.into()),
+                text_color: Some(ui::look().text_dim),
                 border: iced::Border { radius: (size * 0.22).into(), ..Default::default() },
                 ..Default::default()
             })
@@ -1006,7 +1006,7 @@ fn filter_view<'a>(state: &'a State, f: &'a Filter, pos: (usize, Option<usize>))
     let set = move |input: FilterInput| Message::Browse(Msg::SetFilter(pos, input));
     match f {
         Filter::Header(name) if name.trim().is_empty() => space().height(0).into(),
-        Filter::Header(name) => text(name).size(13).color(ui::TEXT_DIM).font(ui::SEMIBOLD).into(),
+        Filter::Header(name) => text(name).size(13).color(ui::look().text_dim).font(ui::SEMIBOLD).into(),
         Filter::Separator => iced::widget::rule::horizontal(1).into(),
         Filter::CheckBox { name, state } => {
             checkbox(*state).label(name).on_toggle(move |v| set(FilterInput::Check(v))).text_size(14).into()
