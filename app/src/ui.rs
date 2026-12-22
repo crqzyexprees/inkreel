@@ -463,17 +463,23 @@ pub fn duration_words(secs: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn luminance(c: Color) -> f32 {
+    pub(crate) fn luminance(c: Color) -> f32 {
         let f = |x: f32| if x <= 0.03928 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
         0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
     }
 
-    fn contrast(a: Color, b: Color) -> f32 {
+    pub(crate) fn contrast(a: Color, b: Color) -> f32 {
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// `fg` (with its alpha) drawn over the opaque `bg`.
+    pub(crate) fn over(fg: Color, bg: Color) -> Color {
+        let mix = |f: f32, b: f32| f * fg.a + b * (1.0 - fg.a);
+        Color::from_rgb(mix(fg.r, bg.r), mix(fg.g, bg.g), mix(fg.b, bg.b))
     }
 
     #[test]

@@ -8,8 +8,10 @@ use crate::ui::ThemeKind;
 
 /// This Profile's theme (a Profile setting).
 pub const THEME_KEY: &str = "app_theme";
-/// The picker's theme: the last one a visible Profile used here (an app setting).
+/// The picker's theme (an app setting): `<profile id>:<theme>` pairs, newest first, one per Profile.
 pub const LAST_THEME_KEY: &str = "last_theme";
+/// Enough to outlast any number of Profiles a person keeps; older entries drop off.
+const PICKER_ENTRIES: usize = 32;
 
 /// The Profile's theme; Dark when unset or unreadable.
 pub fn profile_theme(store: &ProfileStore) -> ThemeKind {
@@ -20,19 +22,39 @@ pub fn save_profile_theme(store: &ProfileStore, kind: ThemeKind) -> inkreel_core
     store.set_setting(THEME_KEY, kind.key())
 }
 
-/// The theme the Profile picker opens in.
+/// The theme the Profile picker opens in: the one the most recently used Profile that is visible
+/// *now* had. A Profile hidden after it was used drops out, so the picker looks as if it never was.
 pub fn picker_theme(profiles: &Profiles) -> ThemeKind {
-    profiles.app_setting(LAST_THEME_KEY).ok().flatten().map(|v| ThemeKind::from_key(&v)).unwrap_or_default()
+    let visible: Vec<i64> = profiles.list().unwrap_or_default().iter().filter(|p| !p.hidden).map(|p| p.id).collect();
+    picker_entries(profiles).into_iter().find(|(id, _)| visible.contains(id)).map(|(_, kind)| kind).unwrap_or_default()
 }
 
-/// Make `kind` the picker's theme, unless `profile` is hidden.
+/// Record `profile`'s theme as the newest for the picker, unless `profile` is hidden.
 pub fn remember_for_picker(profiles: &Profiles, profile: &Profile, kind: ThemeKind) {
     if profile.hidden {
         return;
     }
-    if let Err(e) = profiles.set_app_setting(LAST_THEME_KEY, kind.key()) {
+    let existing: Vec<i64> = profiles.list().unwrap_or_default().iter().map(|p| p.id).collect();
+    let mut entries = picker_entries(profiles);
+    entries.retain(|(id, _)| *id != profile.id && existing.contains(id));
+    entries.insert(0, (profile.id, kind));
+    entries.truncate(PICKER_ENTRIES);
+    let value = entries.iter().map(|(id, kind)| format!("{id}:{}", kind.key())).collect::<Vec<_>>().join(",");
+    if let Err(e) = profiles.set_app_setting(LAST_THEME_KEY, &value) {
         tracing::warn!("could not remember the theme: {e}");
     }
+}
+
+/// The picker's entries, newest first; unreadable ones are skipped.
+fn picker_entries(profiles: &Profiles) -> Vec<(i64, ThemeKind)> {
+    let value = profiles.app_setting(LAST_THEME_KEY).ok().flatten().unwrap_or_default();
+    value
+        .split(',')
+        .filter_map(|entry| {
+            let (id, key) = entry.split_once(':')?;
+            Some((id.trim().parse().ok()?, ThemeKind::from_key(key.trim())))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -75,7 +97,20 @@ mod tests {
         assert_eq!(picker_theme(&profiles), ThemeKind::Dark);
         remember_for_picker(&profiles, &a, ThemeKind::Book);
         assert_eq!(picker_theme(&profiles), ThemeKind::Book);
-        assert_eq!(profiles.app_setting(LAST_THEME_KEY).unwrap().as_deref(), Some("book"));
+        assert_eq!(profiles.app_setting(LAST_THEME_KEY).unwrap(), Some(format!("{}:book", a.id)));
+    }
+
+    #[test]
+    fn hiding_a_profile_takes_its_theme_off_the_picker() {
+        let (_dir, profiles) = setup();
+        let b = profiles.create("B", None).unwrap();
+        remember_for_picker(&profiles, &b, ThemeKind::Book);
+        // A Profile is visible when it's created and first opened, so its theme reaches the picker then.
+        let h = profiles.create("H", Some("4321")).unwrap();
+        remember_for_picker(&profiles, &h, ThemeKind::Dark);
+        assert_eq!(picker_theme(&profiles), ThemeKind::Dark);
+        profiles.set_hidden(h.id, true).unwrap();
+        assert_eq!(picker_theme(&profiles), ThemeKind::Book);
     }
 
     #[test]
@@ -89,6 +124,7 @@ mod tests {
         remember_for_picker(&profiles, &visible, ThemeKind::Dark);
         remember_for_picker(&profiles, &hidden, ThemeKind::Book);
         assert_eq!(picker_theme(&profiles), ThemeKind::Dark);
-        assert_eq!(profiles.app_setting(LAST_THEME_KEY).unwrap().as_deref(), Some("dark"));
+        // Nothing about the hidden Profile was written.
+        assert_eq!(profiles.app_setting(LAST_THEME_KEY).unwrap(), Some(format!("{}:dark", visible.id)));
     }
 }

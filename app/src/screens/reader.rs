@@ -1314,10 +1314,14 @@ fn size_control<'a>(state: &'a State) -> Element<'a, Message> {
 }
 
 fn slider_style(_: &Theme, status: slider::Status) -> slider::Style {
+    slider_look(ui::look(), status)
+}
+
+fn slider_look(look: &ui::Look, status: slider::Status) -> slider::Style {
     let hot = !matches!(status, slider::Status::Active);
     slider::Style {
         rail: slider::Rail {
-            backgrounds: (ui::look().accent.into(), iced::Color::WHITE.scale_alpha(0.14).into()),
+            backgrounds: (look.accent.into(), look.tint.scale_alpha(0.14).into()),
             width: 4.0,
             border: iced::Border { radius: 2.0.into(), ..Default::default() },
         },
@@ -1325,7 +1329,7 @@ fn slider_style(_: &Theme, status: slider::Status) -> slider::Style {
             shape: slider::HandleShape::Circle { radius: if hot { 8.0 } else { 7.0 } },
             background: iced::Color::WHITE.into(),
             border_width: 2.0,
-            border_color: ui::look().accent,
+            border_color: look.accent,
         },
     }
 }
@@ -1621,6 +1625,19 @@ fn local_mode_key(series: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_slider_track_shows_in_every_theme() {
+        use crate::ui::tests::{contrast, over};
+        for look in [&ui::DARK, &ui::BOOK] {
+            let style = slider_look(look, slider::Status::Active);
+            let iced::Background::Color(track) = style.rail.backgrounds.1 else { panic!("track is a colour") };
+            // The reader's top bar sits on the page colours; the empty part of the track must show on them.
+            for bg in [look.bg, look.surface_hi] {
+                assert!(contrast(over(track, bg), bg) >= 1.15, "track hidden on {bg:?} in {:?}", look.dark);
+            }
+        }
+    }
 
     #[test]
     fn page_under_a_scroll_position_counts_gaps() {

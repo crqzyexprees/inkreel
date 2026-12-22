@@ -294,6 +294,8 @@ impl App {
             Msg::Hidden(on) => match self.profiles.set_hidden(s.profile.id, on) {
                 Ok(()) => {
                     s.profile.hidden = on;
+                    // Shown again: its theme now (not the one from before it was hidden) is the picker's.
+                    crate::appearance::remember_for_picker(&self.profiles, &s.profile, ui::theme_kind());
                     self.toast(if on {
                         "Hidden. To open it: Ctrl+Shift+N on the profile picker, then your PIN"
                     } else {
