@@ -136,11 +136,11 @@ fn entry_row<'a>(s: &'a Session, fx: &'a crate::fx::Fx, e: &'a HistoryEntry) -> 
     .on_exit(Message::Hover(key, false));
     let line = row![
         open,
-        button(text("Resume").size(13))
+        button(ui::text("Resume").size(13))
             .on_press_maybe(resumable.then_some(Message::History(Msg::Resume(e.manga_id))))
             .padding([6, 14])
             .style(ui::primary),
-        button(text("Remove").size(13)).on_press(Message::History(Msg::Remove(e.manga_id))).padding([6, 12]).style(ui::ghost),
+        button(ui::text("Remove").size(13)).on_press(Message::History(Msg::Remove(e.manga_id))).padding([6, 12]).style(ui::ghost),
     ]
     .spacing(10)
     .align_y(Alignment::Center);

@@ -10,7 +10,7 @@ use std::sync::{
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, column, container, row, scrollable, sensor, space, text},
+    widget::{button, column, container, row, scrollable, sensor, space},
 };
 use inkreel_runner::{Listing, RunnerManga};
 
@@ -157,7 +157,7 @@ pub fn view<'a>(g: &'a Global, s: &'a Session, pick: impl Fn(i64) -> Message + C
         };
         let header = row![
             src.map_or_else(|| Element::from(space().width(28)), |x| source_icon(s, &x.icon_url, &x.name, 28.0)),
-            text(name).size(16).font(ui::SEMIBOLD),
+            ui::text(name).size(16).font(ui::look().semibold),
             ui::muted(src.map(|x| lang_name(&x.lang)).unwrap_or_default()),
             status,
         ]

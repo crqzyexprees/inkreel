@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use iced::{
     Alignment, Element, Length, Size, Subscription, Task, Theme, event, keyboard,
     time::Instant,
-    widget::{button, column, container, image::Handle, row, space, stack, text},
+    widget::{button, column, container, image::Handle, row, space, stack},
     window,
 };
 use inkreel_core::{Category, DataDir, LibraryEntry, Profile, ProfileStore, Profiles};
@@ -993,7 +993,7 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         let body: Element<'_, Message> = match (&self.screen, &self.session) {
             (Screen::Profiles(state), _) => profiles::view(state, self),
-            (_, None) => text("No Profile open").into(),
+            (_, None) => ui::text("No Profile open").into(),
             (Screen::Home(state), Some(s)) => home::view(state, s, &self.fx),
             (Screen::Library(state), Some(s)) => library::view(state, s, &self.fx),
             (Screen::Manga(state), Some(s)) => manga::view(state, s),
@@ -1041,12 +1041,12 @@ impl App {
             border: iced::Border { radius: 999.0.into(), ..Default::default() },
             ..Default::default()
         });
-        let mut line = row![dot, text(&t.text).size(14)].spacing(12).align_y(Alignment::Center);
+        let mut line = row![dot, ui::text(&t.text).size(14)].spacing(12).align_y(Alignment::Center);
         if let Some((label, msg)) = &t.action {
-            line = line.push(button(text(label.as_str()).size(13)).on_press(msg.clone()).style(ui::secondary).padding([4, 10]));
+            line = line.push(button(ui::text(label.as_str()).size(13)).on_press(msg.clone()).style(ui::secondary).padding([4, 10]));
         }
         let line = line.push(
-            button(text("Dismiss").size(13).color(ui::look().text_dim)).on_press(Message::DismissToast).style(ui::ghost).padding([4, 8]),
+            button(ui::text("Dismiss").size(13).color(ui::look().text_dim)).on_press(Message::DismissToast).style(ui::ghost).padding([4, 8]),
         );
         let toast = container(line)
         .padding(iced::Padding { top: 10.0, right: 10.0, bottom: 10.0, left: 16.0 })
@@ -1074,7 +1074,7 @@ impl App {
     fn nav_bar<'a>(&'a self, s: &'a Session, active: Tab) -> Element<'a, Message> {
         let now = Instant::now();
         let tab = |t: Tab| -> Element<'a, Message> {
-            let mut label = row![text(t.label()).size(14).font(if t == active { ui::SEMIBOLD } else { iced::Font::DEFAULT })]
+            let mut label = row![ui::text(t.label()).size(14).font(if t == active { ui::look().semibold } else { ui::look().font })]
                 .spacing(6)
                 .align_y(Alignment::Center);
             if t == Tab::Extensions && s.extension_updates > 0 {
@@ -1113,7 +1113,7 @@ impl App {
         let on_home = active == Tab::Home;
         let mark = iced::widget::image(LOGO.clone()).width(30).height(30);
         let wordmark = button(
-            row![mark, text("Inkreel").size(19).font(ui::BOLD).color(if on_home { ui::look().text } else { ui::look().text.scale_alpha(0.92) })]
+            row![mark, ui::text("Inkreel").size(19).font(ui::look().bold).color(if on_home { ui::look().text } else { ui::look().text.scale_alpha(0.92) })]
                 .spacing(10)
                 .align_y(Alignment::Center),
         )
@@ -1176,7 +1176,7 @@ impl App {
             right = right.push(
                 row![
                     status(ui::look().accent, format!("Checking for new chapters {done}/{total}")),
-                    button(text("Cancel").size(12).color(ui::look().text_dim))
+                    button(ui::text("Cancel").size(12).color(ui::look().text_dim))
                         .on_press(Message::Update(update::Msg::Cancel))
                         .padding([2, 6])
                         .style(ui::ghost),
@@ -1186,7 +1186,7 @@ impl App {
             );
         }
         right = right.push(runner).push(
-            button(row![self.avatar(&s.profile, 28.0), text(&s.profile.name).size(14)].spacing(8).align_y(Alignment::Center))
+            button(row![self.avatar(&s.profile, 28.0), ui::text(&s.profile.name).size(14)].spacing(8).align_y(Alignment::Center))
                 .on_press(Message::SwitchProfile)
                 .padding([4, 10])
                 .style(ui::ghost),
@@ -1210,10 +1210,10 @@ impl App {
         let Some(u) = &self.app_update else { return space().height(0).into() };
         container(
             row![
-                text(format!("Inkreel {} is available (you have {}).", u.version, env!("CARGO_PKG_VERSION"))).size(15),
+                ui::text(format!("Inkreel {} is available (you have {}).", u.version, env!("CARGO_PKG_VERSION"))).size(15),
                 space().width(Length::Fill),
-                button("Download page").on_press(Message::OpenUrl(u.url.clone())).style(ui::primary),
-                button("Later").on_press(Message::DismissAppUpdate).style(ui::secondary),
+                button(ui::text("Download page")).on_press(Message::OpenUrl(u.url.clone())).style(ui::primary),
+                button(ui::text("Later")).on_press(Message::DismissAppUpdate).style(ui::secondary),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -1231,13 +1231,13 @@ fn repo_prompt(s: &Session) -> Element<'_, Message> {
     container(
         row![
             column![
-                text(format!("Add the Extension Repo \"{name}\" from your Backup?")).size(15),
+                ui::text(format!("Add the Extension Repo \"{name}\" from your Backup?")).size(15),
                 ui::muted(format!("{url} — Extensions are code from the internet; only add Repos you trust.")),
             ]
             .spacing(2)
             .width(Length::Fill),
-            button("Add").on_press(Message::AcceptRepo(true)).style(ui::primary),
-            button("Skip").on_press(Message::AcceptRepo(false)).style(ui::secondary),
+            button(ui::text("Add")).on_press(Message::AcceptRepo(true)).style(ui::primary),
+            button(ui::text("Skip")).on_press(Message::AcceptRepo(false)).style(ui::secondary),
         ]
         .spacing(10)
         .align_y(Alignment::Center),

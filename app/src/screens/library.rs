@@ -2,7 +2,7 @@
 
 use iced::{
     Alignment, Element, Length, Task, Theme,
-    widget::{button, column, container, grid, image, mouse_area, row, scrollable, sensor, space, stack, text},
+    widget::{button, column, container, grid, image, mouse_area, row, scrollable, sensor, space, stack},
 };
 use inkreel_core::{LibraryEntry, ProfileStore};
 
@@ -252,13 +252,13 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
         tabs = tabs.push(category_button(c.name.trim().to_owned(), Some(c.id), state.category, count));
     }
     let sort_btn = |label: &'static str, sort: Sort| {
-        button(text(label).size(13)).on_press(Message::Library(Msg::Sort(sort))).padding([5, 12]).style(ui::chip(state.sort == sort))
+        button(ui::text(label).size(13)).on_press(Message::Library(Msg::Sort(sort))).padding([5, 12]).style(ui::chip(state.sort == sort))
     };
     let header = row![
         ui::heading("Library"),
         space().width(Length::Fill),
         ui::text_input("Search Library", &state.search).id(SEARCH_ID).on_input(|v| Message::Library(Msg::Search(v))).width(260),
-        button(text(if s.update.progress.is_some() { "Cancel check" } else { "Check for new chapters" }).size(13))
+        button(ui::text(if s.update.progress.is_some() { "Cancel check" } else { "Check for new chapters" }).size(13))
             .on_press(if s.update.progress.is_some() {
                 Message::Update(crate::update::Msg::Cancel)
             } else {
@@ -285,7 +285,7 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
     }
     if s.library_filters.active() {
         filter_row = filter_row.push(
-            button(text("Clear").size(13)).on_press(Message::Library(Msg::ClearFilters)).padding([4, 10]).style(ui::ghost),
+            button(ui::text("Clear").size(13)).on_press(Message::Library(Msg::ClearFilters)).padding([4, 10]).style(ui::ghost),
         );
     }
 
@@ -335,7 +335,7 @@ fn notice<'a>(color: iced::Color, label: String, on_press: Message) -> Element<'
         border: iced::Border { radius: 999.0.into(), ..Default::default() },
         ..Default::default()
     });
-    button(row![dot, text(label).size(14), space().width(Length::Fill), text("Show →").size(13).color(ui::look().text_dim)].spacing(10).align_y(Alignment::Center))
+    button(row![dot, ui::text(label).size(14), space().width(Length::Fill), ui::text("Show →").size(13).color(ui::look().text_dim)].spacing(10).align_y(Alignment::Center))
         .on_press(on_press)
         .width(Length::Fill)
         .padding([8, 14])
@@ -352,15 +352,15 @@ fn notice<'a>(color: iced::Color, label: String, on_press: Message) -> Element<'
 /// Plain = ignored, ✓ = only these, ✕ = all but these (click to cycle), like Browse filters.
 fn filter_chip<'a>(f: Filter, v: i8) -> Element<'a, Message> {
     let b = match v {
-        1 => button(text(format!("✓ {}", f.label())).size(13)).style(ui::chip(true)),
-        -1 => button(text(format!("✕ {}", f.label())).size(13)).style(ui::chip_excluded),
-        _ => button(text(f.label()).size(13)).style(ui::chip(false)),
+        1 => button(ui::text(format!("✓ {}", f.label())).size(13)).style(ui::chip(true)),
+        -1 => button(ui::text(format!("✕ {}", f.label())).size(13)).style(ui::chip_excluded),
+        _ => button(ui::text(f.label()).size(13)).style(ui::chip(false)),
     };
     b.on_press(Message::Library(Msg::Filter(f))).padding([4, 10]).into()
 }
 
 fn category_button<'a>(label: String, id: Option<i64>, active: Option<i64>, count: usize) -> Element<'a, Message> {
-    button(row![text(label).size(13), text(count.to_string()).size(12).color(ui::look().text_dim)].spacing(8))
+    button(row![ui::text(label).size(13), ui::text(count.to_string()).size(12).color(ui::look().text_dim)].spacing(8))
         .on_press(Message::Library(Msg::Category(id)))
         .padding([5, 12])
         .style(ui::chip(id == active))
@@ -396,7 +396,7 @@ pub fn cover_card<'a>(s: &'a Session, fx: &'a crate::fx::Fx, m: &'a LibraryEntry
 
 /// A small round "!" in the danger colour: this manga is failing to update.
 fn warning_mark<'a>() -> Element<'a, Message> {
-    container(text("!").size(13).font(ui::BOLD).color(iced::Color::WHITE))
+    container(ui::text("!").size(13).font(ui::look().bold).color(iced::Color::WHITE))
         .width(22)
         .height(22)
         .align_x(Alignment::Center)
@@ -451,7 +451,7 @@ pub fn cover_image<'a>(state: Option<&CoverState>, title: &str, zoom: f32) -> El
             } else {
                 String::new()
             };
-            container(text(label).size(13).color(ui::look().text_dim).align_x(Alignment::Center))
+            container(ui::text(label).size(13).color(ui::look().text_dim).align_x(Alignment::Center))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(10)

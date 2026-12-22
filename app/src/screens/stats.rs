@@ -2,7 +2,7 @@
 
 use iced::{
     Alignment, Element, Length,
-    widget::{column, row, scrollable, space, text},
+    widget::{column, row, scrollable, space},
 };
 use inkreel_core::ProfileStore;
 
@@ -56,13 +56,13 @@ impl State {
 }
 
 fn stat<'a>(value: String, label: &'a str) -> Element<'a, Message> {
-    column![text(value).size(28), ui::muted(label)].spacing(2).width(Length::Fill).into()
+    column![ui::text(value).size(28), ui::muted(label)].spacing(2).width(Length::Fill).into()
 }
 
 fn local_card<'a>(state: &'a State) -> Element<'a, Message> {
     let total: i64 = state.local.iter().map(|l| l.1).sum();
     let mut c = column![
-        row![text("Local Library").size(16), space().width(Length::Fill), ui::muted(format!("{} total", ui::format_duration(total)))]
+        row![ui::text("Local Library").size(16), space().width(Length::Fill), ui::muted(format!("{} total", ui::format_duration(total)))]
             .align_y(Alignment::Center)
     ]
     .spacing(6);
@@ -70,16 +70,16 @@ fn local_card<'a>(state: &'a State) -> Element<'a, Message> {
         c = c.push(ui::muted("Reading Time for files on this computer shows up here, separate from Sources."));
     }
     for (title, ms) in state.local.iter().take(15) {
-        c = c.push(row![text(title).size(14).width(Length::Fill), text(ui::format_duration(*ms)).size(13)].spacing(12));
+        c = c.push(row![ui::text(title).size(14).width(Length::Fill), ui::text(ui::format_duration(*ms)).size(13)].spacing(12));
     }
     ui::card(c).width(Length::Fill).into()
 }
 
 pub fn view<'a>(state: &'a State, _s: &'a crate::app::Session) -> Element<'a, Message> {
     let section = |title: &'a str, items: Vec<Element<'a, Message>>| {
-        ui::card(column![text(title).size(16), row(items).spacing(16)].spacing(12)).width(Length::Fill)
+        ui::card(column![ui::text(title).size(16), row(items).spacing(16)].spacing(12)).width(Length::Fill)
     };
-    let mut per = column![text("Reading Time by manga").size(16)].spacing(6);
+    let mut per = column![ui::text("Reading Time by manga").size(16)].spacing(6);
     if state.per_manga.is_empty() {
         per = per.push(ui::muted("No reading recorded yet."));
     }
@@ -88,9 +88,9 @@ pub fn view<'a>(state: &'a State, _s: &'a crate::app::Session) -> Element<'a, Me
         let frac = *ms as f32 / max as f32;
         per = per.push(
             row![
-                text(title).size(14).width(Length::FillPortion(3)),
+                ui::text(title).size(14).width(Length::FillPortion(3)),
                 iced::widget::progress_bar(0.0..=1.0, frac).length(Length::FillPortion(2)).girth(8),
-                text(ui::format_duration(*ms)).size(13).width(90),
+                ui::text(ui::format_duration(*ms)).size(13).width(90),
             ]
             .spacing(12)
             .align_y(Alignment::Center),

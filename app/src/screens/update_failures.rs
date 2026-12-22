@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use chrono::Local;
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, column, container, mouse_area, row, scrollable, sensor, space, text},
+    widget::{button, column, container, mouse_area, row, scrollable, sensor, space},
 };
 use inkreel_core::UpdateFailure;
 
@@ -83,11 +83,11 @@ pub fn since_line(f: &UpdateFailure) -> String {
 pub fn view<'a>(_state: &'a State, s: &'a Session) -> Element<'a, Message> {
     let failing = s.failing();
     let running = s.update.progress.is_some();
-    let retry = button(text(if running { "Checking…" } else { "Retry failed" }).size(14))
+    let retry = button(ui::text(if running { "Checking…" } else { "Retry failed" }).size(14))
         .on_press_maybe((!running && !failing.is_empty()).then_some(Message::Failures(Msg::RetryAll)))
         .style(ui::primary);
     let header = row![
-        button("← Back").on_press(Message::Failures(Msg::Back)).style(ui::ghost),
+        button(ui::text("← Back")).on_press(Message::Failures(Msg::Back)).style(ui::ghost),
         ui::heading("Failing to update"),
         space().width(Length::Fill),
         retry,
@@ -117,9 +117,9 @@ fn failure_row<'a>(s: &'a Session, f: &'a UpdateFailure) -> Element<'a, Message>
     // Clipped: a cover that didn't load shows the title, which is too long for a thumbnail.
     let cover = container(library::cover_view(s.cover(key), "")).width(52).height(76).clip(true);
     let info = column![
-        text(&f.title).size(15).font(ui::SEMIBOLD),
+        ui::text(&f.title).size(15).font(ui::look().semibold),
         ui::muted(format!("{} · {}", s.source_name(f.source), since_line(f))).size(12),
-        text(&f.reason).size(13).color(ui::look().danger),
+        ui::text(&f.reason).size(13).color(ui::look().danger),
     ]
     .spacing(3)
     .width(Length::Fill);

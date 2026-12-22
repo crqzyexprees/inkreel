@@ -3,7 +3,7 @@
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, checkbox, column, container, row, scrollable, space, text},
+    widget::{button, checkbox, column, container, row, scrollable, space},
 };
 use inkreel_core::{
     LibraryEntry, ProfileStore,
@@ -175,10 +175,10 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let from = &state.from;
     let read = s.store.chapters(from.id).map(|c| c.iter().filter(|c| c.read).count()).unwrap_or(0);
     let header = row![
-        button("← Back").on_press(Message::Migrate(Msg::Back)).style(ui::ghost),
+        button(ui::text("← Back")).on_press(Message::Migrate(Msg::Back)).style(ui::ghost),
         container(cover_view(s.cover(CoverKey::Manga(from.id)), &from.title)).width(44).height(64),
         column![
-            text(format!("Migrate “{}”", from.title)).size(20),
+            ui::text(format!("Migrate “{}”", from.title)).size(20),
             ui::muted(format!("Now on {} · {} of {} chapters read", s.source_name(from.source), read, from.total_chapters)),
         ]
         .spacing(4),
@@ -187,7 +187,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             .on_input(|v| Message::Migrate(Msg::Query(v)))
             .on_submit(Message::Migrate(Msg::Search))
             .width(300),
-        button("Search").on_press(Message::Migrate(Msg::Search)).style(ui::secondary),
+        button(ui::text("Search")).on_press(Message::Migrate(Msg::Search)).style(ui::secondary),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
@@ -213,26 +213,26 @@ fn confirm<'a>(state: &'a State, s: &'a crate::app::Session, p: &'a RunnerManga)
     let src = s.sources.iter().find(|x| x.id == p.source_id);
     let target = row![
         src.map_or_else(|| Element::from(space().width(0)), |x| source_icon(s, &x.icon_url, &x.name, 24.0)),
-        text(format!("{} on {}", p.title, s.source_name(p.source_id))).size(16).font(ui::SEMIBOLD),
+        ui::text(format!("{} on {}", p.title, s.source_name(p.source_id))).size(16).font(ui::look().semibold),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
     let busy = state.busy;
     let go = |label: &'a str, remove: bool, style: fn(&iced::Theme, button::Status) -> button::Style| {
-        button(text(label).size(14)).on_press_maybe((!busy).then_some(Message::Migrate(Msg::Go(remove)))).style(style)
+        button(ui::text(label).size(14)).on_press_maybe((!busy).then_some(Message::Migrate(Msg::Go(remove)))).style(style)
     };
     let mut col = column![
         target,
         row![
-            checkbox(state.opts.chapters).label("Read chapters & progress").on_toggle(|v| Message::Migrate(Msg::Chapters(v))),
-            checkbox(state.opts.categories).label("Categories").on_toggle(|v| Message::Migrate(Msg::Categories(v))),
-            checkbox(state.opts.tracking).label("Trackers").on_toggle(|v| Message::Migrate(Msg::Tracking(v))),
+            checkbox(state.opts.chapters).font(ui::look().font).label("Read chapters & progress").on_toggle(|v| Message::Migrate(Msg::Chapters(v))),
+            checkbox(state.opts.categories).font(ui::look().font).label("Categories").on_toggle(|v| Message::Migrate(Msg::Categories(v))),
+            checkbox(state.opts.tracking).font(ui::look().font).label("Trackers").on_toggle(|v| Message::Migrate(Msg::Tracking(v))),
         ]
         .spacing(20),
         row![
             go(if busy { "Moving…" } else { "Migrate" }, true, ui::primary),
             go("Copy (keep both)", false, ui::secondary),
-            button(text("Cancel").size(14)).on_press_maybe((!busy).then_some(Message::Migrate(Msg::Unpick))).style(ui::ghost),
+            button(ui::text("Cancel").size(14)).on_press_maybe((!busy).then_some(Message::Migrate(Msg::Unpick))).style(ui::ghost),
             ui::muted("Migrate swaps it in your Library. Copy adds the new one and keeps the old one too."),
         ]
         .spacing(10)
@@ -240,7 +240,7 @@ fn confirm<'a>(state: &'a State, s: &'a crate::app::Session, p: &'a RunnerManga)
     ]
     .spacing(12);
     if let Some(e) = &state.error {
-        col = col.push(text(format!("Couldn't migrate: {e}")).size(14).color(ui::look().danger));
+        col = col.push(ui::text(format!("Couldn't migrate: {e}")).size(14).color(ui::look().danger));
     }
     ui::card(col).into()
 }

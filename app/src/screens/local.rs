@@ -333,12 +333,12 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         ui::section_title("Local Library"),
         space().width(Length::Fill),
         ui::text_input("Search", &state.filter).on_input(|v| Message::Local(Msg::Filter(v))).width(220),
-        button(text("Add files…").size(14)).on_press(Message::Local(Msg::AddFiles)).style(ui::primary),
-        button(text("Add folder…").size(14)).on_press(Message::Local(Msg::AddFolder)).style(ui::secondary),
-        button(text(if state.scanning { "Scanning…" } else { "Rescan" }).size(14))
+        button(ui::text("Add files…").size(14)).on_press(Message::Local(Msg::AddFiles)).style(ui::primary),
+        button(ui::text("Add folder…").size(14)).on_press(Message::Local(Msg::AddFolder)).style(ui::secondary),
+        button(ui::text(if state.scanning { "Scanning…" } else { "Rescan" }).size(14))
             .on_press_maybe((!state.scanning && !state.roots.is_empty()).then_some(Message::Local(Msg::Rescan)))
             .style(ui::secondary),
-        button(text(format!("Folders ({})", state.roots.len())).size(14))
+        button(ui::text(format!("Folders ({})", state.roots.len())).size(14))
             .on_press(Message::Local(Msg::ToggleFolders))
             .style(ui::ghost),
     ]
@@ -351,9 +351,9 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         for r in &state.roots {
             roots = roots.push(
                 row![
-                    text(r.display().to_string()).size(13).width(Length::Fill),
+                    ui::text(r.display().to_string()).size(13).width(Length::Fill),
                     if r.exists() { ui::muted("") } else { ui::muted("not found") },
-                    button(text("Remove").size(12)).on_press(Message::Local(Msg::RemoveRoot(r.clone()))).style(ui::ghost),
+                    button(ui::text("Remove").size(12)).on_press(Message::Local(Msg::RemoveRoot(r.clone()))).style(ui::ghost),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -437,7 +437,7 @@ fn folder_placeholder<'a>(name: &str) -> Element<'a, Message> {
     ]
     .spacing(0);
     container(
-        column![folder, text(name.to_owned()).size(14).color(ui::look().text_dim).align_x(Alignment::Center)]
+        column![folder, ui::text(name.to_owned()).size(14).color(ui::look().text_dim).align_x(Alignment::Center)]
             .spacing(14)
             .align_x(Alignment::Center)
             .padding(12),
@@ -499,7 +499,7 @@ fn cover_button<'a>(series: &str, it: &LocalItem, is_cover: bool, label: &'stati
     if is_cover {
         ui::muted("Folder cover").size(12).into()
     } else {
-        button(text(label).size(12))
+        button(ui::text(label).size(12))
             .on_press_maybe((!it.missing).then(|| Message::Local(Msg::SetCover(series.to_owned(), Some(it.fingerprint.clone())))))
             .style(ui::ghost)
             .into()
@@ -524,10 +524,10 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
     let cover = container(header_cover).width(170).height(250);
     let read = items.iter().filter(|i| i.finished).count();
     let view_chip = |label: &'static str, v: View| {
-        button(text(label).size(13)).on_press(Message::Local(Msg::View(v))).padding([5, 12]).style(ui::chip(state.view == v))
+        button(ui::text(label).size(13)).on_press(Message::Local(Msg::View(v))).padding([5, 12]).style(ui::chip(state.view == v))
     };
     let mut actions = row![
-        button(text(if items.iter().any(|i| i.last_read > 0) { "Continue" } else { "Start reading" }).size(15))
+        button(ui::text(if items.iter().any(|i| i.last_read > 0) { "Continue" } else { "Start reading" }).size(15))
             .on_press(Message::Local(Msg::Continue(series.to_owned())))
             .style(ui::primary),
     ]
@@ -535,7 +535,7 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
     .align_y(Alignment::Center);
     if chosen.is_some() {
         actions = actions.push(
-            button(text("Reset to default cover").size(13))
+            button(ui::text("Reset to default cover").size(13))
                 .on_press(Message::Local(Msg::SetCover(series.to_owned(), None)))
                 .style(ui::secondary),
         );
@@ -543,7 +543,7 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
     let header = row![
         cover,
         column![
-            text(series).size(26),
+            ui::text(series).size(26),
             ui::muted(format!("{} item{} · {read} finished", items.len(), if items.len() == 1 { "" } else { "s" })),
             actions,
             row![view_chip("List", View::List), view_chip("Grid", View::Grid)].spacing(6),
@@ -557,18 +557,18 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
             let mut list = column![].spacing(4);
             for it in &items {
                 let id = it.id;
-                let info = column![text(it.title.clone()).size(15), ui::muted(item_status(s, it)), ui::muted(it.path.display().to_string())].spacing(2);
+                let info = column![ui::text(it.title.clone()).size(15), ui::muted(item_status(s, it)), ui::muted(it.path.display().to_string())].spacing(2);
                 let open = button(row![container(item_cover(s, it)).width(60).height(90), info].spacing(14).align_y(Alignment::Center))
                     .on_press(Message::Local(Msg::Read(id)))
                     .style(ui::ghost)
                     .width(Length::Fill);
                 let mut line = row![open].spacing(8).align_y(Alignment::Center);
                 if it.missing {
-                    line = line.push(button(text("Locate…").size(12)).on_press(Message::Local(Msg::Locate(id))).style(ui::secondary));
+                    line = line.push(button(ui::text("Locate…").size(12)).on_press(Message::Local(Msg::Locate(id))).style(ui::secondary));
                 }
                 line = line
                     .push(cover_button(series, it, cover_fp == Some(it.fingerprint.as_str()), "Use as folder cover"))
-                    .push(button(text("Remove").size(12)).on_press(Message::Local(Msg::Remove(id))).style(ui::ghost));
+                    .push(button(ui::text("Remove").size(12)).on_press(Message::Local(Msg::Remove(id))).style(ui::ghost));
                 list = list.push(line);
             }
             list.into()
@@ -591,7 +591,7 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
                 let tools = row![
                     cover_button(series, it, cover_fp == Some(it.fingerprint.as_str()), "Use as cover"),
                     space().width(Length::Fill),
-                    button(text("Remove").size(12)).on_press(Message::Local(Msg::Remove(id))).style(ui::ghost),
+                    button(ui::text("Remove").size(12)).on_press(Message::Local(Msg::Remove(id))).style(ui::ghost),
                 ]
                 .align_y(Alignment::Center);
                 column![open, tools].spacing(2).into()
@@ -600,7 +600,7 @@ fn series_view<'a>(state: &'a State, s: &'a crate::app::Session, series: &'a str
         }
     };
     column![
-        container(button("← All series").on_press(Message::Local(Msg::Series(None))).style(ui::ghost)).padding([0, 12]),
+        container(button(ui::text("← All series")).on_press(Message::Local(Msg::Series(None))).style(ui::ghost)).padding([0, 12]),
         scrollable(column![header, files].spacing(18).padding([8, 28])).height(Length::Fill),
     ]
     .into()

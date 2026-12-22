@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text, toggler},
+    widget::{button, checkbox, column, container, pick_list, row, scrollable, space, toggler},
 };
 use inkreel_runner::{PrefChange, PrefKind, SourceInfo, SourcePreference};
 
@@ -188,9 +188,9 @@ pub fn view<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
     let src = s.sources.iter().find(|x| x.id == state.source);
     let name = src.map(|x| x.name.as_str()).unwrap_or("Source");
     let mut toolbar = row![
-        button("← Back").on_press(Message::SourceSettings(Msg::Back)).style(ui::ghost),
+        button(ui::text("← Back")).on_press(Message::SourceSettings(Msg::Back)).style(ui::ghost),
         src.map_or_else(|| Element::from(space().width(0)), |x| source_icon(s, &x.icon_url, &x.name, 30.0)),
-        text(format!("{name} settings")).size(20).font(ui::SEMIBOLD),
+        ui::text(format!("{name} settings")).size(20).font(ui::look().semibold),
         space().width(Length::Fill),
     ]
     .spacing(10)
@@ -204,7 +204,7 @@ pub fn view<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         toolbar = toolbar.push(ui::muted("Language"));
         toolbar = toolbar.push(
             pick_list(choices, Some(label(state.source)), |c| Message::SourceSettings(Msg::Pick(c)))
-                .style(ui::select)
+                .style(ui::select).font(ui::look().font)
                 .text_size(14),
         );
     } else if let Some(x) = src {
@@ -244,7 +244,7 @@ pub fn scroll_id() -> iced::widget::Id {
 fn pref_row<'a>(state: &'a State, p: &'a SourcePreference) -> Element<'a, Message> {
     let pos = p.position;
     let live = p.enabled && !state.saving;
-    let title = text(&p.title).size(15).color(if p.enabled { ui::look().text } else { ui::look().text_dim });
+    let title = ui::text(&p.title).size(15).color(if p.enabled { ui::look().text } else { ui::look().text_dim });
     let mut label = column![title].spacing(3).width(Length::Fill);
     if let Some(sum) = p.summary_text() {
         label = label.push(ui::muted(sum));
@@ -276,7 +276,7 @@ fn pref_row<'a>(state: &'a State, p: &'a SourcePreference) -> Element<'a, Messag
             // pick_list has no disabled state; a pick while saving is ignored by `Msg::Set`.
             let pl = pick_list(options, selected, move |e: Entry| set(PrefChange::List(e.value)))
                 .placeholder("Choose…")
-                .style(ui::select)
+                .style(ui::select).font(ui::look().font)
                 .text_size(14);
             row![label, pl].spacing(16).align_y(Alignment::Center).into()
         }
@@ -290,7 +290,7 @@ fn pref_row<'a>(state: &'a State, p: &'a SourcePreference) -> Element<'a, Messag
                     next.sort_by_key(|x| values.iter().position(|y| y == x));
                 }
                 Element::from(
-                    button(text(if on { format!("✓ {l}") } else { l.clone() }).size(13))
+                    button(ui::text(if on { format!("✓ {l}") } else { l.clone() }).size(13))
                         .on_press_maybe(live.then(|| set(PrefChange::MultiSelect(next))))
                         .padding([4, 12])
                         .style(ui::chip(on)),
@@ -315,7 +315,7 @@ fn pref_row<'a>(state: &'a State, p: &'a SourcePreference) -> Element<'a, Messag
                 label,
                 row![
                     input,
-                    button(text("Save").size(13))
+                    button(ui::text("Save").size(13))
                         .on_press_maybe((live && dirty).then_some(Message::SourceSettings(Msg::SaveText(pos))))
                         .style(ui::secondary),
                 ]

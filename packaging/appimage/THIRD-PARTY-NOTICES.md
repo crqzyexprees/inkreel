@@ -14,6 +14,7 @@ AppImage; run the AppImage with `--appimage-extract` to unpack it).
 | dav1d | @DAV1D_VERSION@ | BSD-2-Clause | `usr/lib/libdav1d.so.7` | `dav1d/` |
 | bzip2 (libbz2, from Ubuntu 22.04) | @BZIP2_VERSION@ | bzip2 licence (BSD-style) | `usr/lib/libbz2.so.1.0` | `bzip2/` |
 | foliate-js | 78914aef | MIT | inside `usr/bin/inkreel-novel` | `foliate-js/` |
+| Literata (Regular, SemiBold, Bold; the Book theme's font) | 3.103 | SIL Open Font License 1.1 | inside `usr/bin/inkreel` | `literata/` |
 | zip.js (vendored by foliate-js) | as vendored by foliate-js 78914aef | BSD-3-Clause | inside `usr/bin/inkreel-novel` | `zip.js/` |
 | Rust crates | see `rust-crates/CRATES.txt` | mostly MIT and/or Apache-2.0, some BSD, ISC, Zlib, Unicode-3.0; a few MPL-2.0 (unmodified, source on crates.io) | inside `usr/bin/inkreel` and `usr/bin/inkreel-novel` | `rust-crates/` |
 
@@ -33,6 +34,7 @@ AppImage; run the AppImage with `--appimage-extract` to unpack it).
 - **libarchive**: https://github.com/libarchive/libarchive/releases/tag/v@LIBARCHIVE_VERSION@
 - **dav1d**: https://code.videolan.org/videolan/dav1d/-/tags/@DAV1D_VERSION@
 - **foliate-js**: https://github.com/johnfactotum/foliate-js/tree/78914aef
+- **Literata**: https://github.com/googlefonts/literata/tree/3.103 (`fonts/ttf`)
 
 ## Not included
 

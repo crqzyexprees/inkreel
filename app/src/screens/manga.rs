@@ -420,13 +420,13 @@ fn failure_block<'a>(f: &'a inkreel_core::UpdateFailure, loading: bool) -> Eleme
     container(
         row![
             column![
-                text("Failing to update").size(15).font(ui::SEMIBOLD).color(ui::look().danger),
-                text(&f.reason).size(13),
+                ui::text("Failing to update").size(15).font(ui::look().semibold).color(ui::look().danger),
+                ui::text(&f.reason).size(13),
                 ui::muted(crate::screens::update_failures::since_line(f)).size(12),
             ]
             .spacing(3)
             .width(Length::Fill),
-            button(text(if loading { "Retrying…" } else { "Retry" }).size(14))
+            button(ui::text(if loading { "Retrying…" } else { "Retry" }).size(14))
                 .on_press_maybe((!loading).then_some(Message::Manga(Msg::Refresh(true))))
                 .style(ui::secondary),
         ]
@@ -446,9 +446,9 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let e = &state.entry;
     let cover = container(cover_view(s.cover(CoverKey::Manga(e.id)), &e.title)).width(210).height(310);
     let lib_btn = if e.favorite {
-        button("In Library ✓").on_press(Message::Manga(Msg::ToggleLibrary)).style(ui::secondary)
+        button(ui::text("In Library ✓")).on_press(Message::Manga(Msg::ToggleLibrary)).style(ui::secondary)
     } else {
-        button("Add to Library").on_press(Message::Manga(Msg::ToggleLibrary)).style(ui::primary)
+        button(ui::text("Add to Library")).on_press(Message::Manga(Msg::ToggleLibrary)).style(ui::primary)
     };
     let continue_label = match state.next_to_read() {
         Some(c) if state.chapters.iter().any(|c| c.read) || c.last_page_read > 0 => format!("Continue: {}", c.name),
@@ -464,7 +464,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         .unwrap_or(ModeChoice::Default);
 
     let mut meta = column![
-        text(&e.title).size(26),
+        ui::text(&e.title).size(26),
         ui::muted(
             [e.author.clone(), Some(s.source_name(e.source)), Some(ui::status_label(e.status).to_owned())]
                 .into_iter()
@@ -474,13 +474,13 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                 .join("  ·  ")
         ),
         row![
-            button(text(continue_label).size(15))
+            button(ui::text(continue_label).size(15))
                 .on_press_maybe(state.next_to_read().map(|_| Message::Manga(Msg::Continue)))
                 .style(ui::primary),
             lib_btn,
-            button("Categories").on_press(Message::Manga(Msg::ShowCategories)).style(ui::secondary),
-            button("Migrate").on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::Migrate))).style(ui::secondary),
-            button("Open in browser").on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::OpenWeb))).style(ui::secondary),
+            button(ui::text("Categories")).on_press(Message::Manga(Msg::ShowCategories)).style(ui::secondary),
+            button(ui::text("Migrate")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::Migrate))).style(ui::secondary),
+            button(ui::text("Open in browser")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::OpenWeb))).style(ui::secondary),
             button(if state.loading { "Refreshing…" } else { "Refresh" })
                 .on_press_maybe((!state.loading).then_some(Message::Manga(Msg::Refresh(true))))
                 .style(ui::secondary),
@@ -489,7 +489,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         .wrap(),
         row![
             ui::muted("Reading Mode"),
-            pick_list(mode_choices, Some(current_mode), |m| Message::Manga(Msg::Mode(m))).style(ui::select).text_size(14),
+            pick_list(mode_choices, Some(current_mode), |m| Message::Manga(Msg::Mode(m))).style(ui::select).font(ui::look().font).text_size(14),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -513,7 +513,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             let id = c.id;
             cats = cats.push(
                 checkbox(e.categories.contains(&id))
-                    .label(c.name.trim())
+                    .font(ui::look().font).label(c.name.trim())
                     .on_toggle(move |on| Message::Manga(Msg::ToggleCategory(id, on))),
             );
         }
@@ -523,11 +523,11 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         meta = meta.push(ui::muted(e.genre.join(" · ")));
     }
     if let Some(d) = &e.description {
-        meta = meta.push(text(d).size(14));
+        meta = meta.push(ui::text(d).size(14));
     }
     // The failure card above already says it when a refresh fails the same way.
     if let Some(err) = state.error.as_ref().filter(|err| s.failure(e.id).is_none_or(|f| &f.reason != *err)) {
-        meta = meta.push(text(format!("Couldn't refresh from the Source: {err}")).size(14).style(|t: &Theme| text::Style {
+        meta = meta.push(ui::text(format!("Couldn't refresh from the Source: {err}")).size(14).style(|t: &Theme| text::Style {
             color: Some(t.extended_palette().danger.base.color),
         }));
     }
@@ -536,7 +536,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
 
     let unread = state.chapters.iter().filter(|c| !c.read).count();
     let shown = state.view.apply(&state.chapters, &state.downloaded);
-    let mut counts = row![text(format!("{} chapters", state.chapters.len())).size(18), ui::muted(format!("{unread} unread"))]
+    let mut counts = row![ui::text(format!("{} chapters", state.chapters.len())).size(18), ui::muted(format!("{unread} unread"))]
         .spacing(12)
         .align_y(Alignment::Center);
     if shown.len() < state.chapters.len() {
@@ -550,15 +550,15 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let chapters_header = row![
         counts,
         space().width(Length::Fill),
-        button(text(if filters_on { "Filter ●" } else { "Filter" }).size(14))
+        button(ui::text(if filters_on { "Filter ●" } else { "Filter" }).size(14))
             .on_press(Message::Manga(Msg::ShowChapterFilters))
             .style(if state.show_chapter_filters || filters_on { ui::secondary } else { ui::ghost }),
         pick_list(&ChapterSort::ALL[..], Some(state.view.sort()), |v| Message::Manga(Msg::SortBy(v)))
-            .style(ui::select)
+            .style(ui::select).font(ui::look().font)
             .text_size(14),
         ui::link_button(order_label(state.view), Message::Manga(Msg::FlipOrder)),
         ui::link_button("Mark all read", Message::Manga(Msg::MarkAllRead)),
-        pick_list(&Bulk::ALL[..], None::<Bulk>, |b| Message::Manga(Msg::Bulk(b))).style(ui::select)
+        pick_list(&Bulk::ALL[..], None::<Bulk>, |b| Message::Manga(Msg::Bulk(b))).style(ui::select).font(ui::look().font)
             .placeholder(if state.downloaded.is_empty() {
                 "Download…".to_owned()
             } else {
@@ -594,7 +594,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     }
 
     column![
-        container(row![button("← Back").on_press(Message::Manga(Msg::Back)).style(ui::ghost)]).padding([8, 12]),
+        container(row![button(ui::text("← Back")).on_press(Message::Manga(Msg::Back)).style(ui::ghost)]).padding([8, 12]),
         scrollable(column![header, chapters_block, list].spacing(18).padding([8, 28])).height(Length::Fill),
     ]
     .into()
@@ -629,15 +629,15 @@ fn chapter_filters<'a>(state: &'a State) -> Element<'a, Message> {
     let mut chips = row![ui::muted("Show")].spacing(6).align_y(Alignment::Center);
     for f in ChapterFilter::ALL {
         let b = match state.view.filter(f) {
-            1 => button(text(format!("✓ {}", f.label())).size(13)).style(ui::chip(true)),
-            -1 => button(text(format!("✕ {}", f.label())).size(13)).style(ui::chip_excluded),
-            _ => button(text(f.label()).size(13)).style(ui::chip(false)),
+            1 => button(ui::text(format!("✓ {}", f.label())).size(13)).style(ui::chip(true)),
+            -1 => button(ui::text(format!("✕ {}", f.label())).size(13)).style(ui::chip_excluded),
+            _ => button(ui::text(f.label()).size(13)).style(ui::chip(false)),
         };
         chips = chips.push(b.on_press(Message::Manga(Msg::ChapterFilter(f))).padding([4, 10]));
     }
     if state.view.filtered() || !state.hidden_scanlators.is_empty() {
         chips = chips.push(
-            button(text("Clear").size(13)).on_press(Message::Manga(Msg::ClearChapterFilters)).padding([4, 10]).style(ui::ghost),
+            button(ui::text("Clear").size(13)).on_press(Message::Manga(Msg::ClearChapterFilters)).padding([4, 10]).style(ui::ghost),
         );
     }
     let mut body = column![chips].spacing(12);
@@ -645,7 +645,7 @@ fn chapter_filters<'a>(state: &'a State) -> Element<'a, Message> {
         let boxes = state.scanlators.iter().map(|name| -> Element<'a, Message> {
             let shown = !state.hidden_scanlators.contains(name);
             let n = name.clone();
-            checkbox(shown).label(name.as_str()).on_toggle(move |on| Message::Manga(Msg::Scanlator(n.clone(), on))).into()
+            checkbox(shown).font(ui::look().font).label(name.as_str()).on_toggle(move |on| Message::Manga(Msg::Scanlator(n.clone(), on))).into()
         });
         body = body.push(column![ui::muted("Scanlators"), row(boxes).spacing(16).wrap()].spacing(8));
     }
@@ -669,7 +669,7 @@ fn progress_block<'a>(state: &'a State) -> Element<'a, Message> {
     let pages = next.and_then(|c| state.page_counts.get(&c.id).copied());
     let in_chapter = next.map_or(0.0, |c| home::chapter_fraction(c.last_page_read, pages));
     let fraction = if total > 0 { (read as f32 + in_chapter) / total as f32 } else { 0.0 };
-    let mut line = row![text(format!("{read} of {total} chapters read")).size(13), space().width(Length::Fill)];
+    let mut line = row![ui::text(format!("{read} of {total} chapters read")).size(13), space().width(Length::Fill)];
     if let Some(c) = next.filter(|c| c.last_page_read > 0) {
         let at = match pages {
             Some(n) => format!("{}  ·  page {} of {n}", c.name, c.last_page_read + 1),
@@ -685,15 +685,15 @@ fn progress_block<'a>(state: &'a State) -> Element<'a, Message> {
 /// Page bookmarks across the manga, oldest chapter first; click to jump there.
 fn bookmarks_block<'a>(state: &'a State) -> Element<'a, Message> {
     let chips = state.bookmarks.iter().map(|(ch, name, page)| -> Element<'a, Message> {
-        let open = button(text(format!("{name}  ·  p. {}", page + 1)).size(13))
+        let open = button(ui::text(format!("{name}  ·  p. {}", page + 1)).size(13))
             .on_press(Message::Manga(Msg::OpenBookmark(*ch, *page)))
             .padding([5, 10])
             .style(ui::chip(false));
-        let remove = button(text("×").size(13)).on_press(Message::Manga(Msg::RemoveBookmark(*ch, *page))).padding([5, 8]).style(ui::ghost);
+        let remove = button(ui::text("×").size(13)).on_press(Message::Manga(Msg::RemoveBookmark(*ch, *page))).padding([5, 8]).style(ui::ghost);
         row![open, remove].spacing(0).align_y(Alignment::Center).into()
     });
     column![
-        text(format!("Bookmarks ({})", state.bookmarks.len())).size(14).font(ui::SEMIBOLD),
+        ui::text(format!("Bookmarks ({})", state.bookmarks.len())).size(14).font(ui::look().semibold),
         row(chips).spacing(6).wrap(),
     ]
     .spacing(8)
@@ -706,9 +706,9 @@ fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl, pages: Option<i64>, bookmarks: us
         color: Some(t.extended_palette().background.base.text.scale_alpha(if read { 0.45 } else { 1.0 })),
     };
     let title: Element<'a, Message> = if c.bookmark {
-        row![text("★").size(14).color(ui::look().warning), text(&c.name).size(15).style(dim)].spacing(6).align_y(Alignment::Center).into()
+        row![ui::text("★").size(14).color(ui::look().warning), ui::text(&c.name).size(15).style(dim)].spacing(6).align_y(Alignment::Center).into()
     } else {
-        text(&c.name).size(15).style(dim).into()
+        ui::text(&c.name).size(15).style(dim).into()
     };
     let mut info = column![title].spacing(2);
     let mut sub = Vec::new();
@@ -741,7 +741,7 @@ fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl, pages: Option<i64>, bookmarks: us
         space().width(0).into()
     };
     let id = c.id;
-    let small = |label: String, msg: Msg| button(text(label).size(12)).on_press(Message::Manga(msg)).style(ui::ghost);
+    let small = |label: String, msg: Msg| button(ui::text(label).size(12)).on_press(Message::Manga(msg)).style(ui::ghost);
     let download = match dl {
         Dl::None => small("Download".into(), Msg::Download(id)),
         Dl::Queued => small("Queued · cancel".into(), Msg::CancelDownload(id)),
@@ -754,7 +754,7 @@ fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl, pages: Option<i64>, bookmarks: us
         state_col,
         download,
         small(if c.bookmark { "Unbookmark".into() } else { "Bookmark".into() }, Msg::Bookmark(id, !c.bookmark)),
-        button(text(if c.read { "Mark unread" } else { "Mark read" }).size(12))
+        button(ui::text(if c.read { "Mark unread" } else { "Mark read" }).size(12))
             .on_press(Message::Manga(Msg::MarkRead(c.id, !c.read)))
             .style(ui::ghost),
         small("Mark previous read".into(), Msg::MarkPreviousRead(id)),

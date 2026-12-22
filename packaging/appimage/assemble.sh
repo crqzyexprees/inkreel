@@ -131,6 +131,7 @@ install -Dm644 "$deps/share/licenses/dav1d/COPYING" "$lic/dav1d/COPYING"
 install -Dm644 /usr/share/doc/libbz2-1.0/copyright "$lic/bzip2/copyright"
 install -Dm644 "$src/crates/novel-reader/web/foliate-js/LICENSE" "$lic/foliate-js/LICENSE"
 install -Dm644 "$src/crates/novel-reader/web/foliate-js/vendor/zip.js.LICENSE" "$lic/zip.js/LICENSE"
+install -Dm644 "$src/assets/fonts/OFL.txt" "$lic/literata/OFL.txt"
 
 # Rust crates compiled into inkreel / inkreel-novel: name, version, licence, and their files.
 crates="$lic/rust-crates"

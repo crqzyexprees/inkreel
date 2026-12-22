@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, column, container, row, scrollable, text},
+    widget::{button, column, container, row, scrollable},
 };
 use inkreel_core::{Profile, Profiles, backup::RestoreReport};
 use tachibk::{Backup, SourcePreferences};
@@ -462,7 +462,7 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
     let content: Element<'a, Message> = match state {
         State::Pick { profiles } => {
             let tile = |p: &'a Profile| -> Element<'a, Message> {
-                let mut label = row![text(&p.name).size(16)].spacing(6).align_y(Alignment::Center);
+                let mut label = row![ui::text(&p.name).size(16)].spacing(6).align_y(Alignment::Center);
                 if p.has_pin {
                     label = label.push(ui::muted("· PIN").size(13));
                 }
@@ -475,7 +475,7 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
             let plus = column![
                 button(
                     column![
-                        container(text("+").size(52).color(ui::look().text_dim))
+                        container(ui::text("+").size(52).color(ui::look().text_dim))
                             .width(112)
                             .height(112)
                             .align_x(Alignment::Center)
@@ -485,7 +485,7 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
                                 border: iced::Border { radius: 28.0.into(), width: 2.0, color: ui::look().border },
                                 ..Default::default()
                             }),
-                        text("Add profile").size(16).color(ui::look().text_dim),
+                        ui::text("Add profile").size(16).color(ui::look().text_dim),
                     ]
                     .spacing(10)
                     .align_x(Alignment::Center),
@@ -496,33 +496,33 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
             ]
             .align_x(Alignment::Center);
             let mut col = column![
-                text("Who's reading?").size(32),
+                ui::text("Who's reading?").size(32),
                 row(profiles.iter().map(tile)).push(plus).spacing(20).wrap(),
             ]
             .spacing(28)
             .align_x(Alignment::Center);
             if let Some(p) = open {
-                col = col.push(button(text(format!("← Back to {}", p.name)).size(15)).on_press(Message::Profiles(Msg::Return)).style(ui::secondary));
+                col = col.push(button(ui::text(format!("← Back to {}", p.name)).size(15)).on_press(Message::Profiles(Msg::Return)).style(ui::secondary));
             }
             col.into()
         }
         State::Add => {
             let choice = |title: &'a str, body: &'a str, msg: Msg| -> Element<'a, Message> {
-                button(column![text(title).size(18).font(ui::SEMIBOLD), ui::muted(body)].spacing(8).width(260))
+                button(column![ui::text(title).size(18).font(ui::look().semibold), ui::muted(body)].spacing(8).width(260))
                     .on_press(Message::Profiles(msg))
                     .padding(20)
                     .style(ui::secondary)
                     .into()
             };
             column![
-                text("Add a profile").size(28),
+                ui::text("Add a profile").size(28),
                 ui::muted("Each person gets their own Library, progress, Extensions and Trackers."),
                 row![
                     choice("Start fresh", "An empty Library to fill from Browse or your own files.", Msg::New),
                     choice("From a phone Backup", "Restore a Mihon backup (.tachibk) and pick up where you left off.", Msg::NewFromBackup),
                 ]
                 .spacing(16),
-                button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::ghost),
+                button(ui::text("Back")).on_press(Message::Profiles(Msg::Back)).style(ui::ghost),
             ]
             .spacing(20)
             .align_x(Alignment::Center)
@@ -530,17 +530,17 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
         }
         State::Pin { profile, input, error } => column![
             app.avatar(profile, 96.0),
-            text(format!("Enter {}'s PIN", profile.name)).size(22),
+            ui::text(format!("Enter {}'s PIN", profile.name)).size(22),
             ui::text_input("PIN", input)
                 .secure(true)
                 .on_input(|v| Message::Profiles(Msg::PinInput(v)))
                 .on_submit(Message::Profiles(Msg::PinSubmit))
                 .width(200)
                 .size(20),
-            error.as_ref().map_or_else(|| ui::muted(" "), |e| text(e).size(14)),
+            error.as_ref().map_or_else(|| ui::muted(" "), |e| ui::text(e).size(14)),
             row![
-                button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
-                button("Open").on_press(Message::Profiles(Msg::PinSubmit)).style(ui::primary),
+                button(ui::text("Back")).on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
+                button(ui::text("Open")).on_press(Message::Profiles(Msg::PinSubmit)).style(ui::primary),
             ]
             .spacing(10),
         ]
@@ -550,7 +550,7 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
         State::Create { name, pin, backup, error, busy } => {
             let title = if backup.is_some() { "New Profile from Backup" } else { "New Profile" };
             let mut col = column![
-                text(title).size(28),
+                ui::text(title).size(28),
                 ui::muted("Each person gets their own Library, progress, Extensions and Trackers."),
             ]
             .spacing(12)
@@ -576,13 +576,13 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
                 .push(ui::muted(
                     "A PIN keeps other people at this computer out of your Profile. It doesn't encrypt anything.",
                 ))
-                .push(error.as_ref().map_or_else(|| ui::muted(" "), |e| text(e).size(14)));
+                .push(error.as_ref().map_or_else(|| ui::muted(" "), |e| ui::text(e).size(14)));
             let mut buttons = row![].spacing(10);
             if has_profiles {
-                buttons = buttons.push(button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::secondary));
+                buttons = buttons.push(button(ui::text("Back")).on_press(Message::Profiles(Msg::Back)).style(ui::secondary));
             } else if backup.is_none() {
                 buttons = buttons.push(
-                    button("Start from a phone Backup…")
+                    button(ui::text("Start from a phone Backup…"))
                         .on_press(Message::Profiles(Msg::NewFromBackup))
                         .style(ui::secondary),
                 );
@@ -593,11 +593,11 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
         }
         State::PhoneSettings { report, phone, busy, .. } => {
             let use_it = button(if *busy { "Copying…" } else { "Use phone settings" }).style(ui::primary);
-            let keep = button("Keep Inkreel's defaults").style(ui::secondary);
+            let keep = button(ui::text("Keep Inkreel's defaults")).style(ui::secondary);
             column![
                 ui::muted(restore_summary(report)),
-                text("Use your phone's source settings?").size(28),
-                text(phone.question()).size(16).width(Length::Fill).align_x(Alignment::Center),
+                ui::text("Use your phone's source settings?").size(28),
+                ui::text(phone.question()).size(16).width(Length::Fill).align_x(Alignment::Center),
                 ui::muted(
                     "These are the choices you made in each Source's settings on your phone, like which languages to show. \
                      Sources you haven't installed here yet get them when you install them.",
@@ -617,9 +617,9 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
             .into()
         }
         State::Unlocked { profiles } => column![
-            text("Which profile?").size(26),
+            ui::text("Which profile?").size(26),
             row(profiles.iter().map(|p| -> Element<'a, Message> {
-                button(column![app.avatar(p, 96.0), text(&p.name).size(16)].spacing(10).align_x(Alignment::Center))
+                button(column![app.avatar(p, 96.0), ui::text(&p.name).size(16)].spacing(10).align_x(Alignment::Center))
                     .on_press(Message::Profiles(Msg::EnterUnlocked(p.id)))
                     .padding(12)
                     .style(ui::ghost)
@@ -627,13 +627,13 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
             }))
             .spacing(20)
             .wrap(),
-            button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
+            button(ui::text("Back")).on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
         ]
         .spacing(20)
         .align_x(Alignment::Center)
         .into(),
         State::Unlock { pin, error } => column![
-            text("Open a hidden profile").size(26),
+            ui::text("Open a hidden profile").size(26),
             ui::text_input("PIN", pin)
                 .id(pin_box())
                 .secure(true)
@@ -641,10 +641,10 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
                 .on_submit(Message::Profiles(Msg::UnlockSubmit))
                 .width(260)
                 .size(18),
-            error.as_ref().map_or_else(|| ui::muted(" "), |e| text(e).size(14).color(ui::look().danger)),
+            error.as_ref().map_or_else(|| ui::muted(" "), |e| ui::text(e).size(14).color(ui::look().danger)),
             row![
-                button("Back").on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
-                button("Open").on_press(Message::Profiles(Msg::UnlockSubmit)).style(ui::primary),
+                button(ui::text("Back")).on_press(Message::Profiles(Msg::Back)).style(ui::secondary),
+                button(ui::text("Open")).on_press(Message::Profiles(Msg::UnlockSubmit)).style(ui::primary),
             ]
             .spacing(10),
         ]

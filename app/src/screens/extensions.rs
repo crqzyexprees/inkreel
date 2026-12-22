@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text},
+    widget::{button, checkbox, column, container, pick_list, row, scrollable, space},
 };
 use inkreel_runner::Extension;
 
@@ -287,9 +287,9 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     for (url, name) in repos {
         repo_col = repo_col.push(
             row![
-                text(name).size(15),
+                ui::text(name).size(15),
                 ui::muted(url.clone()).width(Length::Fill),
-                button(text("Remove").size(13)).on_press(Message::Extensions(Msg::RemoveRepo(url))).style(ui::ghost),
+                button(ui::text("Remove").size(13)).on_press(Message::Extensions(Msg::RemoveRepo(url))).style(ui::ghost),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -300,7 +300,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             ui::text_input("Repo URL (index.min.json)", &state.repo_input)
                 .on_input(|v| Message::Extensions(Msg::RepoInput(v)))
                 .on_submit(Message::Extensions(Msg::AddRepo)),
-            button("Add Repo").on_press(Message::Extensions(Msg::AddRepo)).style(ui::secondary),
+            button(ui::text("Add Repo")).on_press(Message::Extensions(Msg::AddRepo)).style(ui::secondary),
         ]
         .spacing(8),
     );
@@ -311,11 +311,11 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         ui::section_title("Extensions"),
         space().width(Length::Fill),
         ui::text_input("Search Extensions", &state.filter).on_input(|v| Message::Extensions(Msg::Filter(v))).width(240),
-        checkbox(s.show_nsfw).label("Show 18+").on_toggle(|v| Message::Extensions(Msg::ShowNsfw(v))).text_size(14),
+        checkbox(s.show_nsfw).font(ui::look().font).label("Show 18+").on_toggle(|v| Message::Extensions(Msg::ShowNsfw(v))).text_size(14),
         pick_list(choices, Some(LangChoice(s.source_lang.clone())), |l| Message::Extensions(Msg::Lang(l)))
-            .style(ui::select)
+            .style(ui::select).font(ui::look().font)
             .text_size(14),
-        button(text(if state.loading { "Refreshing…" } else { "Refresh" }).size(14))
+        button(ui::text(if state.loading { "Refreshing…" } else { "Refresh" }).size(14))
             .on_press_maybe((!state.loading).then_some(Message::Extensions(Msg::Refresh)))
             .style(ui::secondary),
     ]
@@ -327,9 +327,9 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     // Installed: everything you have, whatever the language, updates first.
     let installed: Vec<&Extension> = state.extensions.iter().filter(|e| e.is_installed).filter(matches).collect();
     let installed_head = row![
-        text(format!("Installed ({})", installed.len())).size(17).font(ui::SEMIBOLD),
+        ui::text(format!("Installed ({})", installed.len())).size(17).font(ui::look().semibold),
         space().width(Length::Fill),
-        button(text(if updates > 0 { format!("Update all ({updates})") } else { "All up to date".into() }).size(14))
+        button(ui::text(if updates > 0 { format!("Update all ({updates})") } else { "All up to date".into() }).size(14))
             .on_press_maybe((updates > 0).then_some(Message::Extensions(Msg::UpdateAll)))
             .style(ui::primary),
     ]
@@ -348,14 +348,14 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         .collect();
     let lang_label = if s.source_lang.is_empty() { "all languages".to_owned() } else { lang_name(&s.source_lang) };
     let available_head = row![
-        text(format!("Available to install ({})", available.len())).size(17).font(ui::SEMIBOLD),
+        ui::text(format!("Available to install ({})", available.len())).size(17).font(ui::look().semibold),
         ui::muted(format!("in {lang_label}")),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
     let mut available_list = column(available.iter().take(300).map(|e| ext_row(state, s, e))).spacing(2);
     if let Some(err) = &state.error {
-        available_list = available_list.push(text(format!("Couldn't load Extensions: {err}")).size(14));
+        available_list = available_list.push(ui::text(format!("Couldn't load Extensions: {err}")).size(14));
     } else if state.extensions.is_empty() && !state.loading {
         available_list = available_list.push(ui::muted("No Extensions listed. Add an Extension Repo below."));
     } else if available.len() > 300 {
@@ -368,9 +368,9 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         let total: usize = need.iter().map(|n| n.2).sum();
         let mut card = column![
             row![
-                text(format!("Your Library needs {} Extension{}", need.len(), if need.len() == 1 { "" } else { "s" })).size(16),
+                ui::text(format!("Your Library needs {} Extension{}", need.len(), if need.len() == 1 { "" } else { "s" })).size(16),
                 space().width(Length::Fill),
-                button(text("Install all").size(14))
+                button(ui::text("Install all").size(14))
                     .on_press_maybe((!need.is_empty()).then_some(Message::Extensions(Msg::InstallNeeded)))
                     .style(ui::primary),
             ]
@@ -382,12 +382,12 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             let busy = state.busy.contains(&pkg);
             card = card.push(
                 row![
-                    text(name).size(14).width(Length::Fill),
+                    ui::text(name).size(14).width(Length::Fill),
                     ui::muted(format!("{n} manga")),
                     if busy {
                         Element::from(ui::muted("Installing…"))
                     } else {
-                        button(text("Install").size(13)).on_press(Message::Extensions(Msg::Install(pkg))).style(ui::secondary).into()
+                        button(ui::text("Install").size(13)).on_press(Message::Extensions(Msg::Install(pkg))).style(ui::secondary).into()
                     },
                 ]
                 .spacing(12)
@@ -416,16 +416,16 @@ fn ext_row<'a>(state: &'a State, s: &'a crate::app::Session, e: &'a Extension) -
     } else if e.is_installed {
         let mut r = row![].spacing(6);
         if e.has_update {
-            r = r.push(button(text("Update").size(13)).on_press(Message::Extensions(Msg::Update(pkg.clone()))).style(ui::primary));
+            r = r.push(button(ui::text("Update").size(13)).on_press(Message::Extensions(Msg::Update(pkg.clone()))).style(ui::primary));
         }
         if s.sources.iter().any(|x| x.pkg_name == e.pkg_name && x.is_configurable) {
             r = r.push(
-                button(text("⚙ Settings").size(13)).on_press(Message::Extensions(Msg::Settings(pkg.clone()))).style(ui::ghost),
+                button(ui::text("⚙ Settings").size(13)).on_press(Message::Extensions(Msg::Settings(pkg.clone()))).style(ui::ghost),
             );
         }
-        r.push(button(text("Uninstall").size(13)).on_press(Message::Extensions(Msg::Uninstall(pkg))).style(ui::ghost)).into()
+        r.push(button(ui::text("Uninstall").size(13)).on_press(Message::Extensions(Msg::Uninstall(pkg))).style(ui::ghost)).into()
     } else {
-        button(text("Install").size(13)).on_press(Message::Extensions(Msg::Install(pkg))).style(ui::secondary).into()
+        button(ui::text("Install").size(13)).on_press(Message::Extensions(Msg::Install(pkg))).style(ui::secondary).into()
     };
     let mut tags = vec![lang_name(&e.lang), format!("v{}", e.version_name)];
     if e.has_update {
@@ -440,7 +440,7 @@ fn ext_row<'a>(state: &'a State, s: &'a crate::app::Session, e: &'a Extension) -
     container(
         row![
             source_icon(s, &e.icon_url, &e.name, 36.0),
-            column![text(&e.name).size(15), ui::muted(tags.join(" · "))].spacing(2).width(Length::Fill),
+            column![ui::text(&e.name).size(15), ui::muted(tags.join(" · "))].spacing(2).width(Length::Fill),
             actions
         ]
         .spacing(12)

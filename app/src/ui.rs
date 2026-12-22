@@ -4,9 +4,10 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Shadow, Theme, Vector,
+    Alignment, Font, Background, Border, Color, Element, Length, Shadow, Theme, Vector,
     theme::Palette,
-    widget::{button, column, container, pick_list, text, text_input as input_widget},
+    font::{Family, Weight},
+    widget::{button, column, container, pick_list, text as iced_text, text_input as input_widget},
 };
 
 use crate::app::Message;
@@ -80,6 +81,10 @@ pub struct Look {
     pub radius: f32,
     pub card_radius: f32,
     pub cover_radius: f32,
+    /// Text: regular, for headings and labels, for emphasis.
+    pub font: Font,
+    pub semibold: Font,
+    pub bold: Font,
 }
 
 const fn hex(rgb: u32) -> Color {
@@ -110,6 +115,9 @@ pub const DARK: Look = Look {
     radius: 10.0,
     card_radius: 14.0,
     cover_radius: 12.0,
+    font: Font::DEFAULT,
+    semibold: Font { weight: Weight::Semibold, ..Font::DEFAULT },
+    bold: Font { weight: Weight::Bold, ..Font::DEFAULT },
 };
 
 /// Paper and ink, the novel reader's Book paper; a bookmark-red accent.
@@ -137,7 +145,19 @@ pub const BOOK: Look = Look {
     radius: 4.0,
     card_radius: 6.0,
     cover_radius: 4.0,
+    font: LITERATA,
+    semibold: Font { weight: Weight::Semibold, ..LITERATA },
+    bold: Font { weight: Weight::Bold, ..LITERATA },
 };
+
+/// Literata (Google's reading typeface, SIL OFL 1.1), bundled in `assets/fonts` and loaded at start.
+const LITERATA: Font = Font { family: Family::Name("Literata"), ..Font::DEFAULT };
+/// The bundled font files, for `iced::application(...).font(...)`.
+pub const FONT_FILES: [&[u8]; 3] = [
+    include_bytes!("../../assets/fonts/Literata-Regular.ttf"),
+    include_bytes!("../../assets/fonts/Literata-SemiBold.ttf"),
+    include_bytes!("../../assets/fonts/Literata-Bold.ttf"),
+];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
@@ -302,7 +322,7 @@ pub fn input(_: &Theme, status: input_widget::Status) -> input_widget::Style {
 
 /// A themed text field.
 pub fn text_input<'a>(placeholder: &str, value: &str) -> input_widget::TextInput<'a, Message> {
-    iced::widget::text_input(placeholder, value).style(input).padding([8, 12])
+    iced::widget::text_input(placeholder, value).style(input).font(look().font).padding([8, 12])
 }
 
 pub fn select(_: &Theme, status: pick_list::Status) -> pick_list::Style {
@@ -353,7 +373,7 @@ pub fn avatar<'a>(name: &str, color: i64, size: f32) -> Element<'a, Message> {
 }
 
 pub fn badge<'a>(label: String) -> Element<'a, Message> {
-    container(text(label).size(12).color(Color::WHITE).font(BOLD))
+    container(text(label).size(12).color(Color::WHITE).font(look().bold))
         .padding([2, 7])
         .style(|_: &Theme| container::Style {
             background: Some(Background::Color(look().accent)),
@@ -364,24 +384,26 @@ pub fn badge<'a>(label: String) -> Element<'a, Message> {
         .into()
 }
 
-pub const BOLD: iced::Font = iced::Font { weight: iced::font::Weight::Bold, ..iced::Font::DEFAULT };
-pub const SEMIBOLD: iced::Font = iced::Font { weight: iced::font::Weight::Semibold, ..iced::Font::DEFAULT };
+/// Text in the current theme's font. Use this instead of iced's `text`, so the font follows the theme.
+pub fn text<'a>(s: impl iced_text::IntoFragment<'a>) -> iced_text::Text<'a> {
+    iced_text(s).font(look().font)
+}
 
 pub fn card<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
     container(content).padding(18).style(surface)
 }
 
-pub fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+pub fn muted<'a>(s: impl iced_text::IntoFragment<'a>) -> iced_text::Text<'a> {
     text(s).size(13).color(look().text_dim)
 }
 
-pub fn section_title<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(20).font(SEMIBOLD)
+pub fn section_title<'a>(s: impl iced_text::IntoFragment<'a>) -> iced_text::Text<'a> {
+    text(s).size(20).font(look().semibold)
 }
 
 /// A large screen heading.
-pub fn heading<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(28).font(BOLD)
+pub fn heading<'a>(s: impl iced_text::IntoFragment<'a>) -> iced_text::Text<'a> {
+    text(s).size(28).font(look().bold)
 }
 
 pub fn link_button<'a>(label: &'a str, msg: Message) -> button::Button<'a, Message> {
@@ -389,7 +411,7 @@ pub fn link_button<'a>(label: &'a str, msg: Message) -> button::Button<'a, Messa
 }
 
 pub fn empty_state<'a>(title: &'a str, body: &'a str) -> Element<'a, Message> {
-    container(column![text(title).size(20).font(SEMIBOLD), muted(body)].spacing(8).align_x(Alignment::Center))
+    container(column![text(title).size(20).font(look().semibold), muted(body)].spacing(8).align_x(Alignment::Center))
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(Alignment::Center)
@@ -416,8 +438,8 @@ pub fn status_label(status: i32) -> &'static str {
 }
 
 /// A cover-card title clipped to two lines so long names don't spill into the next row.
-pub fn card_title<'a, M: 'a>(title: impl text::IntoFragment<'a>) -> Element<'a, M> {
-    container(text(title).size(14).line_height(1.3).wrapping(text::Wrapping::WordOrGlyph))
+pub fn card_title<'a, M: 'a>(title: impl iced_text::IntoFragment<'a>) -> Element<'a, M> {
+    container(text(title).size(14).line_height(1.3).wrapping(iced_text::Wrapping::WordOrGlyph))
         .height(37)
         .width(Length::Fill)
         .clip(true)
@@ -479,6 +501,16 @@ mod tests {
         for c in [BOOK.accent, BOOK.success, BOOK.warning, BOOK.danger] {
             assert!(contrast(c, BOOK.bg) >= 4.5, "{c:?} on paper");
         }
+    }
+
+    #[test]
+    fn book_uses_literata_and_dark_the_system_font() {
+        assert_eq!(DARK.font, iced::Font::DEFAULT);
+        assert_eq!(DARK.bold, iced::Font { weight: iced::font::Weight::Bold, ..iced::Font::DEFAULT });
+        assert_eq!(BOOK.font.family, iced::font::Family::Name("Literata"));
+        assert_eq!(BOOK.font.weight, iced::font::Weight::Normal);
+        assert_eq!(BOOK.semibold.weight, iced::font::Weight::Semibold);
+        assert_eq!(BOOK.bold.weight, iced::font::Weight::Bold);
     }
 
     #[test]

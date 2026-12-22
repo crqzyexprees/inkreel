@@ -1222,10 +1222,10 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
     } else if let Some(e) = &state.error {
         center(
             column![
-                text(format!("Couldn't open this chapter: {e}")).size(16),
+                ui::text(format!("Couldn't open this chapter: {e}")).size(16),
                 row![
-                    button("Try again").on_press(Message::Reader(Msg::Retry)).style(ui::primary),
-                    button("Back").on_press(Message::Reader(Msg::Back)).style(ui::secondary),
+                    button(ui::text("Try again")).on_press(Message::Reader(Msg::Retry)).style(ui::primary),
+                    button(ui::text("Back")).on_press(Message::Reader(Msg::Back)).style(ui::secondary),
                 ]
                 .spacing(10),
             ]
@@ -1240,8 +1240,8 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
 
     let top = container(
         row![
-            button("← Back").on_press(Message::Reader(Msg::Back)).style(ui::ghost),
-            column![text(&state.manga.entry.title).size(14), ui::muted(&state.chapter.name)].spacing(0),
+            button(ui::text("← Back")).on_press(Message::Reader(Msg::Back)).style(ui::ghost),
+            column![ui::text(&state.manga.entry.title).size(14), ui::muted(&state.chapter.name)].spacing(0),
             space().width(Length::Fill),
             ui::muted(if state.slots.is_empty() {
                 String::new()
@@ -1250,8 +1250,8 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
             }),
             bookmark_toggle(state),
             size_control(state),
-            pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Reader(Msg::Mode(m))).style(ui::select).text_size(13),
-            button(text(if chrome.fullscreen { "Exit full screen" } else { "Full screen" }).size(13))
+            pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Reader(Msg::Mode(m))).style(ui::select).font(ui::look().font).text_size(13),
+            button(ui::text(if chrome.fullscreen { "Exit full screen" } else { "Full screen" }).size(13))
                 .on_press(Message::Reader(Msg::ToggleFullscreen))
                 .padding([5, 12])
                 .style(ui::chip(chrome.fullscreen)),
@@ -1281,7 +1281,7 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
 /// Bookmark the current page (B).
 fn bookmark_toggle<'a>(state: &'a State) -> Element<'a, Message> {
     let marked = state.bookmarks.contains(&state.current);
-    button(text(if marked { "Bookmarked" } else { "Bookmark" }).size(13))
+    button(ui::text(if marked { "Bookmarked" } else { "Bookmark" }).size(13))
         .on_press_maybe((!state.slots.is_empty()).then_some(Message::Reader(Msg::ToggleBookmark)))
         .padding([5, 12])
         .style(ui::chip(marked))
@@ -1302,8 +1302,8 @@ fn size_control<'a>(state: &'a State) -> Element<'a, Message> {
             .width(110)
             .on_release(Message::Reader(Msg::WidthDone))
             .style(slider_style),
-        text(format!("{value:.0}%")).size(12).width(38),
-        button(text(reset_label).size(12))
+        ui::text(format!("{value:.0}%")).size(12).width(38),
+        button(ui::text(reset_label).size(12))
             .on_press(Message::Reader(on_change(reset)))
             .padding([4, 10])
             .style(ui::chip(value == reset)),
@@ -1371,7 +1371,7 @@ fn backing<'a>() -> Element<'a, Message> {
 
 /// A small pill next to a rail's handle.
 fn bubble<'a>(label: String, color: iced::Color, align: Alignment) -> Element<'a, Message> {
-    let pill = container(text(label).size(12).color(iced::Color::WHITE).wrapping(text::Wrapping::None))
+    let pill = container(ui::text(label).size(12).color(iced::Color::WHITE).wrapping(text::Wrapping::None))
         .padding([4, 10])
         .style(move |_| container::Style {
             background: Some(iced::Color::from_rgba(0.08, 0.08, 0.11, 0.92).into()),
@@ -1383,7 +1383,7 @@ fn bubble<'a>(label: String, color: iced::Color, align: Alignment) -> Element<'a
 
 /// The rail's caption ("Chapters" / "Pages"), so it's clear which is which.
 fn caption<'a>(label: &'a str, color: iced::Color) -> Element<'a, Message> {
-    text(label).size(10).font(ui::SEMIBOLD).color(color.scale_alpha(0.9)).into()
+    ui::text(label).size(10).font(ui::look().semibold).color(color.scale_alpha(0.9)).into()
 }
 
 /// The rails over the reading area: chapters on the left (blue), pages on the right (accent).
@@ -1524,8 +1524,8 @@ fn center<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> 
 fn page_status<'a>(slot: &'a Slot) -> Element<'a, Message> {
     match slot {
         Slot::Failed(e) => column![
-            text(format!("This page didn't load: {e}")).size(14),
-            button("Retry").on_press(Message::Reader(Msg::Retry)).style(ui::secondary)
+            ui::text(format!("This page didn't load: {e}")).size(14),
+            button(ui::text("Retry")).on_press(Message::Reader(Msg::Retry)).style(ui::secondary)
         ]
         .spacing(8)
         .align_x(Alignment::Center)
@@ -1600,7 +1600,7 @@ fn strip<'a>(state: &'a State, window: Size) -> Element<'a, Message> {
     col = col.push(
         container(
             row![
-                button("Next chapter").on_press_maybe(state.newer_chapter().map(|_| Message::Reader(Msg::NextChapter))).style(ui::primary),
+                button(ui::text("Next chapter")).on_press_maybe(state.newer_chapter().map(|_| Message::Reader(Msg::NextChapter))).style(ui::primary),
             ]
             .spacing(10),
         )

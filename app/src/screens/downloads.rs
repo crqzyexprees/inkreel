@@ -4,7 +4,7 @@
 
 use iced::{
     Alignment, Element, Length,
-    widget::{button, column, container, progress_bar, row, scrollable, space, text},
+    widget::{button, column, container, progress_bar, row, scrollable, space},
 };
 
 use crate::{
@@ -20,11 +20,11 @@ pub struct State {
 }
 
 fn label(job: &Job) -> Element<'_, Message> {
-    column![text(&job.chapter_name).size(14), ui::muted(&job.manga_title).size(12)].spacing(1).width(Length::Fill).into()
+    column![ui::text(&job.chapter_name).size(14), ui::muted(&job.manga_title).size(12)].spacing(1).width(Length::Fill).into()
 }
 
 fn small<'a>(label: &'a str, msg: Msg, style: fn(&iced::Theme, button::Status) -> button::Style) -> Element<'a, Message> {
-    button(text(label).size(13)).on_press(Message::Download(msg)).padding([5, 12]).style(style).into()
+    button(ui::text(label).size(13)).on_press(Message::Download(msg)).padding([5, 12]).style(style).into()
 }
 
 pub fn view<'a>(_state: &'a State, s: &'a Session) -> Element<'a, Message> {
@@ -35,7 +35,7 @@ pub fn view<'a>(_state: &'a State, s: &'a Session) -> Element<'a, Message> {
         small("Pause", Msg::Pause, ui::secondary)
     };
     let header = row![
-        button("← Back").on_press(Message::Download(Msg::Back)).style(ui::ghost),
+        button(ui::text("← Back")).on_press(Message::Download(Msg::Back)).style(ui::ghost),
         ui::heading("Download queue"),
         space().width(Length::Fill),
         pause,
@@ -92,9 +92,9 @@ pub fn view<'a>(_state: &'a State, s: &'a Session) -> Element<'a, Message> {
             list = list.push(
                 row![
                     column![
-                        text(&job.chapter_name).size(14),
+                        ui::text(&job.chapter_name).size(14),
                         ui::muted(&job.manga_title).size(12),
-                        text(error).size(12).color(ui::look().danger),
+                        ui::text(error).size(12).color(ui::look().danger),
                     ]
                     .spacing(1)
                     .width(Length::Fill),

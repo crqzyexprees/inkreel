@@ -17,7 +17,7 @@ use std::{
 use iced::{
     Alignment, Element, Length, Task,
     futures::SinkExt,
-    widget::{button, column, container, text},
+    widget::{button, column, container},
     window,
 };
 use inkreel_core::{
@@ -448,8 +448,8 @@ fn x11_id(w: &dyn window::Window) -> Option<u64> {
 pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
     let body: Element<'a, Message> = match &state.error {
         None => column![
-            text(format!("Opening “{}”…", state.title)).size(18),
-            button(text("Close").size(14)).on_press(Message::Novel(Msg::Back)).style(ui::secondary),
+            ui::text(format!("Opening “{}”…", state.title)).size(18),
+            button(ui::text("Close").size(14)).on_press(Message::Novel(Msg::Back)).style(ui::secondary),
         ]
         .spacing(14)
         .align_x(Alignment::Center)
@@ -468,10 +468,10 @@ pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
             };
             ui::card(
                 column![
-                    text(headline).size(20),
+                    ui::text(headline).size(20),
                     ui::muted(format!("“{}”", state.title)),
-                    text(detail).size(14),
-                    button(text("Back").size(14)).on_press(Message::Novel(Msg::Back)).style(ui::primary),
+                    ui::text(detail).size(14),
+                    button(ui::text("Back").size(14)).on_press(Message::Novel(Msg::Back)).style(ui::primary),
                 ]
                 .spacing(12)
                 .max_width(640),

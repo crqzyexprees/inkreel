@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use iced::{
     Alignment, Element, Length, Task,
-    widget::{button, checkbox, column, container, pick_list, row, scrollable, space, text},
+    widget::{button, checkbox, column, container, pick_list, row, scrollable, space},
 };
 use inkreel_core::{ProfileStore, backup::RestoreReport};
 
@@ -397,7 +397,7 @@ fn novel_window<'a>() -> Element<'a, Message> {
     }
     column![
         checkbox(crate::novel::embed_wanted())
-            .label("Show EPUB novels inside the main window")
+            .font(ui::look().font).label("Show EPUB novels inside the main window")
             .on_toggle(|on| Message::Settings(Msg::NovelEmbed(on))),
         ui::muted(
             "Off: novels open in their own window. On: Inkreel runs through XWayland so the novel can sit inside its window \
@@ -416,10 +416,10 @@ fn today() -> String {
 pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> Element<'a, Message> {
     let reading = ui::card(
         column![
-            text("Reading").size(16),
+            ui::text("Reading").size(16),
             row![
                 ui::muted("Default Reading Mode").width(220),
-                pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Settings(Msg::Mode(m))).style(ui::select).text_size(14),
+                pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Settings(Msg::Mode(m))).style(ui::select).font(ui::look().font).text_size(14),
             ]
             .align_y(Alignment::Center),
             ui::muted("Each manga can override this from its page or inside the reader."),
@@ -430,16 +430,16 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
 
     let downloads = ui::card(
         column![
-            text("Downloads").size(16),
+            ui::text("Downloads").size(16),
             ui::muted(
                 "Chapters stream while you read. Download them from a manga's page to read offline. Downloads belong to this Profile only."
             ),
             checkbox(state.delete_after_read)
-                .label("Delete a downloaded chapter after reading it")
+                .font(ui::look().font).label("Delete a downloaded chapter after reading it")
                 .on_toggle(|on| Message::Settings(Msg::DeleteAfterRead(on))),
             row![
                 ui::muted(format!("{} chapters · {}", state.downloads.0, human_bytes(state.downloads.1))),
-                button(text("Open folder").size(13)).on_press(Message::Settings(Msg::OpenDownloads)).style(ui::ghost),
+                button(ui::text("Open folder").size(13)).on_press(Message::Settings(Msg::OpenDownloads)).style(ui::ghost),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -450,18 +450,18 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     let intervals: Vec<Interval> = INTERVAL_CHOICES.iter().map(|h| Interval(*h)).collect();
     let library = ui::card(
         column![
-            text("Library Update").size(16),
+            ui::text("Library Update").size(16),
             ui::muted("New chapters are checked when the app opens and when you ask. Nothing runs while Inkreel is closed."),
             row![
                 ui::muted("Also check").width(220),
-                pick_list(intervals, Some(state.interval), |i| Message::Settings(Msg::Interval(i))).style(ui::select).text_size(14),
+                pick_list(intervals, Some(state.interval), |i| Message::Settings(Msg::Interval(i))).style(ui::select).font(ui::look().font).text_size(14),
             ]
             .align_y(Alignment::Center),
         ]
         .spacing(10),
     );
 
-    let mut cats = column![text("Categories").size(16)].spacing(8);
+    let mut cats = column![ui::text("Categories").size(16)].spacing(8);
     if s.categories.len() > 1 {
         cats = cats.push(ui::muted("The Library shows category tabs in this order."));
     }
@@ -469,7 +469,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     for (i, c) in s.categories.iter().enumerate() {
         let id = c.id;
         let arrow = |label: &'static str, delta: i64, enabled: bool| {
-            button(text(label).size(13))
+            button(ui::text(label).size(13))
                 .on_press_maybe(enabled.then_some(Message::Settings(Msg::MoveCategory(id, delta))))
                 .style(ui::ghost)
         };
@@ -479,16 +479,16 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
                     .id(category_name_box())
                     .on_input(|v| Message::Settings(Msg::CategoryName(v)))
                     .on_submit(Message::Settings(Msg::SaveCategoryName)),
-                button(text("Save").size(13)).on_press(Message::Settings(Msg::SaveCategoryName)).style(ui::secondary),
-                button(text("Cancel").size(13)).on_press(Message::Settings(Msg::CancelCategoryName)).style(ui::ghost),
+                button(ui::text("Save").size(13)).on_press(Message::Settings(Msg::SaveCategoryName)).style(ui::secondary),
+                button(ui::text("Cancel").size(13)).on_press(Message::Settings(Msg::CancelCategoryName)).style(ui::ghost),
             ]
             .spacing(6),
             _ => row![
-                text(c.name.trim()).size(14).width(Length::Fill),
+                ui::text(c.name.trim()).size(14).width(Length::Fill),
                 arrow("↑", -1, i > 0),
                 arrow("↓", 1, i < last),
-                button(text("Rename").size(13)).on_press(Message::Settings(Msg::RenameCategory(id))).style(ui::ghost),
-                button(text("Delete").size(13)).on_press(Message::Settings(Msg::DeleteCategory(id))).style(ui::ghost),
+                button(ui::text("Rename").size(13)).on_press(Message::Settings(Msg::RenameCategory(id))).style(ui::ghost),
+                button(ui::text("Delete").size(13)).on_press(Message::Settings(Msg::DeleteCategory(id))).style(ui::ghost),
             ]
             .spacing(2),
         };
@@ -499,7 +499,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             ui::text_input("New category", &state.new_category)
                 .on_input(|v| Message::Settings(Msg::NewCategory(v)))
                 .on_submit(Message::Settings(Msg::AddCategory)),
-            button("Add").on_press(Message::Settings(Msg::AddCategory)).style(ui::secondary),
+            button(ui::text("Add")).on_press(Message::Settings(Msg::AddCategory)).style(ui::secondary),
         ]
         .spacing(8),
     );
@@ -507,13 +507,13 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     let busy = state.busy.is_some();
     let backup = ui::card(
         column![
-            text("Backups").size(16),
+            ui::text("Backups").size(16),
             ui::muted(
                 "Backups use Mihon's format and contain only this Profile's data. Restoring adds what's missing and never removes anything."
             ),
             row![
-                button("Create Backup…").on_press_maybe((!busy).then_some(Message::Settings(Msg::CreateBackup))).style(ui::primary),
-                button("Restore a Backup…").on_press_maybe((!busy).then_some(Message::Settings(Msg::RestoreBackup))).style(ui::secondary),
+                button(ui::text("Create Backup…")).on_press_maybe((!busy).then_some(Message::Settings(Msg::CreateBackup))).style(ui::primary),
+                button(ui::text("Restore a Backup…")).on_press_maybe((!busy).then_some(Message::Settings(Msg::RestoreBackup))).style(ui::secondary),
                 ui::muted(state.busy.unwrap_or("")),
             ]
             .spacing(10)
@@ -525,25 +525,25 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     let pin_row = if s.profile.has_pin {
         row![
             ui::text_input("New PIN", &state.new_pin).secure(true).on_input(|v| Message::Settings(Msg::NewPin(v))).width(160),
-            button("Change PIN").on_press(Message::Settings(Msg::SetPin)).style(ui::secondary),
-            button("Remove PIN").on_press(Message::Settings(Msg::RemovePin)).style(ui::ghost),
+            button(ui::text("Change PIN")).on_press(Message::Settings(Msg::SetPin)).style(ui::secondary),
+            button(ui::text("Remove PIN")).on_press(Message::Settings(Msg::RemovePin)).style(ui::ghost),
         ]
     } else {
         row![
             ui::text_input("PIN (4–6 digits)", &state.new_pin).secure(true).on_input(|v| Message::Settings(Msg::NewPin(v))).width(160),
-            button("Set PIN").on_press(Message::Settings(Msg::SetPin)).style(ui::secondary),
+            button(ui::text("Set PIN")).on_press(Message::Settings(Msg::SetPin)).style(ui::secondary),
         ]
     };
     let has_picture = app.avatars.contains_key(&s.profile.id);
     let mut picture = column![
-        button(text(if has_picture { "Change picture" } else { "Add picture" }).size(13))
+        button(ui::text(if has_picture { "Change picture" } else { "Add picture" }).size(13))
             .on_press_maybe(state.busy.is_none().then_some(Message::Settings(Msg::PickPicture)))
             .style(ui::secondary),
     ]
     .spacing(4)
     .align_x(Alignment::Center);
     if has_picture {
-        picture = picture.push(button(text("Remove").size(13)).on_press(Message::Settings(Msg::RemovePicture)).style(ui::ghost));
+        picture = picture.push(button(ui::text("Remove").size(13)).on_press(Message::Settings(Msg::RemovePicture)).style(ui::ghost));
     }
     let swatches = row((0..ui::AVATAR_COLORS.len() as i64).map(|c| -> Element<'a, Message> {
         let selected = c == s.profile.color;
@@ -560,7 +560,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     .spacing(8);
     let hidden = column![
         checkbox(s.profile.hidden)
-            .label("Hide this profile from the profile picker")
+            .font(ui::look().font).label("Hide this profile from the profile picker")
             .on_toggle_maybe(s.profile.has_pin.then_some(|on| Message::Settings(Msg::Hidden(on)))),
         ui::muted(if s.profile.has_pin {
             "To open a hidden profile, press Ctrl+Shift+N on the profile picker and type its PIN. \
@@ -572,13 +572,13 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     ]
     .spacing(6);
     let mut profile = column![
-        text("Your profile").size(16),
+        ui::text("Your profile").size(16),
         row![
             column![app.avatar(&s.profile, 88.0), picture].spacing(8).align_x(Alignment::Center),
             column![
                 row![
                     ui::text_input(&s.profile.name, &state.rename).on_input(|v| Message::Settings(Msg::Rename(v))).on_submit(Message::Settings(Msg::SaveName)).width(240),
-                    button("Rename").on_press(Message::Settings(Msg::SaveName)).style(ui::secondary),
+                    button(ui::text("Rename")).on_press(Message::Settings(Msg::SaveName)).style(ui::secondary),
                 ]
                 .spacing(8),
                 row![ui::muted("Colour").width(60), swatches].align_y(Alignment::Center),
@@ -594,12 +594,12 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     .spacing(14);
     if state.confirming_delete {
         let mut confirm = column![
-            text(format!(
+            ui::text(format!(
                 "Delete \"{}\"? This removes its Library, progress, history, Extensions and settings. Files in its Local Library are not touched.",
                 s.profile.name
             ))
             .size(14),
-            button("Create a Backup first…").on_press(Message::Settings(Msg::CreateBackup)).style(ui::secondary),
+            button(ui::text("Create a Backup first…")).on_press(Message::Settings(Msg::CreateBackup)).style(ui::secondary),
             ui::text_input("Type the Profile's name to confirm", &state.delete_confirm)
                 .on_input(|v| Message::Settings(Msg::DeleteConfirm(v))),
         ]
@@ -611,14 +611,14 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
         }
         confirm = confirm.push(
             row![
-                button("Delete Profile").on_press(Message::Settings(Msg::Delete)).style(ui::danger),
-                button("Cancel").on_press(Message::Settings(Msg::CancelDelete)).style(ui::ghost),
+                button(ui::text("Delete Profile")).on_press(Message::Settings(Msg::Delete)).style(ui::danger),
+                button(ui::text("Cancel")).on_press(Message::Settings(Msg::CancelDelete)).style(ui::ghost),
             ]
             .spacing(8),
         );
         profile = profile.push(confirm);
     } else {
-        profile = profile.push(button("Delete this Profile…").on_press(Message::Settings(Msg::AskDelete)).style(ui::ghost));
+        profile = profile.push(button(ui::text("Delete this Profile…")).on_press(Message::Settings(Msg::AskDelete)).style(ui::ghost));
     }
 
     scrollable(
@@ -631,9 +631,9 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             backup,
             ui::card(
                 column![
-                    text("App updates").size(16),
+                    ui::text("App updates").size(16),
                     checkbox(state.check_updates)
-                        .label("Check for a new Inkreel version when the app opens")
+                        .font(ui::look().font).label("Check for a new Inkreel version when the app opens")
                         .on_toggle(|on| Message::Settings(Msg::CheckUpdates(on))),
                     ui::muted("Only shows a notice with a download link. Nothing is installed automatically."),
                 ]

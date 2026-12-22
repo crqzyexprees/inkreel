@@ -3,7 +3,7 @@
 use iced::{
     Alignment, Element, Length, Task,
     widget::{
-        button, checkbox, column, container, grid, image, mouse_area, pick_list, row, scrollable, sensor, space, text,
+        button, checkbox, column, container, grid, image, mouse_area, pick_list, row, scrollable, sensor, space,
     },
 };
 use inkreel_core::{library::MangaDetails, saved_search::SavedSearch};
@@ -307,7 +307,7 @@ pub fn source_icon<'a>(s: &'a Session, url: &str, name: &str, size: f32) -> Elem
     let key = icon_key(url);
     let inner: Element<'a, Message> = match s.cover(key) {
         Some(CoverState::Ready(h, _)) => image(h.clone()).width(size).height(size).border_radius(size * 0.22).into(),
-        _ => container(text(name.chars().next().unwrap_or('?').to_uppercase().to_string()).size(size * 0.45).font(ui::SEMIBOLD))
+        _ => container(ui::text(name.chars().next().unwrap_or('?').to_uppercase().to_string()).size(size * 0.45).font(ui::look().semibold))
             .width(size)
             .height(size)
             .align_x(Alignment::Center)
@@ -664,7 +664,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         };
         return column![
             ui::empty_state("No Sources", msg),
-            container(button("Go to Extensions").on_press(Message::Nav(Tab::Extensions)).style(ui::primary))
+            container(button(ui::text("Go to Extensions")).on_press(Message::Nav(Tab::Extensions)).style(ui::primary))
                 .width(Length::Fill)
                 .align_x(Alignment::Center)
                 .padding(20),
@@ -688,7 +688,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         if variants.len() > 1 {
             for v in variants.iter().take(8) {
                 chips = chips.push(
-                    button(text(if is_multi(&v.lang) { "All".to_owned() } else { v.lang.to_uppercase() }).size(11))
+                    button(ui::text(if is_multi(&v.lang) { "All".to_owned() } else { v.lang.to_uppercase() }).size(11))
                         .on_press(Message::Browse(Msg::PickSource(v.id)))
                         .padding([2, 8])
                         .style(ui::chip(false)),
@@ -700,7 +700,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         } else if chosen.is_empty() || is_multi(&main.lang) {
             chips = chips.push(ui::muted(lang_name(&main.lang)).size(12));
         }
-        let mut name_row = row![text(&main.name).size(16)].spacing(8).align_y(Alignment::Center);
+        let mut name_row = row![ui::text(&main.name).size(16)].spacing(8).align_y(Alignment::Center);
         if variants.iter().any(|v| v.is_nsfw()) {
             name_row = name_row.push(ui::badge("18+".into()));
         }
@@ -736,7 +736,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
             .on_submit(Message::Browse(Msg::GlobalSearch))
             .size(16)
             .padding([9, 14]),
-        button("Search all").on_press(Message::Browse(Msg::GlobalSearch)).style(ui::primary),
+        button(ui::text("Search all")).on_press(Message::Browse(Msg::GlobalSearch)).style(ui::primary),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -746,10 +746,10 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
             let found = g.rows.iter().filter(|r| matches!(&r.status, crate::screens::search::Status::Done(m) if !m.is_empty())).count();
             column![
                 row![
-                    text(format!("Results for “{}”", g.query)).size(18),
+                    ui::text(format!("Results for “{}”", g.query)).size(18),
                     ui::muted(if waiting > 0 { format!("{found} Sources with matches · {waiting} still searching") } else { format!("{found} of {} Sources have matches", g.rows.len()) }),
                     space().width(Length::Fill),
-                    button("× Back to Sources").on_press(Message::Browse(Msg::CloseGlobal)).style(ui::ghost),
+                    button(ui::text("× Back to Sources")).on_press(Message::Browse(Msg::CloseGlobal)).style(ui::ghost),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
@@ -767,7 +767,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
                 ui::section_title(if state.global.is_some() { "Search" } else { "Sources" }),
                 space().width(Length::Fill),
                 pick_list(choices, Some(LangChoice(s.source_lang.clone())), |l| Message::Browse(Msg::Lang(l)))
-                    .style(ui::select)
+                    .style(ui::select).font(ui::look().font)
                     .text_size(14),
                 ui::text_input("Filter Sources", &state.filter).on_input(|v| Message::Browse(Msg::Filter(v))).width(240)
             ]
@@ -789,7 +789,7 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
     let src = s.sources.iter().find(|x| x.id == source);
     let supports_latest = src.is_some_and(|x| x.supports_latest);
     let tab = |label: &'static str, l: Listing| {
-        let b = button(text(label).size(14)).on_press(Message::Browse(Msg::Listing(l))).padding([5, 12]);
+        let b = button(ui::text(label).size(14)).on_press(Message::Browse(Msg::Listing(l))).padding([5, 12]);
         if state.listing == l { b.style(ui::primary) } else { b.style(ui::ghost) }
     };
     let mut tabs = row![tab("Popular", Listing::Popular)].spacing(4).align_y(Alignment::Center);
@@ -799,12 +799,12 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
     let active = state.filters.as_ref().map_or(0, FilterList::active);
     if state.listing == Listing::Search && (state.results.len() + usize::from(state.loading)) > 0 {
         let label = results_label(state);
-        tabs = tabs.push(button(text(label).size(14)).on_press(Message::Browse(Msg::ApplyFilters)).padding([5, 12]).style(ui::primary));
+        tabs = tabs.push(button(ui::text(label).size(14)).on_press(Message::Browse(Msg::ApplyFilters)).padding([5, 12]).style(ui::primary));
     }
     let mut toolbar = row![
-        button("← Sources").on_press(Message::Browse(Msg::Sources)).style(ui::ghost),
+        button(ui::text("← Sources")).on_press(Message::Browse(Msg::Sources)).style(ui::ghost),
         src.map_or_else(|| Element::from(space().width(0)), |x| source_icon(s, &x.icon_url, &x.name, 30.0)),
-        text(src.map(|x| x.name.as_str()).unwrap_or("Source")).size(18),
+        ui::text(src.map(|x| x.name.as_str()).unwrap_or("Source")).size(18),
         ui::muted(src.map(|x| lang_name(&x.lang)).unwrap_or_default()),
         tabs,
         space().width(Length::Fill),
@@ -813,14 +813,14 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
             .on_input(|v| Message::Browse(Msg::Query(v)))
             .on_submit(Message::Browse(Msg::Search))
             .width(260),
-        button("Search").on_press(Message::Browse(Msg::Search)).style(ui::secondary),
+        button(ui::text("Search")).on_press(Message::Browse(Msg::Search)).style(ui::secondary),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
     if state.filters.is_some() {
         let label = if active > 0 { format!("Filters · {active}") } else { "Filters".to_owned() };
         toolbar = toolbar.push(
-            button(text(label).size(14))
+            button(ui::text(label).size(14))
                 .on_press(Message::Browse(Msg::ToggleFilters))
                 .padding([6, 14])
                 .style(ui::chip(state.filters_open || active > 0)),
@@ -880,8 +880,8 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
 /// The ⚙ button that opens a Source's settings.
 fn settings_button<'a>(source: i64) -> Element<'a, Message> {
     iced::widget::tooltip(
-        button(text("⚙").size(18)).on_press(Message::Browse(Msg::Settings(source))).padding([4, 10]).style(ui::ghost),
-        container(text("Source settings").size(13)).padding([4, 8]).style(ui::surface),
+        button(ui::text("⚙").size(18)).on_press(Message::Browse(Msg::Settings(source))).padding([4, 10]).style(ui::ghost),
+        container(ui::text("Source settings").size(13)).padding([4, 8]).style(ui::surface),
         iced::widget::tooltip::Position::Bottom,
     )
     .into()
@@ -891,14 +891,14 @@ fn settings_button<'a>(source: i64) -> Element<'a, Message> {
 fn filter_panel<'a>(state: &'a State, list: &'a FilterList) -> Element<'a, Message> {
     let active = list.active();
     let head = row![
-        text("Filters").size(17).font(ui::SEMIBOLD),
+        ui::text("Filters").size(17).font(ui::look().semibold),
         ui::muted(if active > 0 { format!("{active} set") } else { String::new() }),
         space().width(Length::Fill),
-        button(text("Reset").size(13)).on_press(Message::Browse(Msg::ResetFilters)).style(ui::ghost),
-        button(text("Save").size(13))
+        button(ui::text("Reset").size(13)).on_press(Message::Browse(Msg::ResetFilters)).style(ui::ghost),
+        button(ui::text("Save").size(13))
             .on_press_maybe(can_save(state).then_some(Message::Browse(Msg::SaveSearch)))
             .style(ui::secondary),
-        button(text("Apply").size(13)).on_press(Message::Browse(Msg::ApplyFilters)).style(ui::primary),
+        button(ui::text("Apply").size(13)).on_press(Message::Browse(Msg::ApplyFilters)).style(ui::primary),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -943,10 +943,10 @@ fn saved_section(state: &State) -> Element<'_, Message> {
                     .id(saved_name_box())
                     .on_input(move |v| msg(Msg::SavedName(v)))
                     .on_submit(msg(Msg::SubmitSavedName)),
-                button(text("Save").size(13))
+                button(ui::text("Save").size(13))
                     .on_press_maybe((target.is_some() || can_save(state)).then_some(msg(Msg::SubmitSavedName)))
                     .style(ui::primary),
-                button(text("Cancel").size(13)).on_press(msg(Msg::CancelSaved)).style(ui::ghost),
+                button(ui::text("Cancel").size(13)).on_press(msg(Msg::CancelSaved)).style(ui::ghost),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -958,9 +958,9 @@ fn saved_section(state: &State) -> Element<'_, Message> {
         };
         col = col.push(
             row![
-                text(question).size(13).width(Length::Fill),
-                button(text(action).size(13)).on_press(msg(Msg::ConfirmSaved)).style(ui::primary),
-                button(text("Cancel").size(13)).on_press(msg(Msg::CancelSaved)).style(ui::ghost),
+                ui::text(question).size(13).width(Length::Fill),
+                button(ui::text(action).size(13)).on_press(msg(Msg::ConfirmSaved)).style(ui::primary),
+                button(ui::text("Cancel").size(13)).on_press(msg(Msg::CancelSaved)).style(ui::ghost),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -970,7 +970,7 @@ fn saved_section(state: &State) -> Element<'_, Message> {
         let chips = state.saved.iter().map(|x| {
             let current = state.active_saved.as_deref() == Some(x.name.as_str()) || state.saved_menu == Some(x.id);
             mouse_area(
-                button(text(&x.name).size(13))
+                button(ui::text(&x.name).size(13))
                     .on_press(msg(Msg::RunSaved(x.id)))
                     .padding([4, 10])
                     .style(ui::chip(current)),
@@ -988,9 +988,9 @@ fn saved_section(state: &State) -> Element<'_, Message> {
         col = col.push(
             row![
                 ui::muted(name_of(id)).width(Length::Fill),
-                button(text("Rename").size(13)).on_press(msg(Msg::RenameSaved(id))).style(ui::ghost),
-                button(text("Delete").size(13)).on_press(msg(Msg::AskDeleteSaved(id))).style(ui::ghost),
-                button(text("Close").size(13)).on_press(msg(Msg::CancelSaved)).style(ui::ghost),
+                button(ui::text("Rename").size(13)).on_press(msg(Msg::RenameSaved(id))).style(ui::ghost),
+                button(ui::text("Delete").size(13)).on_press(msg(Msg::AskDeleteSaved(id))).style(ui::ghost),
+                button(ui::text("Close").size(13)).on_press(msg(Msg::CancelSaved)).style(ui::ghost),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
@@ -1006,10 +1006,10 @@ fn filter_view<'a>(state: &'a State, f: &'a Filter, pos: (usize, Option<usize>))
     let set = move |input: FilterInput| Message::Browse(Msg::SetFilter(pos, input));
     match f {
         Filter::Header(name) if name.trim().is_empty() => space().height(0).into(),
-        Filter::Header(name) => text(name).size(13).color(ui::look().text_dim).font(ui::SEMIBOLD).into(),
+        Filter::Header(name) => ui::text(name).size(13).color(ui::look().text_dim).font(ui::look().semibold).into(),
         Filter::Separator => iced::widget::rule::horizontal(1).into(),
         Filter::CheckBox { name, state } => {
-            checkbox(*state).label(name).on_toggle(move |v| set(FilterInput::Check(v))).text_size(14).into()
+            checkbox(*state).font(ui::look().font).label(name).on_toggle(move |v| set(FilterInput::Check(v))).text_size(14).into()
         }
         Filter::TriState { name, state } => tri_chip(name, *state, set(FilterInput::CycleTri)),
         Filter::Text { name, state } => column![
@@ -1024,8 +1024,8 @@ fn filter_view<'a>(state: &'a State, f: &'a Filter, pos: (usize, Option<usize>))
             let choices: Vec<Indexed> = values.iter().enumerate().map(|(i, v)| Indexed(i, v.clone())).collect();
             let chosen = choices.get(*state).cloned();
             row![
-                text(name).size(14).width(Length::Fill),
-                pick_list(choices, chosen, move |c: Indexed| set(FilterInput::Select(c.0))).style(ui::select).text_size(13),
+                ui::text(name).size(14).width(Length::Fill),
+                pick_list(choices, chosen, move |c: Indexed| set(FilterInput::Select(c.0))).style(ui::select).font(ui::look().font).text_size(13),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
@@ -1041,7 +1041,7 @@ fn filter_view<'a>(state: &'a State, f: &'a Filter, pos: (usize, Option<usize>))
                     None => "",
                 };
                 c = c.push(
-                    button(row![text(v).size(14).width(Length::Fill), text(arrow).size(14)])
+                    button(row![ui::text(v).size(14).width(Length::Fill), ui::text(arrow).size(14)])
                         .on_press(set(FilterInput::Sort(i)))
                         .width(Length::Fill)
                         .padding([4, 10])
@@ -1063,9 +1063,9 @@ fn filter_view<'a>(state: &'a State, f: &'a Filter, pos: (usize, Option<usize>))
                 .count();
             let head = button(
                 row![
-                    text(name).size(14).font(ui::SEMIBOLD).width(Length::Fill),
+                    ui::text(name).size(14).font(ui::look().semibold).width(Length::Fill),
                     ui::muted(if set_count > 0 { format!("{set_count} selected") } else { String::new() }),
-                    text(if open { "▾" } else { "▸" }).size(14),
+                    ui::text(if open { "▾" } else { "▸" }).size(14),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -1084,7 +1084,7 @@ fn filter_view<'a>(state: &'a State, f: &'a Filter, pos: (usize, Option<usize>))
                     let set = move |input: FilterInput| Message::Browse(Msg::SetFilter((i, Some(j)), input));
                     match c {
                         Filter::CheckBox { name, state } => {
-                            button(text(if *state { format!("✓ {name}") } else { name.clone() }).size(13))
+                            button(ui::text(if *state { format!("✓ {name}") } else { name.clone() }).size(13))
                                 .on_press(set(FilterInput::Check(!state)))
                                 .padding([4, 10])
                                 .style(ui::chip(*state))
@@ -1108,9 +1108,9 @@ fn filter_view<'a>(state: &'a State, f: &'a Filter, pos: (usize, Option<usize>))
 /// An include/exclude chip: plain = ignored, ✓ = include, ✕ = exclude (click to cycle).
 fn tri_chip<'a>(name: &'a str, state: TriState, msg: Message) -> Element<'a, Message> {
     let b = match state {
-        TriState::Ignore => button(text(name).size(13)).style(ui::chip(false)),
-        TriState::Include => button(text(format!("✓ {name}")).size(13)).style(ui::chip(true)),
-        TriState::Exclude => button(text(format!("✕ {name}")).size(13)).style(ui::chip_excluded),
+        TriState::Ignore => button(ui::text(name).size(13)).style(ui::chip(false)),
+        TriState::Include => button(ui::text(format!("✓ {name}")).size(13)).style(ui::chip(true)),
+        TriState::Exclude => button(ui::text(format!("✕ {name}")).size(13)).style(ui::chip_excluded),
     };
     b.on_press(msg).padding([4, 10]).into()
 }

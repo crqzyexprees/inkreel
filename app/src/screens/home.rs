@@ -128,7 +128,7 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
 fn section<'a>(title: &'a str, more: Option<Tab>, body: Element<'a, Message>) -> Element<'a, Message> {
     let mut head = row![ui::section_title(title), space().width(Length::Fill)].align_y(Alignment::Center);
     if let Some(tab) = more {
-        head = head.push(button(text("See all  →").size(13)).on_press(Message::Nav(tab)).style(ui::ghost).padding([4, 10]));
+        head = head.push(button(ui::text("See all  →").size(13)).on_press(Message::Nav(tab)).style(ui::ghost).padding([4, 10]));
     }
     column![head, body].spacing(14).into()
 }
@@ -163,7 +163,7 @@ fn resume_card<'a>(s: &'a Session, fx: &'a crate::fx::Fx, r: &'a Resume) -> Elem
         row![
             ui::muted(format!("{} of {} chapters", r.read, r.total)).size(12),
             space().width(Length::Fill),
-            container(text("Resume").size(13)).padding([6, 14]).style(|_| iced::widget::container::Style {
+            container(ui::text("Resume").size(13)).padding([6, 14]).style(|_| iced::widget::container::Style {
                 background: Some(ui::look().accent.into()),
                 text_color: Some(iced::Color::WHITE),
                 border: iced::Border { radius: 999.0.into(), ..Default::default() },
@@ -266,10 +266,10 @@ fn welcome<'a>(_s: &'a Session) -> Element<'a, Message> {
     let step = |title: &'a str, body: &'a str, label: &'a str, msg: Message| -> Element<'a, Message> {
         container(
             column![
-                text(title).size(17).font(ui::SEMIBOLD),
+                ui::text(title).size(17).font(ui::look().semibold),
                 ui::muted(body),
                 space().height(Length::Fill),
-                button(text(label).size(14)).on_press(msg).style(ui::primary).padding([8, 16]),
+                button(ui::text(label).size(14)).on_press(msg).style(ui::primary).padding([8, 16]),
             ]
             .spacing(8),
         )
