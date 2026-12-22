@@ -366,6 +366,7 @@ impl App {
                 let id = s.profile.id;
                 let runner = s.runner.clone();
                 self.session = None;
+                ui::set_theme(crate::appearance::picker_theme(&self.profiles));
                 self.screen = Screen::Profiles(crate::screens::profiles::State::new(&self.profiles));
                 // Stop this Profile's runner before removing its folder.
                 return Task::perform(
@@ -621,8 +622,26 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
         profile = profile.push(button(ui::text("Delete this Profile…")).on_press(Message::Settings(Msg::AskDelete)).style(ui::ghost));
     }
 
+    let themes = row(ui::ThemeKind::ALL.map(|k| -> Element<'a, Message> {
+        button(ui::text(k.label()).size(14))
+            .on_press(Message::SetTheme(k))
+            .padding([6, 16])
+            .style(ui::chip(k == ui::theme_kind()))
+            .into()
+    }))
+    .spacing(8);
+    let appearance = ui::card(
+        column![
+            ui::text("Appearance").size(16),
+            row![ui::muted("Theme").width(220), themes].align_y(Alignment::Center),
+            ui::muted("Book: paper, ink and a book typeface. Each Profile keeps its own."),
+        ]
+        .spacing(10),
+    );
+
     scrollable(
         column![
+            appearance,
             ui::card(profile),
             reading,
             downloads,

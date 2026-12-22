@@ -368,14 +368,17 @@ impl App {
                 let Some(id) = self.window_id else { return iced::exit() };
                 Task::done(Message::CloseRequested(id))
             }
+            // `create <name> [<backup path> | pin=<digits>]`
             "create" => {
-                let (name, backup) = match arg.split_once(' ') {
-                    Some((n, b)) => (n.to_owned(), Some(PathBuf::from(b.trim()))),
+                let (name, rest) = match arg.split_once(' ') {
+                    Some((n, r)) => (n.to_owned(), Some(r.trim())),
                     None => (arg.clone(), None),
                 };
+                let pin = rest.and_then(|r| r.strip_prefix("pin=")).unwrap_or_default().to_owned();
+                let backup = rest.filter(|r| !r.starts_with("pin=")).map(PathBuf::from);
                 self.screen = Screen::Profiles(profiles::State::Create {
                     name,
-                    pin: String::new(),
+                    pin,
                     backup,
                     error: None,
                     busy: false,
@@ -390,6 +393,10 @@ impl App {
                 }
             }
             "switch" => Task::done(Message::SwitchProfile),
+            // Hide the open Profile (needs a PIN; Settings must be open).
+            "hide" => Task::done(Message::Settings(crate::screens::settings::Msg::Hidden(true))),
+            // `theme dark|book`: what Settings → Appearance → Theme does.
+            "theme" => Task::done(Message::SetTheme(crate::ui::ThemeKind::from_key(&arg))),
             // Answer "Use your phone's source settings?" (after `create <name> <backup>`).
             "phone-settings" => {
                 if !matches!(&self.screen, Screen::Profiles(profiles::State::PhoneSettings { .. })) {

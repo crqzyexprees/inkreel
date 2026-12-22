@@ -2,6 +2,7 @@
 
 mod app;
 mod app_update;
+mod appearance;
 mod autopilot;
 mod books;
 mod covers;

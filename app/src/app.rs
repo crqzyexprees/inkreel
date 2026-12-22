@@ -204,6 +204,8 @@ pub enum Message {
     DismissToast,
     Nav(Tab),
     SwitchProfile,
+    /// The app's theme, for the open Profile (Settings → Appearance).
+    SetTheme(ui::ThemeKind),
     RunnerStarted(Result<Vec<SourceInfo>, String>),
     RunnerStopped,
     WantCover(CoverKey),
@@ -248,6 +250,7 @@ impl Message {
             Message::DismissToast => "DismissToast",
             Message::Nav(_) => "Nav",
             Message::SwitchProfile => "SwitchProfile",
+            Message::SetTheme(_) => "SetTheme",
             Message::RunnerStarted(_) => "RunnerStarted",
             Message::RunnerStopped => "RunnerStopped",
             Message::WantCover(_) => "WantCover",
@@ -284,6 +287,7 @@ impl App {
     pub fn new() -> (Self, Task<Message>) {
         let data = DataDir::default_location();
         let profiles = Profiles::open(data.clone()).expect("could not open Inkreel's data folder");
+        ui::set_theme(crate::appearance::picker_theme(&profiles));
         let screen = Screen::Profiles(profiles::State::new(&profiles));
         let app = Self {
             data,
@@ -442,6 +446,9 @@ impl App {
                 return Task::none();
             }
         };
+        let theme = crate::appearance::profile_theme(&store);
+        ui::set_theme(theme);
+        crate::appearance::remember_for_picker(&self.profiles, &profile, theme);
         let pages = store.covers_dir().parent().map(|p| p.join("pages"));
         let browse_covers = store.covers_dir().join("browse");
         std::thread::spawn(move || {
@@ -566,6 +573,8 @@ impl App {
                 // A hidden Profile locks when you leave it: no "Back" for the next person to press.
                 if let Some(s) = self.session.take_if(|s| s.profile.hidden) {
                     self.screen = picker;
+                    // Its theme goes with it: the picker shows the last visible Profile's.
+                    ui::set_theme(crate::appearance::picker_theme(&self.profiles));
                     self.profiles_return = None;
                     let runner = s.runner.clone();
                     return Task::perform(async move { runner.stop().await }, |_| Message::RunnerStopped);
@@ -573,6 +582,15 @@ impl App {
                 // Keep this Profile open underneath, so "Back" returns to exactly where it was.
                 self.profiles_return = Some(Box::new(std::mem::replace(&mut self.screen, picker)));
                 self.refresh_avatars();
+                Task::none()
+            }
+            Message::SetTheme(kind) => {
+                ui::set_theme(kind);
+                let Some(s) = &self.session else { return Task::none() };
+                crate::appearance::remember_for_picker(&self.profiles, &s.profile, kind);
+                if let Err(e) = crate::appearance::save_profile_theme(&s.store, kind) {
+                    self.error(e.to_string());
+                }
                 Task::none()
             }
             Message::RunnerStarted(result) => {
