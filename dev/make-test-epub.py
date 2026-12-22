@@ -6,7 +6,8 @@
 Three chapters of generated filler text (nothing copyrighted): a plain one (with a centred scene
 break and a right-aligned signature the publisher set), one with a very long title (for the running
 head), and a vertical Japanese one with ruby. With --page-list the book also
-has printed page numbers (a page-list in nav.xhtml and page breaks every 6 paragraphs).
+has printed page numbers (a page-list in nav.xhtml and page breaks every 6 paragraphs) and,
+before the chapters, a title page with no printed number (front matter, where it opens).
 """
 
 import random
@@ -84,6 +85,18 @@ def main():
         pages += [(f"ch{n}.xhtml#p{k}", k) for k in range(start + 1, page_no + 1)]
 
     toc = "\n".join(f'<li><a href="{f}">{t}</a></li>' for f, t, _ in docs)
+    if page_list:
+        title_page = """<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
+<head><meta charset="utf-8"/><title>Book Look Test</title></head>
+<body epub:type="frontmatter">
+<h1 style="text-align: center">Book Look Test</h1>
+<p style="text-align: center">A test book of generated filler text.</p>
+</body>
+</html>
+"""
+        docs.insert(0, ("title.xhtml", "Book Look Test", title_page))
     page_nav = ""
     if page_list:
         items = "\n".join(f'<li><a href="{href}">{k}</a></li>' for href, k in pages)

@@ -89,16 +89,12 @@ function markBase(doc) {
     html.setAttribute('data-ink-base', '')
 }
 
-// Mark vertical documents (Book leaves their alignment alone), and give documents with no language
-// the book's, so hyphenation knows the language.
+// Mark vertical documents (Book leaves their alignment alone). Hyphenation's language needs nothing
+// here: foliate gives documents with no language the book's on load.
 function markDoc(doc) {
     const html = doc.documentElement
     if (doc.body && doc.defaultView.getComputedStyle(doc.body).writingMode.startsWith('vertical'))
         html.setAttribute('data-ink-vertical', '')
-    const lang = [].concat(view?.book?.metadata?.language ?? [])[0]
-    if (typeof lang === 'string' && lang && !html.getAttribute('lang')
-        && !html.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang'))
-        html.setAttribute('lang', lang)
     // Before Book's justify rule can apply (it needs data-ink-justify), keep the paragraphs the
     // publisher centred or aligned to the end as they are.
     if (!html.hasAttribute('data-ink-justify')) {
@@ -143,8 +139,9 @@ function applySettings() {
 
 const bookPages = () => settings?.theme === 'book' && paged()
 
-// Book in Pages: the book lies on the desk, one or two pages wide by foliate's own rule (a landscape
-// area wider than one column). Elsewhere it fills the stage.
+// Book in Pages: the book lies on the desk (24 px of desk around it, 48 px of page margin beside each
+// column), one or two pages wide by foliate's own rule: two when the sheet itself would be landscape
+// and wider than one column. Elsewhere it fills the stage.
 function layoutBook() {
     const book = $('#book')
     const r = view?.renderer
@@ -152,7 +149,8 @@ function layoutBook() {
     const stage = $('#stage')
     if (bookPages()) {
         const inline = parseFloat((MARGINS[settings.margins] ?? MARGINS.normal).inline)
-        const columns = stage.clientWidth > stage.clientHeight && stage.clientWidth > inline ? 2 : 1
+        const twoWide = Math.min(stage.clientWidth - 48, 2 * (inline + 96))
+        const columns = twoWide > stage.clientHeight - 48 && stage.clientWidth > inline ? 2 : 1
         r.setAttribute('max-column-count', columns)
         book.classList.add('pages')
         book.style.width = `${Math.max(0, Math.min(stage.clientWidth - 48, columns * (inline + 96)))}px`
@@ -194,15 +192,34 @@ function markPages() {
     })
     const n = vertical ? 1 : feet.length
     const printed = on ? printedLabel(r) : null
+    // A book with printed numbers shows only those, so none on its front matter, as in print.
+    const counted = on && !view?.book?.pageList?.length && r.pages > 2
+    const total = counted ? textPages(r, doc, n) : 0
     feet.forEach((f, i) => {
         let text = ''
+        const page = (r.page - 1) * n + i + 1
         if (printed != null) text = i === 0 ? String(printed) : ''
-        else if (on && i < n && r.pages > 2) text = `${(r.page - 1) * n + i + 1} / ${(r.pages - 2) * n}`
+        else if (counted && i < n && page <= total) text = `${page} / ${total}`
         f.textContent = text
         f.style.fontFamily = on ? 'serif' : ''
         f.style.textAlign = on ? (n > 1 && i === 0 ? 'start' : 'end') : ''
         oneCell(f, i)
     })
+}
+
+// Pages of the current section that hold text. Foliate counts whole screens, so on two facing pages
+// a chapter's last screen can end on a blank page; this measures the text as foliate does (the far
+// edge of the body's contents), in pages, and only ever drops blank pages from the last screen.
+function textPages(r, doc, n) {
+    const screens = r.pages - 2
+    if (n < 2 || !doc?.body) return screens * n
+    const range = doc.createRange()
+    range.selectNodeContents(doc.body)
+    const root = doc.documentElement.getBoundingClientRect()
+    const text = range.getBoundingClientRect()
+    const end = r.getAttribute('dir') === 'rtl' ? root.right - text.left : text.right - root.left
+    const pages = Math.ceil((end - 1) / (r.size / n))
+    return Math.min(screens * n, Math.max((screens - 1) * n + 1, pages))
 }
 
 // The book's printed page number where the screen starts (foliate's own pageItem is the page at the
@@ -450,6 +467,25 @@ async function devAction(action) {
     const body = doc?.body && doc.defaultView.getComputedStyle(doc.body)
     const p = doc?.querySelector('p')
     const para = p && doc.defaultView.getComputedStyle(p)
+    // Which of the screen's pages have text on them, from each text line's own box (LTR only).
+    const pageHasText = () => {
+        if (!r?.feet?.length || !doc?.body || r.scrolled) return null
+        const n = r.feet.length
+        const pitch = r.size / n
+        const left = doc.documentElement.getBoundingClientRect().left
+        const rects = []
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+        for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+            if (!t.data.trim()) continue
+            const range = doc.createRange()
+            range.selectNodeContents(t)
+            rects.push(...[...range.getClientRects()].filter(x => x.width > 0))
+        }
+        return Array.from({ length: n }, (_, i) => {
+            const a = ((r.page - 1) * n + i) * pitch
+            return rects.some(x => x.right - left > a + 1 && x.left - left < a + pitch - 1)
+        })
+    }
     return JSON.stringify({
         animated: r?.hasAttribute('animated') ?? false,
         columns: r?.heads?.length ?? 0,
@@ -457,7 +493,10 @@ async function devAction(action) {
         feet: r?.feet?.map(f => f.textContent),
         spread: $('#book')?.classList.contains('spread') ?? false,
         bookWidth: $('#book')?.clientWidth,
+        bookHeight: $('#book')?.clientHeight,
         stageWidth: $('#stage').clientWidth,
+        pages: r && !r.scrolled ? `${r.page}/${r.pages}` : null,
+        pageHasText: pageHasText(),
         bodyAlign: para?.textAlign,
         sceneAlign: doc && doc.querySelector('p.scene') && doc.defaultView.getComputedStyle(doc.querySelector('p.scene')).textAlign,
         attribAlign: doc && doc.querySelector('p.attrib') && doc.defaultView.getComputedStyle(doc.querySelector('p.attrib')).textAlign,
