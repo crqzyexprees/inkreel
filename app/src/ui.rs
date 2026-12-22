@@ -81,6 +81,10 @@ pub struct Look {
     pub radius: f32,
     pub card_radius: f32,
     pub cover_radius: f32,
+    /// How far a cover sits inside its frame, so the frame shows as a page edge (0 = none).
+    pub cover_edge: f32,
+    /// The active top-bar tab: a ribbon underline only (true), or a pill with an underline.
+    pub ribbon: bool,
     /// Text: regular, for headings and labels, for emphasis.
     pub font: Font,
     pub semibold: Font,
@@ -115,6 +119,8 @@ pub const DARK: Look = Look {
     radius: 10.0,
     card_radius: 14.0,
     cover_radius: 12.0,
+    cover_edge: 0.0,
+    ribbon: false,
     font: Font::DEFAULT,
     semibold: Font { weight: Weight::Semibold, ..Font::DEFAULT },
     bold: Font { weight: Weight::Bold, ..Font::DEFAULT },
@@ -145,6 +151,8 @@ pub const BOOK: Look = Look {
     radius: 4.0,
     card_radius: 6.0,
     cover_radius: 4.0,
+    cover_edge: 1.0,
+    ribbon: true,
     font: LITERATA,
     semibold: Font { weight: Weight::Semibold, ..LITERATA },
     bold: Font { weight: Weight::Bold, ..LITERATA },
@@ -234,7 +242,9 @@ pub fn primary(_: &Theme, status: button::Status) -> button::Style {
             ..button_base(Some(shade(look().accent, 0.06)), Color::WHITE, Color::TRANSPARENT)
         },
         button::Status::Pressed => button_base(Some(look().accent.scale_alpha(0.85)), Color::WHITE, Color::TRANSPARENT),
-        button::Status::Disabled => button_base(Some(look().accent.scale_alpha(0.3)), Color::WHITE.scale_alpha(0.5), Color::TRANSPARENT),
+        // White on faded accent only reads on a dark page; on paper a disabled button goes quiet.
+        button::Status::Disabled if look().dark => button_base(Some(look().accent.scale_alpha(0.3)), Color::WHITE.scale_alpha(0.5), Color::TRANSPARENT),
+        button::Status::Disabled => button_base(Some(look().surface_hi), look().text_dim, look().border),
     }
 }
 

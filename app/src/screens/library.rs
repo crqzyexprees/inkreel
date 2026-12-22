@@ -439,8 +439,9 @@ pub fn cover_image<'a>(state: Option<&CoverState>, title: &str, zoom: f32) -> El
                     .height(Length::Fill)
                     .opacity(opacity)
                     .scale(zoom)
-                    .border_radius(12.0),
+                    .border_radius(ui::look().cover_radius - ui::look().cover_edge),
             )
+            .padding(ui::look().cover_edge)
             .style(frame(hovered))
             .clip(true)
             .into()

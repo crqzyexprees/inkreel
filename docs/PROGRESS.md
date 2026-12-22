@@ -1,6 +1,6 @@
 # Inkreel — build progress
 
-Last updated: 2026-12-21 (saved searches, novel Book look). Goal: v1 shipped; next: gaps, Windows (see `GLOSSARY.md` and `docs/adr/` for the design).
+Last updated: 2026-12-21 (saved searches, novel Book look, app Book theme). Goal: v1 shipped; next: gaps, Windows (see `GLOSSARY.md` and `docs/adr/` for the design).
 
 ## Done ✅
 
@@ -79,6 +79,11 @@ Last updated: 2026-12-21 (saved searches, novel Book look). Goal: v1 shipped; ne
 - Autopilot: `waitfor novel`, `novel <action>`, `novel-shot <png>` (WebKit snapshot), `novel-close`. Novel actions added 2026-12-21: `size:WxH` (resize the pop-out window), `keys:K1,K2,…` (60 ms apart); the info line gains columns, heads, feet, spread, widths, book height, `pages` (foliate's screen/screens), `pageHasText` (per page on the screen, from each text line's box), animated, text alignment and background. Test book: `python3 -I dev/make-test-epub.py out.epub [--page-list]` (with `--page-list` it also opens on a title page with no printed number).
 
 **Source settings** (2026-12-01): ⚙ on Browse Source rows, in a Source's toolbar and on installed Extensions opens `screens/source_settings.rs`: the Source's own settings (switch, checkbox, text, list, multi-select) through `Client::source_preferences` / `set_source_preference` (`crates/runner/src/source_config.rs`). Stored by the runner in `profiles/<id>/runner/settings/source_<id>.xml`, so per Profile and kept across restarts. Verified: MangaDex "Filter original languages = Korean" changed Popular, and still applied after `restart-runner`.
+
+**App theme: Dark / Book** (2026-12-21): Settings → Appearance → Theme switches the whole app at once (no restart). Book = cream paper `#f3e9d2`, ink `#2f2418`, Literata 3.103 (bundled in `assets/fonts`, OFL; in the AppImage's notices), flat cards with a thin rule and small radii, bookmark-red accent `#9b3426`, a cover-board top bar `#e8dbbd` with the active tab marked by a ribbon underline, covers in full colour with a 1 px page edge, paper behind the manga reader's pages (its overlays unchanged). Dark is pixel-identical to before (8 screens compared), apart from the new Appearance card.
+- Code: `ui.rs` holds the current theme (an atomic) and a `Look` per theme (colours, radii, fonts, cover edge, ribbon); every colour, radius and font is read through `ui::look()`, text through `ui::text()`, and `App::theme()` builds iced's `Theme` from the look, so stock widgets (menus, scrollbars, checkboxes) follow. `appearance.rs` loads and saves it.
+- Saved per Profile (`app_theme`). The Profile picker uses `last_theme` (app setting), written only by visible Profiles; leaving or deleting a hidden Profile re-applies it, so the picker never shows a hidden Profile exists (ADR 0003).
+- Verified in the virtual display: every screen in Book (Library, Local with a Japanese EPUB title, series, reader, Extensions with MangaDex, Browse with the filter panel, manga page, Settings, History, Stats, picker after a relaunch), live switch both ways, the hidden-Profile path and relaunch. Autopilot: `theme dark|book`, `create <name> pin=<digits>`.
 
 **Phone source settings from a Backup** (2026-12-01, user decision): after "Start from a phone Backup…" restores the Library, if the Backup has Source settings, the new Profile asks "Use your phone's source settings?" (N Sources, named from the Backup) before it opens: "Use phone settings" or "Keep Inkreel's defaults". Yes writes them for every Source in the Backup, installed or not, then a toast says "Phone settings copied for N Sources"; a write failure says so and the Profile still opens. Settings → Restore never applies or asks.
 - Decode: `tachibk::SourcePreferences` (Mihon `BackupSourcePreferences { sourceKey, prefs }`; each value is kotlinx's polymorphic wrapper, class name `eu.kanade.tachiyomi.data.backup.models.<Int|Long|Float|String|Boolean|StringSet>PreferenceValue` + its `value`). Checked against two real phone backups (MangaDex prefs, a Keiyoushi `slug_map_v2`). `sourceKey` = `source_<id>` = Suwayomi's file name. Raw bytes still round-trip unchanged for Backup create.
@@ -205,7 +210,8 @@ Found 2026-12-20:
 - Edit manga info locally (title, description, cover)
 - Library search with exclude and exact-phrase operators; hidden categories
 - Reader: automatic webtoon detection; background colour matched to the page
-- Book look for manga (paper, two-page spreads): later, after the novel Book look (user: "novels first")
+- Book look for manga: two-page spreads (paper behind the pages came with the app's Book theme)
+- Extensions: the Repo box's hint still says `index.min.json`; Keiyoushi now serves `index.pb` (works, only the hint is old)
 
 ## Parked (the user's "put a pin in it")
 

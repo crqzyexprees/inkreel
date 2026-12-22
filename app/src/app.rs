@@ -1109,21 +1109,31 @@ impl App {
         // The highlight slides under the tabs as you move between them.
         let x = self.fx.tab_x.interpolate_with(|v| v, now);
         let shown = self.fx.tab_shown.interpolate(0.0, 1.0, now);
+        // Book marks the tab with a ribbon alone: a wider, thicker underline and no pill.
+        let ribbon = ui::look().ribbon;
         let pill = container(space())
             .width(TAB_WIDTH)
             .height(36)
             .style(move |_: &Theme| container::Style {
-                background: Some(ui::look().accent_soft.scale_alpha(shown).into()),
-                border: iced::Border { radius: 10.0.into(), width: 1.0, color: ui::look().accent.scale_alpha(0.35 * shown) },
+                background: (!ribbon).then(|| ui::look().accent_soft.scale_alpha(shown).into()),
+                border: iced::Border {
+                    radius: 10.0.into(),
+                    width: if ribbon { 0.0 } else { 1.0 },
+                    color: ui::look().accent.scale_alpha(0.35 * shown),
+                },
                 ..Default::default()
             });
-        let underline = container(space()).width(TAB_WIDTH - 44.0).height(2).style(move |_: &Theme| container::Style {
-            background: Some(ui::look().accent.scale_alpha(shown).into()),
-            border: iced::Border { radius: 999.0.into(), ..Default::default() },
-            ..Default::default()
-        });
+        let inset = if ribbon { 14.0 } else { 22.0 };
+        let underline = container(space())
+            .width(TAB_WIDTH - 2.0 * inset)
+            .height(if ribbon { 3 } else { 2 })
+            .style(move |_: &Theme| container::Style {
+                background: Some(ui::look().accent.scale_alpha(shown).into()),
+                border: iced::Border { radius: if ribbon { 1.0 } else { 999.0 }.into(), ..Default::default() },
+                ..Default::default()
+            });
         // A stack takes its size from the first layer, so the highlight layer spans the whole bar.
-        let highlight = container(row![space().width(x), column![pill, row![space().width(22), underline]].spacing(2)])
+        let highlight = container(row![space().width(x), column![pill, row![space().width(inset), underline]].spacing(2)])
             .width(TAB_WIDTH * Tab::BAR.len() as f32)
             .height(40);
         let tabs = stack![highlight, row(Tab::BAR.map(tab))];
@@ -1213,7 +1223,7 @@ impl App {
             container(row![wordmark, space().width(18), tabs, space().width(Length::Fill), right].align_y(Alignment::Center))
                 .padding([10, 18])
                 .width(Length::Fill)
-                .style(|_: &Theme| container::Style { background: Some(ui::look().surface.into()), ..Default::default() }),
+                .style(|_: &Theme| container::Style { background: Some(ui::look().bar.into()), ..Default::default() }),
             container(space()).width(Length::Fill).height(1).style(|_: &Theme| container::Style {
                 background: Some(ui::look().border.into()),
                 ..Default::default()

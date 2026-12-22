@@ -2,11 +2,12 @@
 //! without touching the real mouse/keyboard. Enabled only with `INKREEL_AUTOPILOT=<script>`.
 //!
 //! Script lines (blank lines and `#` comments ignored):
-//!   create <name> [backup-path]   create a Profile (optionally restoring a Backup)
+//!   create <name> [backup-path | pin=<digits>]   create a Profile (restoring a Backup, or with a PIN)
 //!   waitfor question              until "Use your phone's source settings?" shows (or the Profile opened)
 //!   phone-settings yes|no         answer it, and wait until the Profile opens
 //!   restore <backup-path>         Settings → Restore into the open Profile, and wait for it
 //!   profile <name>                open a Profile
+//!   theme dark|book               Settings → Appearance → Theme, for the open Profile
 //!   wait <seconds>
 //!   waitfor runner|update|chapter|pages
 //!   nav home|library|local|browse|extensions|stats|settings
@@ -393,8 +394,6 @@ impl App {
                 }
             }
             "switch" => Task::done(Message::SwitchProfile),
-            // Hide the open Profile (needs a PIN; Settings must be open).
-            "hide" => Task::done(Message::Settings(crate::screens::settings::Msg::Hidden(true))),
             // `theme dark|book`: what Settings → Appearance → Theme does.
             "theme" => Task::done(Message::SetTheme(crate::ui::ThemeKind::from_key(&arg))),
             // Answer "Use your phone's source settings?" (after `create <name> <backup>`).
