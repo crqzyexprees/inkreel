@@ -50,6 +50,17 @@ pub enum PageTurn {
     Instant,
 }
 
+/// Pages per screen in the Pages layout. Auto = two when the reading area is landscape and wider
+/// than one column of text (foliate's rule), else one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Spread {
+    #[default]
+    Auto,
+    One,
+    Two,
+}
+
 /// How novels look. Publisher styling is the default; these only override it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,11 +73,12 @@ pub struct NovelSettings {
     pub publisher_font: bool,
     pub flow: Flow,
     pub page_turn: PageTurn,
+    pub spread: Spread,
 }
 
 impl Default for NovelSettings {
     fn default() -> Self {
-        Self { font_size: 100, theme: Theme::Light, margins: Margins::Normal, publisher_font: true, flow: Flow::Paged, page_turn: PageTurn::Slide }
+        Self { font_size: 100, theme: Theme::Light, margins: Margins::Normal, publisher_font: true, flow: Flow::Paged, page_turn: PageTurn::Slide, spread: Spread::Auto }
     }
 }
 
@@ -228,10 +240,21 @@ mod tests {
     }
 
     #[test]
+    fn spread_round_trip() {
+        for (spread, name) in [(Spread::Auto, "auto"), (Spread::One, "one"), (Spread::Two, "two")] {
+            let s = NovelSettings { spread, ..Default::default() };
+            let v = serde_json::to_value(s).unwrap();
+            assert_eq!(v["spread"], name);
+            assert_eq!(serde_json::from_value::<NovelSettings>(v).unwrap(), s);
+        }
+    }
+
+    #[test]
     fn old_settings_still_load() {
         let old = r#"{"font_size":120,"theme":"sepia","margins":"wide","publisher_font":false,"flow":"paged"}"#;
         let s = serde_json::from_str::<NovelSettings>(old).unwrap();
         assert_eq!(s.page_turn, PageTurn::Slide);
+        assert_eq!(s.spread, Spread::Auto);
         assert_eq!(s.theme, Theme::Sepia);
         assert_eq!(s.font_size, 120);
     }

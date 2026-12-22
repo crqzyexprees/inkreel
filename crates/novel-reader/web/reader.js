@@ -139,32 +139,40 @@ function applySettings() {
 
 const bookPages = () => settings?.theme === 'book' && paged()
 
-// Book in Pages: the book lies on the desk (24 px of desk around it, 48 px of page margin beside each
-// column), one or two pages wide by foliate's own rule: two when the sheet itself would be landscape
-// and wider than one column. Elsewhere it fills the stage.
+// Pages layout: one or two pages per screen (the Per screen setting). Auto is foliate's own rule:
+// two when the reading area is landscape and wider than one column. Foliate decides by the area's
+// shape, so two pages on a square or tall window need a landscape area: it gets a little shorter.
+// Book also lies on the desk: 24 px of desk around the paper, 48 px of page margin beside each column.
 function layoutBook() {
     const book = $('#book')
     const r = view?.renderer
     if (!book || !r) return
     const stage = $('#stage')
-    if (bookPages()) {
+    const paper = bookPages()
+    book.classList.toggle('pages', paper)
+    for (const k of ['width', 'height', 'top', 'bottom']) book.style[k] = ''
+    if (paged()) {
         const inline = parseFloat((MARGINS[settings.margins] ?? MARGINS.normal).inline)
-        const twoWide = Math.min(stage.clientWidth - 48, 2 * (inline + 96))
-        const columns = twoWide > stage.clientHeight - 48 && stage.clientWidth > inline ? 2 : 1
+        const desk = paper ? 24 : 0
+        const maxWidth = stage.clientWidth - 2 * desk
+        const maxHeight = stage.clientHeight - 2 * desk
+        const pagesWide = k => paper ? Math.min(maxWidth, k * (inline + 96)) : maxWidth
+        const columns = settings.spread === 'one' ? 1 : settings.spread === 'two' ? 2
+            : pagesWide(2) > maxHeight && stage.clientWidth > inline ? 2 : 1
         r.setAttribute('max-column-count', columns)
-        book.classList.add('pages')
-        book.style.width = `${Math.max(0, Math.min(stage.clientWidth - 48, columns * (inline + 96)))}px`
-    } else {
-        r.setAttribute('max-column-count', 2)
-        book.classList.remove('pages')
-        book.style.width = ''
-    }
+        const width = Math.max(0, pagesWide(columns))
+        const height = columns === 2 ? Math.min(maxHeight, width - 1) : maxHeight
+        if (paper) book.style.width = `${width}px`
+        if (height < maxHeight) Object.assign(book.style, {
+            height: `${Math.max(0, height)}px`, top: `${(stage.clientHeight - height) / 2}px`, bottom: 'auto',
+        })
+    } else r.setAttribute('max-column-count', 2)
     markPages()
 }
 
 // The running head (chapter title) and page numbers in each page's margins, and the spine when
 // foliate laid out two facing pages. Numbers are the book's printed ones when it has a page list,
-// else pages within the chapter. Vertical text gets no spine: foliate's two marginals there follow
+// else (and on pages with no printed number, like front matter) pages within the chapter. Vertical text gets no spine: foliate's two marginals there follow
 // the window's width, not facing pages, so it counts one page per screen.
 function markPages() {
     const r = view?.renderer
@@ -192,8 +200,7 @@ function markPages() {
     })
     const n = vertical ? 1 : feet.length
     const printed = on ? printedLabel(r) : null
-    // A book with printed numbers shows only those, so none on its front matter, as in print.
-    const counted = on && !view?.book?.pageList?.length && r.pages > 2
+    const counted = on && r.pages > 2
     const total = counted ? textPages(r, doc, n) : 0
     feet.forEach((f, i) => {
         let text = ''
