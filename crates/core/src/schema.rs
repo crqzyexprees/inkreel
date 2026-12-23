@@ -88,7 +88,8 @@ CREATE TABLE IF NOT EXISTS category (
     id      INTEGER PRIMARY KEY,
     name    TEXT NOT NULL UNIQUE,
     sort    INTEGER NOT NULL,
-    flags   INTEGER NOT NULL DEFAULT 0
+    flags   INTEGER NOT NULL DEFAULT 0,
+    hidden  INTEGER NOT NULL DEFAULT 0  -- since 1.4; ProfileStore::open adds it to older profiles
 );
 
 CREATE TABLE IF NOT EXISTS manga_category (

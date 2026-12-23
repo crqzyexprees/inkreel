@@ -59,8 +59,8 @@ pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
                 let sort: i64 =
                     tx.query_row("SELECT COALESCE(MAX(sort) + 1, 0) FROM category", [], |r| r.get(0))?;
                 tx.execute(
-                    "INSERT INTO category (name, sort, flags) VALUES (?1, ?2, ?3)",
-                    params![name, sort, c.flags],
+                    "INSERT INTO category (name, sort, flags, hidden) VALUES (?1, ?2, ?3, ?4)",
+                    params![name, sort, c.flags, c.hidden],
                 )?;
                 report.categories_added += 1;
                 tx.last_insert_rowid()
@@ -305,12 +305,12 @@ pub fn create(store: &ProfileStore) -> Result<Backup> {
     // Categories get dense orders 0..n so every manga's category reference is unambiguous.
     let mut order_of: HashMap<i64, i64> = HashMap::new();
     {
-        let mut stmt = db.prepare("SELECT id, name, flags FROM category ORDER BY sort, id")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+        let mut stmt = db.prepare("SELECT id, name, flags, hidden FROM category ORDER BY sort, id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, bool>(3)?)))?;
         for (i, row) in rows.enumerate() {
-            let (id, name, flags) = row?;
+            let (id, name, flags, hidden) = row?;
             order_of.insert(id, i as i64);
-            backup.categories.push(BackupCategory { name: Some(name), order: i as i64, id, flags });
+            backup.categories.push(BackupCategory { name: Some(name), order: i as i64, id, flags, hidden });
         }
     }
 
@@ -707,5 +707,21 @@ mod tests {
             assert_eq!(a.manga_edit(id).unwrap(), want);
         }
         assert_eq!(std::fs::read(a.custom_cover_path(id, &CustomCover::File)).unwrap(), b"pic");
+    }
+
+    #[test]
+    fn hidden_categories_travel_but_never_change_one_that_is_here() {
+        let (_a, _pa, from) = store();
+        for (name, hidden) in [("Shelf", true), ("Reading", false), ("Mine", true)] {
+            let id = from.create_category(name).unwrap();
+            from.set_category_hidden(id, hidden).unwrap();
+        }
+        let out = Backup::decode_bytes(&create(&from).unwrap().encode_gzip().unwrap()).unwrap();
+        let (_b, _pb, to) = store();
+        to.create_category("Mine").unwrap();
+        restore(&to, &out).unwrap();
+        let mut got: Vec<_> = to.categories().unwrap().into_iter().map(|c| (c.name, c.hidden)).collect();
+        got.sort();
+        assert_eq!(got, [("Mine".to_owned(), false), ("Reading".to_owned(), false), ("Shelf".to_owned(), true)]);
     }
 }

@@ -150,6 +150,12 @@ Last updated: 2026-12-22 (v1.3.0 released; 1.4 in progress, scope and order unde
 - *Not verified*: a real Komikku phone reading or writing these fields; the file picker itself (driven past it).
 - *Testing gotcha*: the autopilot's own `shot` shows multi-line text boxes (iced `text_editor`) empty; use `spectacle` in the virtual display for those.
 
+**Library search and hidden categories** (2026-12-22, 1.4):
+- *Search* (`app/src/library_search.rs`): words (all must match, any order), `"phrases"`, `-not`, `title: author: artist: tag: source:`. Looks at edited and original titles, author, artist, tags, description, Source name. A title containing everything typed as one phrase always matches, so titles that look like syntax still work. Title matches are listed first, the chosen sort inside each group. `Session::library_text` holds the lowercased text, made at the first search after `reload_library` / `set_sources`; **don't change `Session::library` anywhere else** without clearing it. "?" beside the box lists the syntax.
+- *Hidden categories*: `category.hidden` (added on open to profiles from 1.3), Settings → Categories → Hide / Show, `library::State.show_hidden` ("Hidden" in the Show row, forgotten when the Profile closes), `State::settle` drops a tab that's gone or hidden. History, Home, Stats and Library Update ignore it on purpose. Backup field 900 on a category; Restore never changes a category that's already here.
+- *Verified* in the virtual display, both themes, with the demo Backup: each kind of search, hide, reveal, restart, Backup into a second Profile. Autopilot `library-search <text>|?`, `library-hidden on|off`, `category hide|show <name>`.
+- *Not verified*: a real Komikku phone reading field 900.
+
 **Testing without the user's screens**: the user needs both monitors, so every app run goes in an invisible virtual KDE display: `env -u WAYLAND_DISPLAY -u DISPLAY dbus-run-session --config-file=dev/test-session-bus.conf -- kwin_wayland --virtual --xwayland --no-lockscreen --no-global-shortcuts --socket <name> --width 1800 --height 1125 --exit-with-session <script>`. Why each part: the displays are unset so nothing can open on the real screens; `dev/test-session-bus.conf` is a session bus that can't start services, so no portal or KDE Wallet helper starts (with the real display they showed prompts on the real screen, without it they crashed into the real session's DrKonqi); `--xwayland` gives the session its own X display, which the runner's Chromium needs (with no `DISPLAY` it aborts: `Check failed: g_xdisplay`); inside it `spectacle -b -n -f -o shot.png` captures the whole virtual display (incl. the novel pop-out). Redirect its output to a file: piping into `tail` hangs (portal daemons keep stdout open). It renders through GLES, not Vulkan.
 
 New autopilot commands (2026-12-01): `search-all`, `source-settings`, `pref`, `back`, `filters`, `expand`, `filter`, `filter-apply`, `filter-reset`, `waitfor browse|settings|novel`, `log-results`, `restart-runner`, `ext-settings`, `nsfw`, `chapter-bookmark`, `mark-previous`, plus the novel ones above. Saved searches (2026-12-21): `save-search`, `saved-name-open`, `saved-name`, `saved-cancel`, `saved-search`, `saved-rename`, `saved-delete`, `log-saved`. Live runner test: `INKREEL_TEST_RUNNER=http://127.0.0.1:<port> cargo test -p inkreel-runner -- --ignored live`.
@@ -170,8 +176,8 @@ Repo: **https://github.com/crqzyexprees/inkreel** (public, created 2026-12-01; C
 
 Order (one design each, approved before code):
 1. ~~Small cleanups~~ **done 2026-12-22** on branch `cleanups-1.4`: Repo box hint names `index.pb`; Book theme leftovers (folder placeholder and "Failing to update" corners, the reader's bar via a new `Look::reader_bar`, Dark's value unchanged; three buttons that weren't in Literata; iced themes built once); README (Literata's licence, themes, saved searches, no version numbers in the install commands). Checked in the virtual display in both themes.
-2. ~~Edit manga info~~ **done 2026-12-22** on branch `edit-manga-info` (see "Edit info" above; spec `docs/superpowers/specs/2026-12-22-edit-manga-info-design.md`)
-3. Library search operators + hidden categories
+2. ~~Edit manga info~~ **done 2026-12-22** merged to `main` (see "Edit info" above; spec `docs/superpowers/specs/2026-12-22-edit-manga-info-design.md`)
+3. ~~Library search operators + hidden categories~~ **done 2026-12-22** on branch `library-search` (see "Library search and hidden categories" above; spec `docs/superpowers/specs/2026-12-22-library-search-hidden-categories-design.md`)
 4. Gaps: Source settings in Backup create; trust prompt for unofficial Extensions
 5. Reader: automatic webtoon detection, page-matched background, manga two-page spreads
 6. Feed tab
@@ -234,7 +240,7 @@ Found 2026-12-20:
 - Merge one manga from several Sources into one entry
 - Suggestions (similar titles) on a manga's page
 - ~~Edit manga info locally (title, description, cover)~~ **done 2026-12-22**
-- Library search with exclude and exact-phrase operators; hidden categories
+- ~~Library search with exclude and exact-phrase operators; hidden categories~~ **done 2026-12-22**
 - Reader: automatic webtoon detection; background colour matched to the page
 - Book look for manga: two-page spreads (paper behind the pages came with the app's Book theme)
 

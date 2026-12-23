@@ -4,10 +4,11 @@ use iced::{
     Alignment, Element, Length, Task, Theme,
     widget::{button, column, container, grid, image, mouse_area, row, scrollable, sensor, space, stack},
 };
-use inkreel_core::{LibraryEntry, ProfileStore};
+use inkreel_core::{Category, LibraryEntry, ProfileStore};
 
 use crate::{
     app::{App, CoverKey, CoverState, Message, Screen, Session},
+    library_search::{self, Query, SearchText},
     screens::manga,
     ui,
 };
@@ -17,7 +18,11 @@ pub struct State {
     /// `None` = all.
     pub category: Option<i64>,
     pub search: String,
+    /// The list of what can be typed in the search box is open.
+    pub search_help: bool,
     pub sort: Sort,
+    /// Hidden categories are shown for now (until the Profile is closed).
+    pub show_hidden: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,16 +45,19 @@ pub const SORT_KEY: &str = "library_sort";
 
 impl State {
     /// The Library as this Profile last left it: category and sort (the search isn't kept).
-    /// A category that has been deleted since falls back to All.
-    pub fn load(store: &ProfileStore, categories: &[inkreel_core::Category]) -> Self {
-        let category = store
-            .setting(CATEGORY_KEY)
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse::<i64>().ok())
-            .filter(|id| categories.iter().any(|c| c.id == *id));
+    pub fn load(store: &ProfileStore, categories: &[Category]) -> Self {
+        let category = store.setting(CATEGORY_KEY).ok().flatten().and_then(|v| v.parse::<i64>().ok());
         let sort = store.setting(SORT_KEY).ok().flatten().and_then(|v| Sort::from_key(&v)).unwrap_or_default();
-        Self { category, search: String::new(), sort }
+        let mut state = Self { category, sort, ..Default::default() };
+        state.settle(categories);
+        state
+    }
+
+    /// An open tab that has been deleted or hidden since falls back to All.
+    pub fn settle(&mut self, categories: &[Category]) {
+        if self.category.is_some_and(|id| !categories.iter().any(|c| c.id == id && (self.show_hidden || !c.hidden))) {
+            self.category = None;
+        }
     }
 }
 
@@ -171,6 +179,8 @@ pub enum Msg {
     ClearFilters,
     Category(Option<i64>),
     Search(String),
+    SearchHelp,
+    ShowHidden(bool),
     Sort(Sort),
     Open(i64),
     UpdateNow,
@@ -199,6 +209,13 @@ impl App {
                 }
             }
             Msg::Search(s) => state.search = s,
+            Msg::SearchHelp => state.search_help = !state.search_help,
+            Msg::ShowHidden(on) => {
+                state.show_hidden = on;
+                if let Some(s) = &self.session {
+                    state.settle(&s.categories);
+                }
+            }
             Msg::Sort(sort) => {
                 state.sort = sort;
                 if let Some(s) = &self.session {
@@ -225,34 +242,62 @@ impl App {
     }
 }
 
-/// Whether the (lowercase) search text is in the title, as shown or as the Source has it.
-fn found(m: &LibraryEntry, q: &str) -> bool {
-    m.title.to_lowercase().contains(q) || m.source_title.to_lowercase().contains(q)
+/// In hidden categories and no others.
+fn only_hidden(m: &LibraryEntry, categories: &[Category]) -> bool {
+    !m.categories.is_empty() && !categories.iter().any(|c| !c.hidden && m.categories.contains(&c.id))
 }
 
-fn visible<'a>(state: &State, s: &'a Session) -> Vec<&'a LibraryEntry> {
-    let q = state.search.to_lowercase();
-    let mut list: Vec<&LibraryEntry> = s
-        .library
+fn visible<'a>(state: &State, show_hidden: bool, s: &'a Session) -> Vec<&'a LibraryEntry> {
+    let text = if state.search.trim().is_empty() { &[] } else { s.library_text() };
+    list(state, show_hidden, &s.library, text, &s.categories, &s.library_filters)
+}
+
+/// The manga to show, in order. `text` goes with `library`, and is only looked at for a search.
+fn list<'a>(
+    state: &State,
+    show_hidden: bool,
+    library: &'a [LibraryEntry],
+    text: &[SearchText],
+    categories: &[Category],
+    filters: &Filters,
+) -> Vec<&'a LibraryEntry> {
+    let query = Query::parse(&state.search);
+    let mut list: Vec<(&LibraryEntry, bool)> = library
         .iter()
-        .filter(|m| state.category.is_none_or(|c| m.categories.contains(&c)))
-        .filter(|m| s.library_filters.matches(m))
-        .filter(|m| found(m, &q))
+        .enumerate()
+        .filter(|(_, m)| state.category.is_none_or(|c| m.categories.contains(&c)))
+        .filter(|(_, m)| show_hidden || !only_hidden(m, categories))
+        .filter(|(_, m)| filters.matches(m))
+        .filter(|(i, _)| query.is_empty() || text.get(*i).is_some_and(|t| query.matches(t)))
+        .map(|(i, m)| (m, text.get(i).is_some_and(|t| query.in_title(t))))
         .collect();
     match state.sort {
         Sort::Title => {}
-        Sort::LastRead => list.sort_by_key(|m| std::cmp::Reverse(m.last_read)),
-        Sort::Unread => list.sort_by_key(|m| std::cmp::Reverse(m.unread_chapters)),
-        Sort::Added => list.sort_by_key(|m| std::cmp::Reverse(m.date_added)),
+        Sort::LastRead => list.sort_by_key(|(m, _)| std::cmp::Reverse(m.last_read)),
+        Sort::Unread => list.sort_by_key(|(m, _)| std::cmp::Reverse(m.unread_chapters)),
+        Sort::Added => list.sort_by_key(|(m, _)| std::cmp::Reverse(m.date_added)),
     }
-    list
+    list.sort_by_key(|(_, in_title)| !in_title);
+    list.into_iter().map(|(m, _)| m).collect()
+}
+
+/// What can be typed in the search box.
+fn search_help<'a>() -> Element<'a, Message> {
+    let lines = library_search::HELP
+        .iter()
+        .map(|(typed, means)| row![ui::text(*typed).size(13).width(170), ui::muted(*means).size(13).width(Length::Fill)].spacing(12).into());
+    ui::card(column(lines).spacing(6)).width(Length::Fill).into()
 }
 
 pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Element<'a, Message> {
     // Counts follow the filters (not the search), so they show where the unread etc. are.
-    let shown: Vec<&LibraryEntry> = s.library.iter().filter(|m| s.library_filters.matches(m)).collect();
+    let shown: Vec<&LibraryEntry> = s
+        .library
+        .iter()
+        .filter(|m| s.library_filters.matches(m) && (state.show_hidden || !only_hidden(m, &s.categories)))
+        .collect();
     let mut tabs = row![category_button("All".into(), None, state.category, shown.len())].spacing(6);
-    for c in &s.categories {
+    for c in s.categories.iter().filter(|c| state.show_hidden || !c.hidden) {
         let count = shown.iter().filter(|m| m.categories.contains(&c.id)).count();
         tabs = tabs.push(category_button(c.name.trim().to_owned(), Some(c.id), state.category, count));
     }
@@ -263,6 +308,7 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
         ui::heading("Library"),
         space().width(Length::Fill),
         ui::text_input("Search Library", &state.search).id(SEARCH_ID).on_input(|v| Message::Library(Msg::Search(v))).width(260),
+        button(ui::text("?").size(13)).on_press(Message::Library(Msg::SearchHelp)).padding([8, 12]).style(ui::chip(state.search_help)),
         button(ui::text(if s.update.progress.is_some() { "Cancel check" } else { "Check for new chapters" }).size(13))
             .on_press(if s.update.progress.is_some() {
                 Message::Update(crate::update::Msg::Cancel)
@@ -288,6 +334,14 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
     for f in Filter::ALL {
         filter_row = filter_row.push(filter_chip(f, s.library_filters.get(f)));
     }
+    if s.categories.iter().any(|c| c.hidden) {
+        filter_row = filter_row.push(
+            button(ui::text("Hidden").size(13))
+                .on_press(Message::Library(Msg::ShowHidden(!state.show_hidden)))
+                .padding([4, 10])
+                .style(ui::chip(state.show_hidden)),
+        );
+    }
     if s.library_filters.active() {
         filter_row = filter_row.push(
             button(ui::text("Clear").size(13)).on_press(Message::Library(Msg::ClearFilters)).padding([4, 10]).style(ui::ghost),
@@ -311,12 +365,14 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
         notices = notices.push(notice(ui::look().warning, label, Message::Nav(crate::app::Tab::Extensions)));
     }
 
-    let items = visible(state, s);
+    let items = visible(state, state.show_hidden, s);
     let body: Element<'a, Message> = if s.library.is_empty() {
         ui::empty_state(
             "Your Library is empty",
             "Find manga in Browse, or restore a phone Backup in Settings.",
         )
+    } else if items.is_empty() && !visible(state, true, s).is_empty() {
+        ui::empty_state("Nothing here", "Only manga in hidden categories match. Turn on \"Hidden\" above to see them.")
     } else if items.is_empty() {
         ui::empty_state("Nothing here", "No manga match this category, search or filters.")
     } else {
@@ -328,7 +384,8 @@ pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Elem
             .height(Length::Fill)
             .into()
     };
-    column![column![notices, header, filters, filter_row].spacing(12).padding(iced::Padding { top: 20.0, right: 32.0, bottom: 12.0, left: 32.0 }), body]
+    let help = state.search_help.then(search_help);
+    column![column![notices, header, help, filters, filter_row].spacing(12).padding(iced::Padding { top: 20.0, right: 32.0, bottom: 12.0, left: 32.0 }), body]
         .height(Length::Fill)
         .into()
 }
@@ -473,12 +530,65 @@ pub fn cover_image<'a>(state: Option<&CoverState>, title: &str, zoom: f32) -> El
 mod tests {
     use super::*;
 
+    fn library() -> (Vec<LibraryEntry>, Vec<Category>) {
+        let cat = |id, name: &str, hidden| Category { id, name: name.into(), sort: id, hidden };
+        let m = |id, title: &str, description: &str, categories: &[i64]| LibraryEntry {
+            id,
+            title: title.into(),
+            source_title: title.into(),
+            description: Some(description.into()),
+            categories: categories.to_vec(),
+            ..Default::default()
+        };
+        (
+            vec![
+                m(1, "Apple", "about a pear", &[]),
+                m(2, "Both", "", &[10, 20]),
+                m(3, "Only hidden", "a pear too", &[20]),
+                m(4, "Pear", "", &[10]),
+                m(5, "Two hidden", "", &[20, 30]),
+            ],
+            vec![cat(10, "Shown", false), cat(20, "Hidden", true), cat(30, "Hidden too", true)],
+        )
+    }
+
+    fn ids(state: &State, library: &[LibraryEntry], categories: &[Category]) -> Vec<i64> {
+        let text: Vec<SearchText> = library.iter().map(|m| SearchText::new(m, "")).collect();
+        list(state, state.show_hidden, library, &text, categories, &Filters::default()).into_iter().map(|m| m.id).collect()
+    }
+
     #[test]
-    fn search_finds_the_edited_and_the_original_title() {
-        let m = LibraryEntry { title: "Spring Sword".into(), source_title: "Haru no Ken".into(), ..Default::default() };
-        for q in ["spring", "haru", ""] {
-            assert!(found(&m, q), "{q}");
-        }
-        assert!(!found(&m, "autumn"));
+    fn hidden_categories_leave_the_library_until_shown() {
+        let (library, mut cats) = library();
+        let mut state = State::default();
+        assert_eq!(ids(&state, &library, &cats), [1, 2, 4]);
+        state.search = "hidden".into();
+        assert!(ids(&state, &library, &cats).is_empty());
+        state.show_hidden = true;
+        assert_eq!(ids(&state, &library, &cats), [3, 5]);
+        state.search.clear();
+        assert_eq!(ids(&state, &library, &cats), [1, 2, 3, 4, 5]);
+        state.category = Some(20);
+        assert_eq!(ids(&state, &library, &cats), [2, 3, 5]);
+        // Turning it off again, or hiding or deleting the open tab, goes back to All.
+        state.show_hidden = false;
+        state.settle(&cats);
+        assert_eq!(state.category, None);
+        state.category = Some(10);
+        state.settle(&cats);
+        assert_eq!(state.category, Some(10));
+        cats[0].hidden = true;
+        state.settle(&cats);
+        assert_eq!(state.category, None);
+        state.category = Some(99);
+        state.settle(&cats);
+        assert_eq!(state.category, None);
+    }
+
+    #[test]
+    fn title_matches_come_first_in_the_chosen_order() {
+        let (library, cats) = library();
+        let state = State { search: "pear".into(), show_hidden: true, ..Default::default() };
+        assert_eq!(ids(&state, &library, &cats), [4, 1, 3]);
     }
 }

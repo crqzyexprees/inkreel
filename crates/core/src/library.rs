@@ -17,6 +17,8 @@ pub struct Category {
     pub id: i64,
     pub name: String,
     pub sort: i64,
+    /// No tab in the Library, and manga only in hidden categories aren't listed there.
+    pub hidden: bool,
 }
 
 /// A manga as shown: the person's edits (Edit info) laid over the Source's values.
@@ -183,6 +185,21 @@ fn chapter_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChapterInfo> {
 const CHAPTER_SELECT: &str = "SELECT id, manga_id, url, name, scanlator, read, bookmark, last_page_read, \
      date_upload, chapter_number, source_order FROM chapter";
 
+/// Profiles made before 1.4 have no `category.hidden`.
+fn add_category_hidden(db: &Connection) -> Result<()> {
+    let there = || {
+        db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('category') WHERE name = 'hidden')", [], |r| r.get::<_, bool>(0))
+    };
+    if !there()?
+        && let Err(e) = db.execute_batch("ALTER TABLE category ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+        // Another connection (Library Update, Downloads) may have added it just now.
+        && !there()?
+    {
+        return Err(e.into());
+    }
+    Ok(())
+}
+
 impl ProfileStore {
     pub fn open(data: &DataDir, profile_id: i64) -> Result<Self> {
         let dir = data.profile_dir(profile_id);
@@ -194,6 +211,7 @@ impl ProfileStore {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(schema::PROFILE)?;
+        add_category_hidden(&db)?;
         Ok(Self { db, dir, profile_id })
     }
 
@@ -281,8 +299,8 @@ impl ProfileStore {
     // ---- categories -------------------------------------------------------------------------
 
     pub fn categories(&self) -> Result<Vec<Category>> {
-        let mut stmt = self.db.prepare("SELECT id, name, sort FROM category ORDER BY sort, id")?;
-        let rows = stmt.query_map([], |r| Ok(Category { id: r.get(0)?, name: r.get(1)?, sort: r.get(2)? }))?;
+        let mut stmt = self.db.prepare("SELECT id, name, sort, hidden FROM category ORDER BY sort, id")?;
+        let rows = stmt.query_map([], |r| Ok(Category { id: r.get(0)?, name: r.get(1)?, sort: r.get(2)?, hidden: r.get(3)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -298,6 +316,11 @@ impl ProfileStore {
             self.db.query_row("SELECT COALESCE(MAX(sort) + 1, 0) FROM category", [], |r| r.get(0))?;
         self.db.execute("INSERT INTO category (name, sort) VALUES (?1, ?2)", params![name, sort])?;
         Ok(self.db.last_insert_rowid())
+    }
+
+    pub fn set_category_hidden(&self, id: i64, hidden: bool) -> Result<()> {
+        self.db.execute("UPDATE category SET hidden = ?1 WHERE id = ?2", params![hidden, id])?;
+        Ok(())
     }
 
     pub fn delete_category(&self, id: i64) -> Result<()> {
@@ -861,7 +884,7 @@ mod tests {
         assert_eq!(store.chapters(m).unwrap().len(), 3);
     }
 
-        #[test]
+    #[test]
     fn rename_and_reorder_categories() {
         let dir = tempfile::tempdir().unwrap();
         let data = DataDir::new(dir.path().join("data"));
@@ -885,5 +908,34 @@ mod tests {
         assert_eq!(names(), ["C", "B", "Reading"]);
         let sorts: Vec<i64> = store.categories().unwrap().iter().map(|c| c.sort).collect();
         assert_eq!(sorts, [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_category_can_be_hidden_and_an_older_profile_gains_the_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path().join("data"));
+        // A profile.db as 1.3 made it.
+        let id = 7;
+        std::fs::create_dir_all(data.profile_dir(id)).unwrap();
+        Connection::open(data.profile_dir(id).join("profile.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE category (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, sort INTEGER NOT NULL, flags INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO category (name, sort) VALUES ('Old', 0);",
+            )
+            .unwrap();
+        // Several connections may open it at once (Library Update, Downloads).
+        std::thread::scope(|t| {
+            let opened: Vec<_> = (0..4).map(|_| t.spawn(|| ProfileStore::open(&data, id).map(|_| ()))).collect();
+            opened.into_iter().for_each(|o| o.join().unwrap().unwrap());
+        });
+        let store = ProfileStore::open(&data, id).unwrap();
+        let old = store.categories().unwrap().remove(0);
+        assert_eq!((old.name.as_str(), old.hidden), ("Old", false));
+        store.set_category_hidden(old.id, true).unwrap();
+        store.move_category(old.id, 1).unwrap();
+        assert!(ProfileStore::open(&data, id).unwrap().categories().unwrap()[0].hidden);
+        store.set_category_hidden(old.id, false).unwrap();
+        assert!(!store.categories().unwrap()[0].hidden);
     }
 }

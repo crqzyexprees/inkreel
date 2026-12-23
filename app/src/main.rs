@@ -8,6 +8,7 @@ mod books;
 mod covers;
 mod downloads;
 mod fx;
+mod library_search;
 mod mode;
 mod novel;
 mod pages;

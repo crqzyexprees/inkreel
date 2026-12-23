@@ -180,6 +180,9 @@ pub struct BackupCategory {
     pub id: i64,
     #[prost(int64, tag = "100")]
     pub flags: i64,
+    /// Komikku: not shown as a Library tab.
+    #[prost(bool, tag = "900")]
+    pub hidden: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]

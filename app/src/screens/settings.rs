@@ -92,6 +92,7 @@ pub enum Msg {
     SaveCategoryName,
     CancelCategoryName,
     MoveCategory(i64, i64),
+    HideCategory(i64, bool),
     CreateBackup,
     BackupSaved(Result<Option<PathBuf>, String>),
     RestoreBackup,
@@ -183,6 +184,13 @@ impl App {
                     Ok(false) => self.toast(format!("There's already a category called \"{name}\"")),
                     Err(e) => self.toast(format!("Couldn't rename: {e}")),
                 }
+            }
+            Msg::HideCategory(id, hidden) => {
+                if let Err(e) = s.store.set_category_hidden(id, hidden) {
+                    self.error(format!("Couldn't change that category: {e}"));
+                    return Task::none();
+                }
+                s.reload_library();
             }
             Msg::MoveCategory(id, delta) => {
                 let _ = s.store.move_category(id, delta);
@@ -470,6 +478,11 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     if s.categories.len() > 1 {
         cats = cats.push(ui::muted("The Library shows category tabs in this order."));
     }
+    if !s.categories.is_empty() {
+        cats = cats.push(ui::muted(
+            "Hiding a category takes away its tab, and leaves manga that are in no other out of the Library list. They still get new chapters.",
+        ));
+    }
     let last = s.categories.len().saturating_sub(1);
     for (i, c) in s.categories.iter().enumerate() {
         let id = c.id;
@@ -489,9 +502,17 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             ]
             .spacing(6),
             _ => row![
-                ui::text(c.name.trim()).size(14).width(Length::Fill),
+                row![ui::text(c.name.trim()).size(14), c.hidden.then(|| ui::muted("hidden").size(12))]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
                 arrow("↑", -1, i > 0),
                 arrow("↓", 1, i < last),
+                // A fixed width keeps the arrows of all rows in line.
+                button(ui::text(if c.hidden { "Show" } else { "Hide" }).size(13).width(Length::Fill).align_x(Alignment::Center))
+                    .width(60)
+                    .on_press(Message::Settings(Msg::HideCategory(id, !c.hidden)))
+                    .style(ui::ghost),
                 button(ui::text("Rename").size(13)).on_press(Message::Settings(Msg::RenameCategory(id))).style(ui::ghost),
                 button(ui::text("Delete").size(13)).on_press(Message::Settings(Msg::DeleteCategory(id))).style(ui::ghost),
             ]

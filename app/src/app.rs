@@ -69,6 +69,8 @@ pub struct Session {
     pub runner_state: RunnerState,
     pub covers: HashMap<CoverKey, CoverState>,
     pub library: Vec<LibraryEntry>,
+    /// What the Library search looks at, for each of `library`; made at the first search after a reload.
+    pub library_text: std::cell::OnceCell<Vec<crate::library_search::SearchText>>,
     pub categories: Vec<Category>,
     pub sources: Vec<SourceInfo>,
     pub update: UpdateState,
@@ -467,6 +469,7 @@ impl App {
             runner_state: RunnerState::Starting,
             covers: HashMap::new(),
             library: Vec::new(),
+            library_text: Default::default(),
             categories: Vec::new(),
             sources: Vec::new(),
             update: UpdateState::default(),
@@ -861,10 +864,7 @@ impl App {
             Tab::Library => {
                 s.reload_library();
                 let mut st = s.library_view.take().unwrap_or_else(|| library::State::load(&s.store, &s.categories));
-                // A category deleted since it was left falls back to All.
-                if st.category.is_some_and(|c| !s.categories.iter().any(|x| x.id == c)) {
-                    st.category = None;
-                }
+                st.settle(&s.categories);
                 self.screen = Screen::Library(st);
                 Task::none()
             }
@@ -1286,6 +1286,7 @@ fn repo_prompt(s: &Session) -> Element<'_, Message> {
 impl Session {
     pub fn reload_library(&mut self) {
         self.library = self.store.library().unwrap_or_default();
+        self.library_text.take();
         self.categories = self.store.categories().unwrap_or_default();
         self.update_failures = self.store.update_failures().unwrap_or_default();
     }
@@ -1316,6 +1317,7 @@ impl Session {
     pub fn set_sources(&mut self, sources: Vec<SourceInfo>) {
         self.remember_icons(sources.iter().map(|x| x.icon_url.as_str()));
         self.sources = sources;
+        self.library_text.take();
     }
 
     pub fn remember_icons<'u>(&mut self, urls: impl IntoIterator<Item = &'u str>) {
@@ -1370,6 +1372,17 @@ impl Session {
 
     pub fn cover(&self, key: CoverKey) -> Option<&CoverState> {
         self.covers.get(&key)
+    }
+
+    pub fn library_text(&self) -> &[crate::library_search::SearchText] {
+        self.library_text.get_or_init(|| {
+            let mut names: HashMap<i64, String> = HashMap::new();
+            let text = |m: &LibraryEntry| {
+                let name = names.entry(m.source).or_insert_with(|| self.source_name(m.source));
+                crate::library_search::SearchText::new(m, name)
+            };
+            self.library.iter().map(text).collect()
+        })
     }
 
     pub fn source_name(&self, id: i64) -> String {

@@ -528,7 +528,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             let id = c.id;
             cats = cats.push(
                 checkbox(e.categories.contains(&id))
-                    .font(ui::look().font).label(c.name.trim())
+                    .font(ui::look().font).label(if c.hidden { format!("{} (hidden)", c.name.trim()) } else { c.name.trim().to_owned() })
                     .on_toggle(move |on| Message::Manga(Msg::ToggleCategory(id, on))),
             );
         }

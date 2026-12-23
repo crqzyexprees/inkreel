@@ -759,7 +759,8 @@ impl App {
                         Some(id) => self.update_settings(S::RenameCategory(id)),
                         None => Task::none(),
                     },
-                    ("up" | "down" | "delete", _) => match find(rest) {
+                    ("up" | "down" | "delete" | "hide" | "show", _) => match find(rest) {
+                        Some(id) if op == "hide" || op == "show" => self.update_settings(S::HideCategory(id, op == "hide")),
                         Some(id) if op == "delete" => self.update_settings(S::DeleteCategory(id)),
                         Some(id) => self.update_settings(S::MoveCategory(id, if op == "up" { -1 } else { 1 })),
                         None => Task::none(),
@@ -863,6 +864,11 @@ impl App {
                 };
                 self.update_library(library::Msg::Sort(sort))
             }
+            // `library-search <text>` | `library-search ?` (the list of what can be typed);
+            // `library-hidden on|off`.
+            "library-search" if arg == "?" => self.update_library(library::Msg::SearchHelp),
+            "library-search" => self.update_library(library::Msg::Search(arg)),
+            "library-hidden" => self.update_library(library::Msg::ShowHidden(arg == "on")),
             "library-category" => {
                 let id = self.session.as_ref().and_then(|s| s.categories.iter().find(|c| c.name.eq_ignore_ascii_case(&arg)).map(|c| c.id));
                 self.update_library(library::Msg::Category(id))
