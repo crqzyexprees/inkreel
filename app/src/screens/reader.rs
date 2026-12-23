@@ -80,6 +80,10 @@ pub struct State {
     finished: bool,
     /// Where pages come from when not streaming: a downloaded CBZ, or a Local Library item.
     archive: Option<Book>,
+    /// A translated copy of this Local Library item made by `inkreel-translate`, if one exists.
+    translation: Option<crate::pages::Translation>,
+    /// Show the translated pages instead of the book's own (T, or the bar's English button).
+    pub translated: bool,
     /// Set when reading from the Local Library.
     pub local: Option<LocalCtx>,
     strip_offset: f32,
@@ -166,6 +170,7 @@ pub enum Msg {
     /// Zoom in the paged modes (percent).
     Zoom(f32),
     ToggleBookmark,
+    ToggleTranslation,
     /// The page rail moved to this position (pages from the start).
     Rail(f32),
     RailDone,
@@ -252,6 +257,8 @@ impl State {
             decode_width: decode_width(mode, window, width_pct),
             cache_dir,
             archive: None,
+            translation: None,
+            translated: true,
             local: None,
             finished: false,
             strip_offset: 0.0,
@@ -337,7 +344,12 @@ impl State {
         self.loading = true;
         self.error = None;
         self.archive = if self.local.is_some() {
-            match s.store.local_item(self.chapter.id).ok().flatten().map(|item| Book::from_local(&item)) {
+            let item = s.store.local_item(self.chapter.id).ok().flatten();
+            // Translations live in the Profile's own folder, keyed by the book's fingerprint.
+            self.translation = item.as_ref().and_then(|it| {
+                pages::Translation::find(s.store.covers_dir().parent()?, &it.fingerprint)
+            });
+            match item.map(|item| Book::from_local(&item)) {
                 Some(Ok(book)) => Some(book),
                 Some(Err(e)) => {
                     self.loading = false;
@@ -457,8 +469,15 @@ impl State {
         let cache = self.page_cache(index);
         let generation = self.generation;
         let archive = self.archive.clone();
+        let english = if self.translated { self.translation.as_ref().and_then(|t| t.page(index)) } else { None };
         Task::perform(
             async move {
+                // A translated page that is missing or broken falls back to the book's own page.
+                if let Some(file) = english
+                    && let Ok(Ok(p)) = tokio::task::spawn_blocking(move || pages::decode(&std::fs::read(file).map_err(|e| e.to_string())?, width)).await
+                {
+                    return Ok(p);
+                }
                 match archive {
                     Some(book) => tokio::task::spawn_blocking(move || book.page(&path, width)).await.map_err(|e| e.to_string())?,
                     None => pages::load(client, path, cache, width).await,
@@ -487,6 +506,18 @@ impl State {
             }
         }
         Task::batch(tasks)
+    }
+
+    /// Switch between the book's own pages and the translated copy; pages on screen are swapped
+    /// in place (the old picture stays up until the other one is decoded).
+    fn toggle_translation(&mut self) -> Task<Message> {
+        if self.translation.is_none() {
+            return Task::none();
+        }
+        self.translated = !self.translated;
+        let want = self.want_width();
+        let ready: Vec<usize> = self.slots.iter().enumerate().filter(|(_, s)| matches!(s, Slot::Ready(_))).map(|(i, _)| i).collect();
+        Task::batch(ready.into_iter().map(|i| self.decode_task(i, want)).collect::<Vec<_>>())
     }
 
     fn set_zoom(&mut self, zoom: f32) -> Task<Message> {
@@ -972,6 +1003,7 @@ impl App {
                 }
             }
             Msg::PanEnd => state.panning = false,
+            Msg::ToggleTranslation => return state.toggle_translation(),
             Msg::ToggleBookmark => {
                 if state.slots.is_empty() {
                     return Task::none();
@@ -1188,6 +1220,7 @@ impl App {
                 return Task::batch([self.update_reader(Msg::Width(100.0)), self.update_reader(Msg::WidthDone)]);
             }
             keyboard::Key::Character("b") => return self.update_reader(Msg::ToggleBookmark),
+            keyboard::Key::Character("t") => return self.update_reader(Msg::ToggleTranslation),
             keyboard::Key::Named(Named::ArrowRight) if paged => return self.turn(if rtl { -1 } else { 1 }),
             keyboard::Key::Named(Named::ArrowLeft) if paged => return self.turn(if rtl { 1 } else { -1 }),
             keyboard::Key::Named(Named::ArrowDown | Named::PageDown | Named::Space) if paged => return self.turn(1),
@@ -1251,6 +1284,7 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
                 format!("Page {} of {}", state.current + 1, state.slots.len())
             }),
             bookmark_toggle(state),
+            translation_toggle(state),
             size_control(state),
             pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Reader(Msg::Mode(m))).style(ui::select).font(ui::look().font).text_size(13),
             button(ui::text(if chrome.fullscreen { "Exit full screen" } else { "Full screen" }).size(13))
@@ -1277,6 +1311,16 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(|_| container::Style { background: Some(ui::look().reader_bg.into()), ..Default::default() })
+        .into()
+}
+
+/// Shown only when a translated copy exists: English pages on/off (T).
+fn translation_toggle<'a>(state: &'a State) -> Element<'a, Message> {
+    let Some(t) = &state.translation else { return space().into() };
+    button(ui::text(if state.translated { format!("{} ✓", t.label()) } else { t.label().to_owned() }).size(13))
+        .on_press(Message::Reader(Msg::ToggleTranslation))
+        .padding([5, 12])
+        .style(ui::chip(state.translated))
         .into()
 }
 

@@ -27,6 +27,47 @@ pub struct DecodedPage {
     pub height: u32,
 }
 
+/// A translated copy of a book, written by the `inkreel-translate` helper beside the Profile's
+/// data (`<profile>/translations/<book fingerprint>/<language>/`): one image per translated page
+/// and a `manifest.json` naming them. The book itself is never changed.
+#[derive(Clone, Debug)]
+pub struct Translation {
+    dir: PathBuf,
+    /// Page index in the book (0-based) to file name.
+    pages: std::collections::HashMap<usize, String>,
+}
+
+impl Translation {
+    /// The English copy for the book with this fingerprint, if the helper has made one.
+    pub fn find(profile_dir: &Path, fingerprint: &str) -> Option<Self> {
+        if fingerprint.is_empty() || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let dir = profile_dir.join("translations").join(fingerprint).join("en");
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).ok()?).ok()?;
+        let pages: std::collections::HashMap<usize, String> = manifest
+            .get("pages")?
+            .as_object()?
+            .iter()
+            .filter_map(|(k, v)| {
+                let name = v.as_str()?;
+                // A plain file name only: the manifest can't point outside its folder.
+                (!name.is_empty() && !name.contains(['/', '\\']) && name != "..").then_some((k.parse().ok()?, name.to_owned()))
+            })
+            .collect();
+        (!pages.is_empty()).then_some(Self { dir, pages })
+    }
+
+    /// The translated image for page `index`, when that page was translated.
+    pub fn page(&self, index: usize) -> Option<PathBuf> {
+        self.pages.get(&index).map(|n| self.dir.join(n))
+    }
+
+    pub fn label(&self) -> &'static str {
+        "English"
+    }
+}
+
 /// Cache key for one page of a chapter (shared by the reader and Downloads).
 pub fn page_key(source: i64, manga_url: &str, chapter_url: &str, index: usize) -> String {
     format!("{source}|{manga_url}|{chapter_url}|{index}")
@@ -135,6 +176,22 @@ pub fn trim_cache(dir: &Path, max_bytes: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translation_is_found_by_fingerprint_and_stays_in_its_folder() {
+        let tmp = std::env::temp_dir().join(format!("inkreel-tr-{}", std::process::id()));
+        let dir = tmp.join("translations").join("00ff").join("en");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(Translation::find(&tmp, "00ff").is_none(), "no manifest yet");
+        std::fs::write(dir.join("manifest.json"), r#"{"pages":{"0":"0001.jpg","3":"../../x.jpg","4":"a/b.jpg"}}"#).unwrap();
+        let t = Translation::find(&tmp, "00ff").unwrap();
+        assert_eq!(t.page(0), Some(dir.join("0001.jpg")));
+        assert_eq!(t.page(1), None, "untranslated pages fall back to the book");
+        assert_eq!(t.page(3), None, "names with a path are refused");
+        assert_eq!(t.page(4), None);
+        assert!(Translation::find(&tmp, "../00ff").is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     fn tiny_png() -> Vec<u8> {
         let img = image::RgbaImage::from_pixel(4, 6, image::Rgba([200, 10, 10, 255]));

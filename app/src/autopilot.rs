@@ -16,6 +16,7 @@
 //!   key <name>                    tap a key in the reader (right, left, down, space, f, escape…)
 //!   keydown|keyup <name>          hold / release a key (smooth scrolling)
 //!   bookmark                      toggle a bookmark on the current page
+//!   translation                   reader: switch between the book's pages and its translated copy
 //!   rail <pages> / rail-release   drag the page rail to a position (in pages) / let go
 //!   width <percent>               page width in the scrolling modes
 //!   chapter-rail <i> / chapter-rail-release   drag the chapter rail / let go (opens it)
@@ -525,6 +526,7 @@ impl App {
                 let t = self.update_reader(reader::Msg::Zoom(pct));
                 Task::batch([t, self.update_reader(reader::Msg::WidthDone)])
             }
+            "translation" => self.update_reader(reader::Msg::ToggleTranslation),
             "bookmark" => {
                 ap_wait(self, Wait::Pages);
                 self.update_reader(reader::Msg::ToggleBookmark)
