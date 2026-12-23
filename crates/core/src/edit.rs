@@ -57,19 +57,13 @@ impl MangaEdit {
         let text = |v: Option<String>, orig: Option<&str>| {
             v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty() && Some(s.as_str()) != orig.map(str::trim))
         };
-        let mut tags: Vec<String> = Vec::new();
-        for t in self.genre.into_iter().flatten() {
-            let t = t.trim();
-            if !t.is_empty() && !tags.iter().any(|x| x.to_lowercase() == t.to_lowercase()) {
-                tags.push(t.to_owned());
-            }
-        }
+        let tags = tidy_tags(self.genre.as_deref().unwrap_or_default());
         MangaEdit {
             title: text(self.title, Some(&source.title)),
             author: text(self.author, source.author.as_deref()),
             artist: text(self.artist, source.artist.as_deref()),
             description: text(self.description, source.description.as_deref()),
-            genre: (!tags.is_empty() && tags != source.genre).then_some(tags),
+            genre: (!tags.is_empty() && tags != tidy_tags(&source.genre)).then_some(tags),
             // 0 is "unknown", which Komikku's Backups read as "not edited".
             status: self.status.filter(|s| *s != 0 && *s != source.status),
             cover: match self.cover {
@@ -78,6 +72,17 @@ impl MangaEdit {
             },
         }
     }
+}
+
+/// Trimmed, without blanks and repeats (ignoring case).
+fn tidy_tags(tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in tags.iter().map(|t| t.trim()) {
+        if !t.is_empty() && !out.iter().any(|x| x.to_lowercase() == t.to_lowercase()) {
+            out.push(t.to_owned());
+        }
+    }
+    out
 }
 
 /// `cover_file, cover_url` starting at column `i` (both NULL when there's no `manga_edit` row).
@@ -282,6 +287,11 @@ mod tests {
         // Tags are trimmed and repeated ones dropped.
         store.set_manga_edit(id, &MangaEdit { genre: Some(vec![" A".into(), "b".into(), "a".into()]), ..Default::default() }).unwrap();
         assert_eq!(store.manga_edit(id).unwrap().genre, Some(vec!["A".to_owned(), "b".to_owned()]));
+        // A Source that repeats a tag doesn't make its own list look edited.
+        let messy = MangaDetails { genre: vec!["Action".into(), " action".into()], ..details("Messy") };
+        let id = store.upsert_manga(&messy).unwrap();
+        store.set_manga_edit(id, &MangaEdit { genre: Some(messy.genre), ..Default::default() }).unwrap();
+        assert!(store.manga_edit(id).unwrap().is_empty());
     }
 
     #[test]

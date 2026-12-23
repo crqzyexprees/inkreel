@@ -10,7 +10,7 @@ use iced::{
     Alignment, Font, Background, Border, Color, Element, Length, Shadow, Theme, Vector,
     theme::Palette,
     font::{Family, Weight},
-    widget::{button, column, container, pick_list, text as iced_text, text_input as input_widget},
+    widget::{button, column, container, pick_list, text as iced_text, text_editor, text_input as input_widget},
 };
 
 use crate::app::Message;
@@ -351,6 +351,20 @@ pub fn input(_: &Theme, status: input_widget::Status) -> input_widget::Style {
 /// A themed text field.
 pub fn text_input<'a>(placeholder: &str, value: &str) -> input_widget::TextInput<'a, Message> {
     iced::widget::text_input(placeholder, value).style(input).font(look().font).padding([8, 12])
+}
+
+/// A multi-line text box, matching [`input`].
+pub fn editor(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let s = input(
+        theme,
+        match status {
+            text_editor::Status::Active => input_widget::Status::Active,
+            text_editor::Status::Hovered => input_widget::Status::Hovered,
+            text_editor::Status::Focused { is_hovered } => input_widget::Status::Focused { is_hovered },
+            text_editor::Status::Disabled => input_widget::Status::Disabled,
+        },
+    );
+    text_editor::Style { background: s.background, border: s.border, placeholder: s.placeholder, value: s.value, selection: s.selection }
 }
 
 pub fn select(_: &Theme, status: pick_list::Status) -> pick_list::Style {

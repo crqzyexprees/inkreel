@@ -12,7 +12,7 @@ use inkreel_core::{
 use crate::{
     app::{App, CoverKey, Message, Screen},
     mode::ReadingMode,
-    screens::{home, library::cover_view, reader},
+    screens::{edit_info, home, library::cover_view, reader},
     ui,
 };
 
@@ -34,6 +34,8 @@ pub struct State {
     pub page_counts: std::collections::HashMap<i64, i64>,
     /// Page bookmarks in reading order: (chapter id, chapter name, page).
     pub bookmarks: Vec<(i64, String, i64)>,
+    /// The Edit info form, while it's open (it takes the page's place).
+    pub edit: Option<edit_info::State>,
 }
 
 impl State {
@@ -59,6 +61,7 @@ impl State {
             downloaded,
             page_counts,
             bookmarks,
+            edit: None,
         }
     }
 
@@ -90,6 +93,7 @@ impl State {
             downloaded: Default::default(),
             page_counts: Default::default(),
             bookmarks: Vec::new(),
+            edit: None,
         }
     }
 
@@ -131,6 +135,8 @@ pub enum Msg {
     DeleteDownload(i64),
     Bulk(Bulk),
     Migrate,
+    /// Open the Edit info form.
+    EditInfo,
     /// Open the manga's page on the Source's website in the system browser.
     OpenWeb,
     WebOpened(Result<(), String>),
@@ -271,6 +277,9 @@ impl App {
                 let here = std::mem::replace(&mut self.screen, Screen::Library(Default::default()));
                 return self.open_migrate(from, Box::new(here));
             }
+            Msg::EditInfo => self.open_edit_info(),
+            // Back out of the form first (it asks if there are changes).
+            Msg::Back if state.edit.is_some() => return self.update_edit_info(edit_info::Msg::Cancel),
             Msg::Back => {
                 let back = std::mem::replace(&mut state.back, Box::new(Screen::Library(Default::default())));
                 s.reload_library();
@@ -444,6 +453,9 @@ fn failure_block<'a>(f: &'a inkreel_core::UpdateFailure, loading: bool) -> Eleme
 
 pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Message> {
     let e = &state.entry;
+    if let Some(edit) = &state.edit {
+        return edit_info::view(edit, s, e.id);
+    }
     let cover = container(cover_view(s.cover(CoverKey::Manga(e.id)), &e.title)).width(210).height(310);
     let lib_btn = if e.favorite {
         button(ui::text("In Library ✓")).on_press(Message::Manga(Msg::ToggleLibrary)).style(ui::secondary)
@@ -479,6 +491,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                 .style(ui::primary),
             lib_btn,
             button(ui::text("Categories")).on_press(Message::Manga(Msg::ShowCategories)).style(ui::secondary),
+            button(ui::text("Edit info")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::EditInfo))).style(ui::secondary),
             button(ui::text("Migrate")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::Migrate))).style(ui::secondary),
             button(ui::text("Open in browser")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::OpenWeb))).style(ui::secondary),
             button(ui::text(if state.loading { "Refreshing…" } else { "Refresh" }))

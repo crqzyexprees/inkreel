@@ -49,6 +49,9 @@
 //!   ext-settings <extension name>  open an installed Extension's Source settings
 //!   nsfw on|off                    show / hide 18+ Extensions and Sources
 //!   chapter-bookmark <i> / mark-previous <i>   on a manga's page (chapters newest first)
+//!   edit-info open|save|cancel|discard|reset-all   the Edit info form on a manga's page
+//!   edit-info <title|author|artist|status|tags|description|cover>=<value>   fill in a field (status: 1–6;
+//!                                 cover: a file path or a web address), or reset it with an empty value
 //!   web                           a manga's page → Open in browser
 //!   chapters panel|flip|clear|sort <source|number|date|name>|filter <unread|downloaded|bookmarked>|scanlator <name>=on|off
 //!   library-filter <unread|started|downloaded|bookmarked|completed|clear>   cycle one (ignored → ✓ → ✕)
@@ -790,6 +793,44 @@ impl App {
                 match msg {
                     Some(m) => self.update_manga(m),
                     None => Task::none(),
+                }
+            }
+            "edit-info" => {
+                use crate::screens::edit_info::{Field, Msg as E, StatusChoice};
+                use iced::widget::text_editor::{Action, Edit};
+                match arg.split_once('=') {
+                    None => match arg.as_str() {
+                        "open" => self.update_manga(crate::screens::manga::Msg::EditInfo),
+                        "save" => self.update_edit_info(E::Save),
+                        "cancel" => self.update_edit_info(E::Cancel),
+                        "discard" => self.update_edit_info(E::Discard),
+                        _ => self.update_edit_info(E::ResetAll),
+                    },
+                    Some((field, v)) => {
+                        let v = v.to_owned();
+                        let reset = Field::ALL.into_iter().find(|f| v.is_empty() && format!("{f:?}").eq_ignore_ascii_case(field));
+                        match (reset, field) {
+                            (Some(f), _) => self.update_edit_info(E::Reset(f)),
+                            (_, "title") => self.update_edit_info(E::Title(v)),
+                            (_, "author") => self.update_edit_info(E::Author(v)),
+                            (_, "artist") => self.update_edit_info(E::Artist(v)),
+                            (_, "status") => self.update_edit_info(E::Status(StatusChoice(v.parse().unwrap_or(1)))),
+                            (_, "tags") => {
+                                let _ = self.update_edit_info(E::NewTag(v));
+                                self.update_edit_info(E::AddTag)
+                            }
+                            (_, "description") => {
+                                let _ = self.update_edit_info(E::Description(Action::SelectAll));
+                                self.update_edit_info(E::Description(Action::Edit(Edit::Paste(std::sync::Arc::new(v)))))
+                            }
+                            (_, "cover") if v.starts_with("http") => {
+                                let _ = self.update_edit_info(E::Address(v));
+                                self.update_edit_info(E::UseAddress)
+                            }
+                            (_, "cover") => self.update_edit_info(E::FilePicked(Some(v.into()))),
+                            _ => Task::none(),
+                        }
+                    }
                 }
             }
             "library-filter" => match library::Filter::ALL.into_iter().find(|f| format!("{f:?}").eq_ignore_ascii_case(&arg)) {
