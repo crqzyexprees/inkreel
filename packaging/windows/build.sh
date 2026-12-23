@@ -9,6 +9,8 @@
 #   dav1d/libarchive libraries are then MSYS2's own packages, downloaded and checked.
 #
 # Options: --no-installer (stop after the app folder), --debug (unoptimised build, for a quick try).
+# INKREEL_WIN_BIN=<folder> packages the inkreel.exe and inkreel-novel.exe found there instead of
+# building them.
 # Unsigned: Windows SmartScreen warns on first run until the installer is signed.
 set -euo pipefail
 
@@ -56,7 +58,7 @@ if [[ $on_windows == 0 ]]; then
         while read -r file sum; do
             [[ "$file" == \#* || -z "$file" ]] && continue
             fetch "https://repo.msys2.org/mingw/mingw64/$file" "$file" "$sum"
-            tar --zstd --no-same-owner -xf "$dl/$file" -C "$work" mingw64
+            tar --zstd --no-same-owner -xf "$dl/$file" -C "$work" --exclude=".[A-Z]*"
         done < "$here/mingw-libs.txt"
         touch "$stamp"
     fi
@@ -69,17 +71,23 @@ else
     objdump=objdump
 fi
 
-echo "== building Inkreel $version for Windows ($profile)"
-flags=(--locked --target "$target" -p inkreel -p inkreel-novel)
-[[ $profile == release ]] && flags+=(--release)
-(cd "$src" && cargo build "${flags[@]}")
-bin="${CARGO_TARGET_DIR:-$src/target}/$target/$profile"
+if [[ -n "${INKREEL_WIN_BIN:-}" ]]; then
+    bin="$INKREEL_WIN_BIN"
+else
+    echo "== building Inkreel $version for Windows ($profile)"
+    flags=(--locked --target "$target" -p inkreel -p inkreel-novel)
+    [[ $profile == release ]] && flags+=(--release)
+    (cd "$src" && cargo build "${flags[@]}")
+    bin="${CARGO_TARGET_DIR:-$src/target}/$target/$profile"
+fi
 
 echo "== laying out the app folder"
 rm -rf "$stage"
 mkdir -p "$stage/licenses"
 cp "$bin/inkreel.exe" "$bin/inkreel-novel.exe" "$stage/"
 cp "$src/assets/icons/inkreel.ico" "$stage/"
+# A release build is already stripped; anything else carries debug tables many times its size.
+"${objdump%objdump}strip" "$stage/inkreel.exe" "$stage/inkreel-novel.exe"
 
 # The DLLs the programs need that Windows doesn't have: follow the import tables through
 # MSYS2's bin folder until nothing new turns up.
