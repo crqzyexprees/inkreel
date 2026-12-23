@@ -22,6 +22,10 @@ _Avoid_: Favorites, collection
 Checking the Sources of every manga in a Profile's Library for new chapters; it runs when the app opens, when the person asks, and optionally on a timer they choose, never while the app is closed.
 _Avoid_: Refresh, sync, check
 
+**Edit info**:
+A person's own title, author, artist, status, tags, description or cover for a manga, shown in place of what its Source says. The Source's values are kept underneath: they decide where Downloads go and whether new chapters are checked, and an edit can always be undone. Edits travel in Backups in Komikku's format, except a cover picked from a file.
+_Avoid_: Custom info, override, metadata
+
 **Local Library**:
 The files and folders a Profile has added from anywhere on the computer (comics, PDFs, EPUB comics and novels), read where they already live rather than moved; kept separate from the Library and left out of Backups.
 _Avoid_: Files, imports, local source

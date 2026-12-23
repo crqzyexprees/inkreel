@@ -25,6 +25,7 @@ It runs on x86_64 distributions with glibc 2.35 or newer (Ubuntu 22.04+, Debian 
 - **Mihon backups**: create a Profile from a phone backup (`.tachibk`), and export a backup the phone can restore.
 - **Extensions**: add Extension Repos, install, update and uninstall Mihon extensions, browse and search Sources, and save searches with their filters.
 - **Reader**: Mihon's five Reading Modes, keyboard and mouse controls, zoom, fullscreen, offline re-reading of recent chapters.
+- **Edit info**: give a manga your own title, author, artist, status, tags, description or cover; Refresh never overwrites it, one click brings the Source's back, and Backups carry it to and from Komikku.
 - **Downloads**: chapters saved as CBZ with `ComicInfo.xml`.
 - **Local Library**: read your own CBZ/ZIP, CBR, CB7, CBT, image folders, PDF and EPUB comics where they are. Inkreel never moves or edits them.
 - **EPUB novels**: shown as published (vertical Japanese text and ruby included) with [foliate-js](https://github.com/johnfactotum/foliate-js) in the system's web engine (WebKitGTK 4.1), in their own window; text size, theme, margins, font, pages or scrolling, table of contents, and your place is remembered. Without WebKitGTK everything else still works.
