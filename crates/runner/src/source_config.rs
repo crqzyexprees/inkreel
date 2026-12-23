@@ -89,7 +89,7 @@ const PREF_FIELDS: &str = "__typename
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RawPref {
+pub(crate) struct RawPref {
     #[serde(rename = "__typename")]
     typename: String,
     key: Option<String>,
@@ -118,7 +118,7 @@ fn yes() -> bool {
     true
 }
 
-fn parse_prefs(raw: Vec<RawPref>) -> Vec<SourcePreference> {
+pub(crate) fn parse_prefs(raw: Vec<RawPref>) -> Vec<SourcePreference> {
     raw.into_iter()
         .enumerate()
         .filter_map(|(position, r)| {
@@ -281,7 +281,7 @@ impl FilterList {
     }
 
     /// What differs from the defaults, as the runner wants it.
-    fn changes(&self) -> Vec<Value> {
+    pub(crate) fn changes(&self) -> Vec<Value> {
         let mut out = Vec::new();
         for (i, (f, d)) in self.filters.iter().zip(&self.defaults).enumerate() {
             if let (Filter::Group { filters, .. }, Filter::Group { filters: dfs, .. }) = (f, d) {
@@ -323,7 +323,7 @@ const FILTER_FIELDS: &str = "__typename
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RawFilter {
+pub(crate) struct RawFilter {
     #[serde(rename = "__typename")]
     typename: String,
     #[serde(default)]
@@ -340,12 +340,12 @@ struct RawFilter {
 }
 
 #[derive(Deserialize)]
-struct RawSort {
+pub(crate) struct RawSort {
     index: usize,
     ascending: bool,
 }
 
-fn parse_filter(r: RawFilter) -> Filter {
+pub(crate) fn parse_filter(r: RawFilter) -> Filter {
     let name = r.name;
     match r.typename.as_str() {
         "SeparatorFilter" => Filter::Separator,

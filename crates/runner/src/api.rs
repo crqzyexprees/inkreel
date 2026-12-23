@@ -512,7 +512,7 @@ fn long_string<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<i64, D::E
 }
 
 /// Runner errors are often Java exception text; keep the human part.
-fn clean_error(msg: &str) -> String {
+pub(crate) fn clean_error(msg: &str) -> String {
     let msg = msg.trim();
     let msg = msg.rsplit_once("Exception: ").map(|(_, m)| m).unwrap_or(msg);
     msg.lines().next().unwrap_or_default().chars().take(300).collect()
