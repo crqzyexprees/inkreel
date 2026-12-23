@@ -88,12 +88,29 @@ still hold, and old files change nothing.
 encrypted (Profile encryption is parked). Someone who can read your disk can read your Library
 anyway.
 
-## What is measured
+## What is measured (2026-12-23, this branch)
 
-See `big-bets/jobs/08/STATUS.md` for the exact commands and numbers of the latest run:
-random schedules with crashes, wrong clocks, half-written, damaged, stale and duplicated files
-and devices restored from old copies (`cargo run --release -p inkreel-core --example sync_sim`),
-and two real Profile databases with a 10,000-manga Library (`--example sync_bench`).
+`cargo run --release -p inkreel-core --example sync_sim -- 1000000 3`: random schedules against
+the real merge and file code (2–4 devices, up to 5 items, 40 steps, then everyone syncs twice),
+judged by a separate record of who had seen what.
+
+| run | schedules | ended different | lost a change its author had seen | damaged file accepted | final value not the last by real time |
+|---|---|---|---|---|---|
+| faults + clocks up to two years wrong | 1,000,000 | 0 | 0 | 0 | 397,132 (39.7%) |
+| faults, right clocks | 100,000 | 0 | 0 | 0 | 0 |
+| no faults, right clocks | 100,000 | 0 | 0 | 0 | 0 |
+| Komikku's tie rule, no faults (comparison) | 100,000 | 53,662 (53.7%) | 0 | 0 | 72,558 (72.6%) |
+
+The main run held 18,750,466 changes, 21,201,843 syncs, 2,168,805 crashes, 27,509,978 skipped
+files (another Profile's, cut-off, damaged, half-written) and 2,398,678 restores of an old
+copy. The schedules are far busier than real use, and they exercise the merge and the files,
+not the database layer; that has its own tests (two and three real Profile databases, random
+use, cut and stale files).
+
+`--example sync_bench`: two real Profile databases, a made-up 10,000-manga Library (30 chapters
+each, 10 read; 120,008 registers), on a busy shared machine: first sync 4.3 s and a 1,441,832
+byte file; an empty device takes everything in 10.3 s; a normal sync after reading one chapter
+2.5 s on each side, rewriting the whole file; nothing new: about 2 s, nothing written.
 
 ## What is not promised
 
