@@ -207,6 +207,8 @@ pub enum Message {
     Tick,
     Event(iced::Event, window::Id),
     CloseRequested(window::Id),
+    /// The sync on opening a Profile finished: changes taken from other devices, or why not.
+    AutoSynced(Result<Option<usize>, String>),
     DismissToast,
     Nav(Tab),
     SwitchProfile,
@@ -256,6 +258,7 @@ impl Message {
             Message::Tick => "Tick",
             Message::Event(..) => "Event",
             Message::CloseRequested(_) => "CloseRequested",
+            Message::AutoSynced(_) => "AutoSynced",
             Message::DismissToast => "DismissToast",
             Message::Nav(_) => "Nav",
             Message::SwitchProfile => "SwitchProfile",
@@ -444,6 +447,7 @@ impl App {
 
     /// Open a Profile: load its Library, start the runner in the background, run a Library Update.
     pub fn open_profile(&mut self, profile: Profile) -> Task<Message> {
+        let profile_id = profile.id;
         let store = match self.profiles.open_store(profile.id) {
             Ok(s) => s,
             Err(e) => {
@@ -511,7 +515,20 @@ impl App {
             Task::none()
         };
         // The Download queue left when this Profile was last open carries on (unless paused).
-        Task::batch([self.start_runner(), update, self.resume_saved_downloads()])
+        // Sync on opening, off the UI thread; whatever happens, the Profile is already open.
+        let (data, id) = (self.data.clone(), profile_id);
+        let sync = Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let store = inkreel_core::ProfileStore::open(&data, id).map_err(|e| e.to_string())?;
+                    store.sync_auto().map(|r| r.map(|r| r.pulled)).map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            },
+            Message::AutoSynced,
+        );
+        Task::batch([self.start_runner(), update, self.resume_saved_downloads(), sync])
     }
 
     pub fn start_runner(&mut self) -> Task<Message> {
@@ -569,6 +586,9 @@ impl App {
                         r.save_progress(&s.store);
                     }
                     s.runner.stop_on_exit();
+                    // Sync on closing: wait a few seconds at most, then close whatever happened.
+                    let done = sync_in_background(self.data.clone(), s.profile.id);
+                    let _ = done.recv_timeout(std::time::Duration::from_secs(4));
                 }
                 window::close(id)
             }
@@ -577,9 +597,29 @@ impl App {
                 Task::none()
             }
             Message::Nav(tab) => self.leave_for(tab),
+            Message::AutoSynced(r) => {
+                match r {
+                    Ok(Some(taken)) if taken > 0 => {
+                        if let Some(s) = &mut self.session {
+                            s.reload_library();
+                            if let Screen::Home(_) = self.screen {
+                                self.screen = Screen::Home(home::State::load(&s.store, &s.library));
+                            }
+                        }
+                        self.toast(format!("Synced: {taken} changes from your other devices"));
+                    }
+                    Ok(_) => {}
+                    // Settings → Sync shows why; nothing here gets in the way of reading.
+                    Err(e) => tracing::warn!("sync on opening the Profile failed: {e}"),
+                }
+                Task::none()
+            }
             Message::SwitchProfile => {
                 if let (Screen::Reader(r), Some(s)) = (&mut self.screen, &self.session) {
                     r.save_progress(&s.store);
+                }
+                if let Some(s) = &self.session {
+                    let _ = sync_in_background(self.data.clone(), s.profile.id);
                 }
                 if self.fullscreen {
                     let _ = self.set_fullscreen(false);
@@ -1508,4 +1548,18 @@ mod tests {
         reuse_cover(&mut covers, 5, 1);
         assert_eq!(shown(&covers, manga), Some(h));
     }
+}
+
+/// Sync a Profile on its own thread and connection (leaving a Profile, closing the app). The
+/// receiver hears when it is over; a failure is only logged and kept for Settings → Sync.
+fn sync_in_background(data: inkreel_core::DataDir, profile: i64) -> std::sync::mpsc::Receiver<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        match inkreel_core::ProfileStore::open(&data, profile).and_then(|s| s.sync_auto()) {
+            Ok(_) => {}
+            Err(e) => tracing::warn!("sync on leaving the Profile failed: {e}"),
+        }
+        let _ = tx.send(());
+    });
+    rx
 }

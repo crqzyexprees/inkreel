@@ -62,24 +62,34 @@ pub struct BridgeReport {
     pub manga_not_here: usize,
 }
 
-/// The whole file: every chapter both sides have goes through [`bridge_chapter`]. What the
-/// phone had newer is written into this Profile; what this Profile had newer is written into
-/// `theirs`, which the caller then puts back where Komikku reads it. Everything else in
-/// `theirs` that `tachibk` knows is left as it was. Fields `tachibk` doesn't know are NOT kept
-/// (prost drops them), so this must not be pointed at a real phone's file yet.
-pub fn bridge_backup(store: &crate::ProfileStore, theirs: &mut tachibk::Backup, wall_ms: u64) -> crate::Result<BridgeReport> {
+/// The whole file as stored (gzip or not): what the phone had newer is written into this
+/// Profile; what this Profile had newer comes back as the new file for Komikku. Only those
+/// chapters' read, bookmark, page, version and last-modified fields are changed
+/// (`tachibk::raw::patch_chapters`): every other byte of Komikku's file, including fields this
+/// app doesn't know, is kept as it was. Nothing to write back: the same bytes are returned.
+pub fn bridge_file(store: &crate::ProfileStore, file: &[u8], wall_ms: u64) -> crate::Result<(BridgeReport, Vec<u8>)> {
+    let theirs = tachibk::Backup::decode_bytes(file)?;
+    let (report, patches) = bridge_backup(store, &theirs, wall_ms)?;
+    let out = tachibk::raw::patch_file(file, &patches).ok_or_else(|| crate::Error::Sync("Komikku's file couldn't be read field by field".into()))?;
+    Ok((report, out))
+}
+
+/// Decides every chapter both sides have with [`bridge_chapter`]; takes the phone's newer
+/// places into this Profile and returns the changes to make in the file.
+pub fn bridge_backup(store: &crate::ProfileStore, theirs: &tachibk::Backup, wall_ms: u64) -> crate::Result<(BridgeReport, Vec<tachibk::raw::ChapterPatch>)> {
     use rusqlite::{OptionalExtension, params};
     let (_, state) = store.sync_capture(wall_ms)?;
     // Stamps here are in the shared time; the phone's are by its own clock.
     let offset = store.sync_clock()?.offset;
     let mut report = BridgeReport::default();
-    for m in &mut theirs.manga {
+    let mut patches = Vec::new();
+    for (mi, m) in theirs.manga.iter().enumerate() {
         let (source, Some(murl)) = (m.source_id(), m.url.clone()) else { continue };
         let Some(manga_id) = store.find_manga(source, &murl)? else {
             report.manga_not_here += 1;
             continue;
         };
-        for c in &mut m.chapters {
+        for (ci, c) in m.chapters.iter().enumerate() {
             let Some(curl) = c.url.clone() else { continue };
             let row: Option<(bool, bool, i64)> = store
                 .db
@@ -104,11 +114,7 @@ pub fn bridge_backup(store: &crate::ProfileStore, theirs: &mut tachibk::Backup, 
                     report.taken += 1;
                 }
                 Bridge::WriteOurs { version, last_modified_at } => {
-                    c.read = read;
-                    c.bookmark = bookmark;
-                    c.last_page_read = last_page_read;
-                    c.version = version;
-                    c.last_modified_at = last_modified_at;
+                    patches.push(tachibk::raw::ChapterPatch { manga: mi, chapter: ci, read, bookmark, last_page_read, last_modified_at, version });
                     report.written += 1;
                 }
             }
@@ -117,7 +123,7 @@ pub fn bridge_backup(store: &crate::ProfileStore, theirs: &mut tachibk::Backup, 
     // What was taken from the phone is a change here like any other, and goes on to the
     // other copies of Inkreel at the next sync.
     store.sync_capture(wall_ms)?;
-    Ok(report)
+    Ok((report, patches))
 }
 
 #[cfg(test)]

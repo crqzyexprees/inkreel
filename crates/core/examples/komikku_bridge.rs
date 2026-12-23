@@ -82,10 +82,9 @@ fn main() {
         }
         "bridge" => {
             let s = store(&a[1]);
-            let mut b = Backup::read_file(&a[2]).unwrap();
-            let r = komikku::bridge_backup(&s, &mut b, now() as u64).unwrap();
+            let (r, out) = komikku::bridge_file(&s, &std::fs::read(&a[2]).unwrap(), now() as u64).unwrap();
             println!("bridge: {r:?}");
-            save(&a[3], &b);
+            std::fs::write(&a[3], out).unwrap();
         }
         _ => {
             let (m, c) = urls(n(2), n(3));

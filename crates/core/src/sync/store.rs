@@ -499,6 +499,9 @@ impl ProfileStore {
 
     fn sync_folder_inner(&self, folder: &Path, key: &SyncKey, wall_ms: u64, boot: Option<(u64, u64)>) -> Result<SyncReport> {
         use std::io::Read;
+        // One sync at a time in this app (opening a Profile and Sync now can overlap).
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::create_dir_all(folder)?;
         self.sync_schema()?;
         let mut report = SyncReport::default();
@@ -590,6 +593,16 @@ impl ProfileStore {
         Ok(report)
     }
 
+    /// Sync if this Profile has a folder and a key set; `None` when it hasn't. For syncing
+    /// on opening and closing a Profile: the outcome goes to `sync_last` either way.
+    pub fn sync_auto(&self) -> Result<Option<SyncReport>> {
+        let set = |k: &str| self.setting(k).ok().flatten().is_some_and(|v| !v.trim().is_empty());
+        if !(set("sync_folder") && set("sync_key")) {
+            return Ok(None);
+        }
+        self.sync_now().map(Some)
+    }
+
     /// Settings → Sync now: uses this Profile's `sync_folder` and `sync_key` settings, and
     /// records the outcome in `sync_last` (`ok|time|taken|sent` or `err|time|why`).
     pub fn sync_now(&self) -> Result<SyncReport> {
@@ -613,15 +626,69 @@ impl ProfileStore {
     }
 }
 
-/// Which start of the computer this is, and milliseconds since (counting sleep). Linux only
-/// for now; elsewhere the device's clock is used as it is.
+/// Which start of the computer this is, and milliseconds since (counting sleep). `None`
+/// where it can't be told: the device's clock is then used as it is.
+#[cfg(target_os = "linux")]
 fn boot_time() -> Option<(u64, u64)> {
     let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     let up = std::fs::read_to_string("/proc/uptime").ok()?;
     let secs: f64 = up.split_whitespace().next()?.parse().ok()?;
+    Some((boot_hash(id.trim()), (secs * 1000.0) as u64))
+}
+
+/// Windows: `GetTickCount64` counts from the start and through sleep; the start is told apart
+/// by the boot counter Windows keeps in the registry (not there if prefetching is off: then
+/// `None`). Compiles; not yet run on a real Windows.
+#[cfg(windows)]
+fn boot_time() -> Option<(u64, u64)> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTickCount64() -> u64;
+    }
+    let out = std::process::Command::new("reg")
+        .args(["query", r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters", "/v", "BootId"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let id = text.lines().find(|l| l.contains("BootId"))?.split_whitespace().last()?.to_owned();
+    // SAFETY: no arguments, no pointers; always available since Windows Vista.
+    Some((boot_hash(&id), unsafe { GetTickCount64() }))
+}
+
+/// macOS: `mach_continuous_time` counts from the start and through sleep; the start is told
+/// apart by `kern.bootsessionuuid`. Not compiled or run here (no macOS toolchain).
+#[cfg(target_os = "macos")]
+fn boot_time() -> Option<(u64, u64)> {
+    unsafe extern "C" {
+        fn mach_continuous_time() -> u64;
+        fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
+    }
+    let out = std::process::Command::new("sysctl").args(["-n", "kern.bootsessionuuid"]).output().ok()?;
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if id.is_empty() {
+        return None;
+    }
+    let mut base = [0u32; 2];
+    // SAFETY: `base` is the two u32 (numer, denom) the call fills in.
+    let ticks = unsafe {
+        if mach_timebase_info(&mut base) != 0 || base[1] == 0 {
+            return None;
+        }
+        mach_continuous_time()
+    };
+    Some((boot_hash(&id), (ticks as u128 * base[0] as u128 / base[1] as u128 / 1_000_000) as u64))
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+fn boot_time() -> Option<(u64, u64)> {
+    None
+}
+
+#[allow(dead_code)]
+fn boot_hash(id: &str) -> u64 {
     let mut h = [0u8; 8];
-    h.copy_from_slice(&<sha2::Sha256 as sha2::Digest>::digest(id.trim().as_bytes())[..8]);
-    Some((u64::from_le_bytes(h) | 1, (secs * 1000.0) as u64))
+    h.copy_from_slice(&<sha2::Sha256 as sha2::Digest>::digest(id.as_bytes())[..8]);
+    u64::from_le_bytes(h) | 1
 }
 
 #[cfg(test)]
