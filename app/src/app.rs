@@ -39,6 +39,8 @@ pub struct App {
     pub screen: Screen,
     pub session: Option<Session>,
     pub toast: Option<Toast>,
+    /// Spoken screens (F8): the app says where you are.
+    pub spoken: crate::spoken::Spoken,
     pub window: Size,
     pub fullscreen: bool,
     /// Last mouse movement (shows the full-screen reader's controls).
@@ -180,6 +182,10 @@ impl Tab {
         Self::BAR.iter().position(|t| *t == self)
     }
 
+    pub fn spoken_name(self) -> &'static str {
+        self.label()
+    }
+
     fn label(self) -> &'static str {
         match self {
             Tab::Home => "Home",
@@ -300,6 +306,7 @@ impl App {
             screen,
             session: None,
             toast: None,
+            spoken: crate::spoken::Spoken::from_env(),
             window: Size::new(1280.0, 820.0),
             fullscreen: false,
             last_pointer: Instant::now(),
@@ -389,12 +396,16 @@ impl App {
     }
 
     pub fn toast(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), error: false, action: None });
+        let text = text.into();
+        self.spoken_toast(&text);
+        self.toast = Some(Toast { text, error: false, action: None });
         self.fx.show_toast(Instant::now());
     }
 
     pub fn error(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), error: true, action: None });
+        let text = text.into();
+        self.spoken_toast(&text);
+        self.toast = Some(Toast { text, error: true, action: None });
         self.fx.show_toast(Instant::now());
     }
 
@@ -536,6 +547,7 @@ impl App {
         }
         let (screen, tab) = (self.screen_id(), self.current_tab());
         self.fx.observe(screen, tab, Instant::now());
+        self.spoken_after_update();
         task
     }
 
@@ -752,6 +764,9 @@ impl App {
                 Task::none()
             }
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                if let Some(task) = self.spoken_key(&key, modifiers) {
+                    return task;
+                }
                 if let Screen::Reader(_) = self.screen {
                     return self.update_reader(reader::Msg::Key(key, modifiers));
                 }

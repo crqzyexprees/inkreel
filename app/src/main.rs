@@ -15,6 +15,7 @@ mod pages;
 mod runner_handle;
 mod screens;
 mod speech;
+mod spoken;
 mod ui;
 mod update;
 

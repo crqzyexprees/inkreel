@@ -17,6 +17,7 @@
 //!   keydown|keyup <name>          hold / release a key (smooth scrolling)
 //!   bookmark                      toggle a bookmark on the current page
 //!   translation                   reader: switch between the book's pages and its translated copy
+//!   spoken-key f8|f1|up|down|enter|1..7   spoken screens: press that key (digits with Control)
 //!   narrate | narrate-next | narrate-prev   reader: read the page aloud / step a panel on or back
 //!   rail <pages> / rail-release   drag the page rail to a position (in pages) / let go
 //!   width <percent>               page width in the scrolling modes
@@ -529,6 +530,19 @@ impl App {
             }
             "translation" => self.update_reader(reader::Msg::ToggleTranslation),
             "narrate" => self.update_reader(reader::Msg::Narrate),
+            // Spoken screens: `spoken-key f8|f1|up|down|enter|1..7` presses that key as the reader would.
+            "spoken-key" => {
+                use keyboard::key::Named;
+                let (key, mods) = match arg.as_str() {
+                    "f8" => (keyboard::Key::Named(Named::F8), keyboard::Modifiers::default()),
+                    "f1" => (keyboard::Key::Named(Named::F1), keyboard::Modifiers::default()),
+                    "up" => (keyboard::Key::Named(Named::ArrowUp), keyboard::Modifiers::default()),
+                    "down" => (keyboard::Key::Named(Named::ArrowDown), keyboard::Modifiers::default()),
+                    "enter" => (keyboard::Key::Named(Named::Enter), keyboard::Modifiers::default()),
+                    n => (keyboard::Key::Character(n.into()), keyboard::Modifiers::COMMAND),
+                };
+                self.spoken_key(&key, mods).unwrap_or_else(Task::none)
+            }
             "narrate-next" => self.update_reader(reader::Msg::NarrateStep(1)),
             "narrate-prev" => self.update_reader(reader::Msg::NarrateStep(-1)),
             "bookmark" => {
