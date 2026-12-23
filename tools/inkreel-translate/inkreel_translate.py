@@ -428,6 +428,7 @@ def cmd_translate(a):
         return
     tr = (LocalTranslator(a.translator) if a.backend == 'local' else ServiceTranslator(a.model)); ctx = []
     for i in idx:
+        if not os.path.exists(pj(a.work, i)): continue   # page not read yet
         p = json.load(open(pj(a.work, i)))
         if not p['regions']: continue
         req = translation_request(mem, ctx, i, p['regions'])
