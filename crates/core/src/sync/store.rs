@@ -564,4 +564,68 @@ mod tests {
         a2.store.sync_with_folder(folder.path(), &key).unwrap();
         assert_eq!(picture(&a2.store), before);
     }
+
+    /// Random use of three real Profile databases through the app's own functions, syncing
+    /// through one folder at random moments: afterwards all three show the same Library.
+    #[test]
+    fn random_use_of_three_real_profiles_ends_the_same() {
+        let mut seed = 0x5EED_u64;
+        let mut rnd = move |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        for round in 0..25 {
+            let folder = tempfile::tempdir().unwrap();
+            let key = SyncKey::generate();
+            let devs = [device(), device(), device()];
+            for d in &devs {
+                for n in 0..3 {
+                    add(&d.store, n, 3);
+                }
+            }
+            add(&devs[0].store, 9, 2); // only device 0 knows this one
+            let mut now = now_millis() as u64;
+            for _ in 0..40 {
+                now += 1 + rnd(5000);
+                let s = &devs[rnd(3) as usize].store;
+                let lib: Vec<i64> = (0..3).map(|n| s.find_manga(42, &format!("/manga/{n}")).unwrap().unwrap()).collect();
+                let m = lib[rnd(3) as usize];
+                let ch = s.chapters(m).unwrap();
+                let c = ch[rnd(ch.len() as u64) as usize].id;
+                match rnd(12) {
+                    0 | 1 => s.set_favorite(m, rnd(2) == 0).unwrap(),
+                    2 | 3 => s.record_progress(c, rnd(30) as i64, rnd(4) == 0, 1000).unwrap(),
+                    4 => s.set_chapters_read(&[c], rnd(2) == 0).unwrap(),
+                    5 => s.set_bookmark(c, rnd(2) == 0).unwrap(),
+                    6 => {
+                        s.create_category(["Reading", "Later"][rnd(2) as usize]).unwrap();
+                    }
+                    7 => {
+                        if let Some(cat) = s.categories().unwrap().first() {
+                            if rnd(2) == 0 {
+                                s.delete_category(cat.id).unwrap();
+                            } else {
+                                s.set_manga_categories(m, &[cat.id]).unwrap();
+                            }
+                        }
+                    }
+                    8 => s.remove_from_history(m).unwrap(),
+                    _ => {
+                        s.sync_with_folder_at(folder.path(), &key, now).unwrap();
+                    }
+                }
+            }
+            for _ in 0..3 {
+                for d in &devs {
+                    now += 1000;
+                    d.store.sync_with_folder_at(folder.path(), &key, now).unwrap();
+                }
+            }
+            for d in &devs {
+                assert_eq!(picture(&d.store), picture(&devs[0].store), "round {round}");
+                let quiet = d.store.sync_with_folder_at(folder.path(), &key, now + 5000).unwrap();
+                assert_eq!((quiet.local_changes, quiet.pulled), (0, 0), "round {round}: {quiet:?}");
+            }
+        }
+    }
 }
