@@ -19,7 +19,8 @@ mod update;
 
 fn main() -> iced::Result {
     // `inkreel repack in.cbz out.cbz` / `inkreel restore in.cbz out.cbz`: no window.
-    if let Some(code) = books::repack::cli(&std::env::args().collect::<Vec<_>>()) {
+    let args = std::env::args().collect::<Vec<_>>();
+    if let Some(code) = books::repack::cli(&args).or_else(|| books::repack::cli_page_time(&args)) {
         std::process::exit(code);
     }
     // Before anything else (it may switch this process to X11 for embedded novels).

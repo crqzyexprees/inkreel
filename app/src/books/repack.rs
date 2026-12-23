@@ -41,14 +41,18 @@ pub fn jpeg_back(jxl: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Decode a JPEG XL page for the reader.
 pub fn decode(jxl: &[u8]) -> Result<image::DynamicImage, String> {
-    // A repacked JPEG decodes fastest and most faithfully as the JPEG it was.
-    if let Ok(jpeg) = jpeg_back(jxl)
-        && let Ok(img) = image::load_from_memory(&jpeg)
-    {
-        return Ok(img);
-    }
     let decoder = jxl_oxide::integration::JxlDecoder::new(std::io::Cursor::new(jxl)).map_err(|e| format!("couldn't read JPEG XL page: {e}"))?;
     image::DynamicImage::from_decoder(decoder).map_err(|e| format!("couldn't read JPEG XL page: {e}"))
+}
+
+/// Decode a JPEG XL page by first rebuilding the JPEG it was made from (when there is one).
+pub fn decode_via_jpeg(jxl: &[u8]) -> Result<image::DynamicImage, String> {
+    image::load_from_memory(&jpeg_back(jxl)?).map_err(|e| e.to_string())
+}
+
+/// Any picture Inkreel reads, JPEG XL included.
+pub fn load(bytes: &[u8]) -> Result<image::DynamicImage, String> {
+    if is_jxl(bytes) { decode(bytes) } else { image::load_from_memory(bytes).map_err(|e| e.to_string()) }
 }
 
 /// `cjxl` from the PATH, if installed.
@@ -167,15 +171,65 @@ pub fn cli(args: &[String]) -> Option<i32> {
     };
     Some(match result {
         Ok(r) => {
-            let pct = if r.bytes_before > 0 { 100.0 * (1.0 - r.bytes_after as f64 / r.bytes_before as f64) } else { 0.0 };
-            println!(
-                "{cmd}: {} files, {} pages converted, {} kept as they were; {} -> {} bytes ({pct:.1}% smaller) in {:.1}s; wrote {}",
-                r.entries, r.repacked, r.kept, r.bytes_before, r.bytes_after, started.elapsed().as_secs_f64(), dst.display()
-            );
+            let secs = started.elapsed().as_secs_f64();
+            if cmd == "repack" {
+                let pct = if r.bytes_before > 0 { 100.0 * (1.0 - r.bytes_after as f64 / r.bytes_before as f64) } else { 0.0 };
+                println!(
+                    "repack: {} files, {} pages converted, {} kept as they were; {} -> {} bytes ({pct:.1}% smaller) in {secs:.1}s; wrote {}",
+                    r.entries, r.repacked, r.kept, r.bytes_before, r.bytes_after, dst.display()
+                );
+            } else {
+                println!(
+                    "restore: {} files, {} pages turned back into their original JPEG; {} -> {} bytes in {secs:.1}s; wrote {}",
+                    r.entries, r.repacked, r.bytes_before, r.bytes_after, dst.display()
+                );
+            }
             0
         }
         Err(e) => {
             eprintln!("{cmd}: {e}");
+            1
+        }
+    })
+}
+
+/// `inkreel page-time <book.cbz>`: how long the reader's own decoder takes per page (developer check).
+pub fn cli_page_time(args: &[String]) -> Option<i32> {
+    let [_, cmd, src] = args else { return None };
+    if cmd != "page-time" {
+        return None;
+    }
+    let run = || -> Result<(), String> {
+        let mut zip = ZipArchive::new(std::io::BufReader::new(std::fs::File::open(src).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())?;
+        let (mut reader, mut direct, mut via) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..zip.len() {
+            let mut bytes = Vec::new();
+            zip.by_index(i).map_err(|e| e.to_string())?.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            let t = std::time::Instant::now();
+            crate::pages::decode(&bytes, 1400)?;
+            reader.push(t.elapsed().as_secs_f64() * 1000.0);
+            if is_jxl(&bytes) {
+                let t = std::time::Instant::now();
+                decode(&bytes)?;
+                direct.push(t.elapsed().as_secs_f64() * 1000.0);
+                let t = std::time::Instant::now();
+                decode_via_jpeg(&bytes)?;
+                via.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        for (name, v) in [("reader decode+scale", &mut reader), ("jxl decode only", &mut direct), ("jxl via rebuilt jpeg", &mut via)] {
+            if v.is_empty() {
+                continue;
+            }
+            v.sort_by(f64::total_cmp);
+            println!("{name}: {} pages, median {:.0} ms, mean {:.0} ms, slowest {:.0} ms", v.len(), v[v.len() / 2], v.iter().sum::<f64>() / v.len() as f64, v[v.len() - 1]);
+        }
+        Ok(())
+    };
+    Some(match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("page-time: {e}");
             1
         }
     })
@@ -232,6 +286,8 @@ mod tests {
         let packed = entries(&small);
         assert_eq!(packed.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["001.jxl", "sub/002.jxl", "003.png", "ComicInfo.xml"]);
         assert!(is_jxl(&packed[0].1));
+        // The reader lists the repacked pages.
+        assert_eq!(crate::downloads::cbz_pages(&small).unwrap(), ["001.jxl", "003.png", "sub/002.jxl"]);
         assert_eq!(decode(&packed[0].1).unwrap().width(), 96);
 
         // An existing file is never overwritten.

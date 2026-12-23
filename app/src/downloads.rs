@@ -470,7 +470,7 @@ pub fn cbz_pages(path: &std::path::Path) -> Result<Vec<String>, String> {
         .filter_map(|n| n.ok().map(|n| n.into_owned()))
         .filter(|n| {
             let l = n.to_ascii_lowercase();
-            !l.ends_with('/') && [".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"].iter().any(|e| l.ends_with(e))
+            !l.ends_with('/') && [".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".jxl"].iter().any(|e| l.ends_with(e))
         })
         .collect();
     names.sort_by(|a, b| natural_cmp(a, b));

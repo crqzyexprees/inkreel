@@ -69,7 +69,7 @@ impl Book {
     pub fn first_page(&self, width: u32) -> Result<image::DynamicImage, String> {
         match self {
             Book::Pdf(p) => return pdf::render(p, 0, width),
-            Book::Archive(p) => return image::load_from_memory(&archive::first_page(p)?).map_err(|e| format!("bad cover image: {e}")),
+            Book::Archive(p) => return repack::load(&archive::first_page(p)?).map_err(|e| format!("bad cover image: {e}")),
             _ => {}
         }
         let pages = match (self, self.pages()) {
@@ -79,7 +79,7 @@ impl Book {
             (_, r) => r?,
         };
         let first = pages.into_iter().next().ok_or("this book has no pages")?;
-        image::load_from_memory(&self.raw(&first)?).map_err(|e| format!("bad cover image: {e}"))
+        repack::load(&self.raw(&first)?).map_err(|e| format!("bad cover image: {e}"))
     }
 
     fn raw(&self, name: &str) -> Result<Vec<u8>, String> {
