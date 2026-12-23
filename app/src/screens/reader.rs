@@ -84,6 +84,10 @@ pub struct State {
     translation: Option<crate::pages::Translation>,
     /// Show the translated pages instead of the book's own (T, or the bar's English button).
     pub translated: bool,
+    /// The spoken edition of this Local Library item made by `inkreel-narrate`, if one exists.
+    narration: Option<crate::speech::Narration>,
+    /// What is being read aloud now: (page, panel, the words). Also shown on screen.
+    pub speaking: Option<(usize, usize, String)>,
     /// Set when reading from the Local Library.
     pub local: Option<LocalCtx>,
     strip_offset: f32,
@@ -171,6 +175,10 @@ pub enum Msg {
     Zoom(f32),
     ToggleBookmark,
     ToggleTranslation,
+    /// Read this page aloud from its first panel (N); again to stop.
+    Narrate,
+    /// Read the next (+1) or previous (-1) panel; past the last panel, turn the page.
+    NarrateStep(i32),
     /// The page rail moved to this position (pages from the start).
     Rail(f32),
     RailDone,
@@ -259,6 +267,8 @@ impl State {
             archive: None,
             translation: None,
             translated: true,
+            narration: None,
+            speaking: None,
             local: None,
             finished: false,
             strip_offset: 0.0,
@@ -348,6 +358,9 @@ impl State {
             // Translations live in the Profile's own folder, keyed by the book's fingerprint.
             self.translation = item.as_ref().and_then(|it| {
                 pages::Translation::find(s.store.covers_dir().parent()?, &it.fingerprint)
+            });
+            self.narration = item.as_ref().and_then(|it| {
+                crate::speech::Narration::find(s.store.covers_dir().parent()?, &it.fingerprint)
             });
             match item.map(|item| Book::from_local(&item)) {
                 Some(Ok(book)) => Some(book),
@@ -518,6 +531,17 @@ impl State {
         let want = self.want_width();
         let ready: Vec<usize> = self.slots.iter().enumerate().filter(|(_, s)| matches!(s, Slot::Ready(_))).map(|(i, _)| i).collect();
         Task::batch(ready.into_iter().map(|i| self.decode_task(i, want)).collect::<Vec<_>>())
+    }
+
+    /// Say panel `panel` of the current page; false when the page has no such panel.
+    fn speak_panel(&mut self, panel: usize) -> bool {
+        let Some(n) = &self.narration else { return false };
+        let panels = n.spoken(self.current);
+        let Some(words) = panels.get(panel) else { return false };
+        let lead = if panel == 0 { format!("Page {}. ", self.current + 1) } else { String::new() };
+        crate::speech::say(&format!("{lead}{words}"));
+        self.speaking = Some((self.current, panel, words.clone()));
+        true
     }
 
     fn set_zoom(&mut self, zoom: f32) -> Task<Message> {
@@ -1004,6 +1028,45 @@ impl App {
             }
             Msg::PanEnd => state.panning = false,
             Msg::ToggleTranslation => return state.toggle_translation(),
+            Msg::Narrate => {
+                if state.speaking.take().is_some() {
+                    crate::speech::stop();
+                } else if state.narration.is_none() {
+                    crate::speech::say("This book has no spoken edition yet.");
+                    self.toast("This book has no spoken edition yet");
+                } else if !state.speak_panel(0) {
+                    crate::speech::say(&format!("Page {}. Nothing to read on this page.", state.current + 1));
+                    state.speaking = Some((state.current, 0, "Nothing to read on this page.".to_owned()));
+                }
+            }
+            Msg::NarrateStep(d) => {
+                if state.narration.is_none() {
+                    return Task::none();
+                }
+                let at = match &state.speaking {
+                    Some((page, panel, _)) if *page == state.current => *panel as i64 + d as i64,
+                    _ => 0,
+                };
+                if at >= 0 && state.speak_panel(at as usize) {
+                    return Task::none();
+                }
+                // Off either end of the page: turn it and start (or end) there.
+                let last = state.slots.len().saturating_sub(1);
+                if (d > 0 && state.current >= last) || (d < 0 && state.current == 0) {
+                    crate::speech::say(if d > 0 { "End of the book." } else { "Start of the book." });
+                    return Task::none();
+                }
+                let t = self.turn(if d > 0 { 1 } else { -1 });
+                if let Screen::Reader(state) = &mut self.screen {
+                    let count = state.narration.as_ref().map_or(0, |n| n.spoken(state.current).len());
+                    let panel = if d > 0 { 0 } else { count.saturating_sub(1) };
+                    if !state.speak_panel(panel) {
+                        crate::speech::say(&format!("Page {}. Nothing to read on this page.", state.current + 1));
+                        state.speaking = Some((state.current, 0, "Nothing to read on this page.".to_owned()));
+                    }
+                }
+                return t;
+            }
             Msg::ToggleBookmark => {
                 if state.slots.is_empty() {
                     return Task::none();
@@ -1221,6 +1284,9 @@ impl App {
             }
             keyboard::Key::Character("b") => return self.update_reader(Msg::ToggleBookmark),
             keyboard::Key::Character("t") => return self.update_reader(Msg::ToggleTranslation),
+            keyboard::Key::Character("n") => return self.update_reader(Msg::Narrate),
+            keyboard::Key::Character(".") => return self.update_reader(Msg::NarrateStep(1)),
+            keyboard::Key::Character(",") => return self.update_reader(Msg::NarrateStep(-1)),
             keyboard::Key::Named(Named::ArrowRight) if paged => return self.turn(if rtl { -1 } else { 1 }),
             keyboard::Key::Named(Named::ArrowLeft) if paged => return self.turn(if rtl { 1 } else { -1 }),
             keyboard::Key::Named(Named::ArrowDown | Named::PageDown | Named::Space) if paged => return self.turn(1),
@@ -1307,7 +1373,19 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
     // page view and lose the scroll position.
     let slot = space().height(if chrome.fullscreen { 0.0 } else { BAR_HEIGHT });
     let overlay: Element<'a, Message> = if chrome.controls { top.into() } else { space().into() };
-    container(stack![column![slot, body], overlay])
+    // The words being read aloud, in large type at the foot of the page (low-vision readers).
+    let spoken: Element<'a, Message> = match &state.speaking {
+        Some((_, _, words)) => column![
+            space().height(Length::Fill),
+            container(ui::text(words.as_str()).size(22).color(iced::Color::WHITE))
+                .width(Length::Fill)
+                .padding([14, 22])
+                .style(|_: &Theme| container::Style { background: Some(iced::Color::from_rgba(0.05, 0.05, 0.055, 0.94).into()), ..Default::default() }),
+        ]
+        .into(),
+        None => space().into(),
+    };
+    container(stack![column![slot, body], spoken, overlay])
         .width(Length::Fill)
         .height(Length::Fill)
         .style(|_| container::Style { background: Some(ui::look().reader_bg.into()), ..Default::default() })

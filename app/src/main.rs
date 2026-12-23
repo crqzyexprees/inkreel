@@ -14,6 +14,7 @@ mod novel;
 mod pages;
 mod runner_handle;
 mod screens;
+mod speech;
 mod ui;
 mod update;
 
