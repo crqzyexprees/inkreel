@@ -21,6 +21,8 @@ one small thing: `(time, device, value)`, where the value can be a removal recor
 | chapter (manga, `url`) | read, chapter bookmark, page reached, last read, Reading Time | name, number, scanlator, … so the row can be created |
 | category (name) | order, flags, hidden; **removal record** when deleted | |
 | manga in category | present; **removal record** when taken out | |
+| Edit info (manga) | the person's own title, author, artist, description, tags, status, cover address; **removal record** when reset | |
+| saved search (`source`, name) | name, text, filters; **removal record** when deleted | |
 
 Only chapters that were ever opened, read or bookmarked have a register. Removal records are
 kept for good (they are a few dozen bytes each).
@@ -107,26 +109,31 @@ anyway.
 ## What is measured (2026-12-23, this branch)
 
 `cargo run --release -p inkreel-core --example sync_sim -- 1000000 3`: random schedules against
-the real merge and file code (2–4 devices, up to 5 items, 40 steps, then everyone syncs twice),
-judged by a separate record of who had seen what.
+the real merge, clock and file code (2–4 devices, up to 5 items, 40 steps, then everyone syncs
+twice), judged by a separate record of who had seen what. Clocks are set wrong about twice per
+schedule, by seconds, days or up to two years.
 
 | run | schedules | ended different | lost a change its author had seen | damaged file accepted | final value not the last by real time |
 |---|---|---|---|---|---|
-| faults + clocks up to two years wrong | 1,000,000 | 0 | 0 | 0 | 397,132 (39.7%) |
-| faults, right clocks | 100,000 | 0 | 0 | 0 | 0 |
-| no faults, right clocks | 100,000 | 0 | 0 | 0 | 0 |
-| Komikku's tie rule, no faults (comparison) | 100,000 | 53,662 (53.7%) | 0 | 0 | 72,558 (72.6%) |
+| faults + wrong clocks (half set while off, half while on) | 1,000,000 | 0 | 0 | 0 | 243,952 (24.4%) |
+| … all set while the computer is off (worst case) | 50,000 | 0 | 0 | 0 | 17,048 (34.1%) |
+| … all set while the computer is on | 50,000 | 0 | 0 | 0 | 4,006 (8.0%) |
+| … with raw device clocks instead of the shared clock (the first design) | 50,000 | 0 | 0 | 0 | 19,739 (39.5%) |
+| faults, right clocks | 50,000 | 0 | 0 | 0 | 0 |
+| Komikku's tie rule, no faults (comparison) | 50,000 | 26,648 (53.3%) | 0 | 0 | 36,139 (72.3%) |
 
-The main run held 18,750,466 changes, 21,201,843 syncs, 2,168,805 crashes, 27,509,978 skipped
-files (another Profile's, cut-off, damaged, half-written) and 2,398,678 restores of an old
-copy. The schedules are far busier than real use, and they exercise the merge and the files,
-not the database layer; that has its own tests (two and three real Profile databases, random
-use, cut and stale files).
+The last column is only ever two changes neither of whose authors had seen the other (the
+"lost" column is the other case, and is 0). The schedules are far busier than real use, and
+they exercise the merge, clock and files, not the database layer; that has its own tests (two
+and three real Profile databases, random use, cut and stale files).
 
 `--example sync_bench`: two real Profile databases, a made-up 10,000-manga Library (30 chapters
-each, 10 read; 120,008 registers), on a busy shared machine: first sync 4.3 s and a 1,441,832
-byte file; an empty device takes everything in 10.3 s; a normal sync after reading one chapter
-2.5 s on each side, rewriting the whole file; nothing new: about 2 s, nothing written.
+each, 10 read; 120,008 registers), on a busy shared machine: first sync 2.8 s and a 1,441,832
+byte file; an empty device takes everything in 6.8 s; a normal sync after reading one chapter
+0.8 s and a 4,136 byte file on the device that read; nothing new: 0.6–1.6 s, nothing written.
+
+The real app was driven on two data folders through one shared folder (Settings → Sync on
+both); the second opened the manga at the page the first had reached.
 
 ## What is not promised
 
@@ -138,8 +145,9 @@ byte file; an empty device takes everything in 10.3 s; a normal sync after readi
 - **The number of files in the folder changes as you read** (a small file per sync that had
   changes), so someone watching the folder can count syncs that had changes, per device file
   set they cannot tell apart from another Profile's.
-- **Not synced yet:** Edit info, Trackers, saved searches, page bookmarks, Local Library
-  places, per-manga reader settings, Source settings. A category rename is a removal plus a
+- **Not synced yet:** Trackers, page bookmarks, Local Library places, per-manga reader
+  settings, Source settings, a picture file picked as a cover. (Edit info and saved searches
+  are synced, with removal records.) A category rename is a removal plus a
   new category.
 - **A chapter the Source drops and later lists again** comes back unread on that device, and
   that counts as a change.
@@ -156,12 +164,15 @@ phone's, so the phone takes it.
 
 Plainly:
 
-- With **one** Komikku phone, that rule lets both sides end the same with the newer place
-  (tested against a model of Komikku's rule, not the app).
+- With **one** Komikku phone both sides end the same with the newer place, but a tie costs a
+  second round: the phone first keeps its own older place, Inkreel then sees it and writes a
+  higher version, and the phone takes that at its next sync (run against a stand-in phone with
+  Komikku's rule through a local WebDAV server, not the app).
 - With **two or more** Komikku devices, they can still tie against each other and never agree;
   Inkreel only sees the file, which is whichever phone uploaded last.
 - Anyone who can read the folder can read the phone's Library. The app must say so where the
   bridge is switched on.
-- Reading and writing the whole file from a Profile, and a run against a real Komikku build,
-  are not done. The category field numbers come from SyncYomi's `backup.proto` as noted in
+- The whole-file bridge (`bridge_backup`) drops fields of Komikku's file that `tachibk` does
+  not know, so it must not be used on a real phone's file yet. A run against a real Komikku
+  build is not done. The category field numbers come from SyncYomi's `backup.proto` as noted in
   `docs/PROGRESS.md`; they were not checked against Komikku's source again.
