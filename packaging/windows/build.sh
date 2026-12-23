@@ -112,29 +112,32 @@ mkdir -p "$stage/licenses/pdfium" && cp -r "$work/pdfium/LICENSE" "$work/pdfium/
 fetch "$SUWAYOMI_URL" "$SUWAYOMI_FILE" "$SUWAYOMI_SHA256"
 cp "$dl/$SUWAYOMI_FILE" "$stage/"
 
-# The Java runtime, cut down to the modules the runner uses. jlink can build a Windows runtime on
-# any system from the Windows JDK's modules, as long as jlink itself is the same Java version.
-fetch "$WIN_JDK_URL" "$WIN_JDK_FILE" "$WIN_JDK_SHA256"
-winjdk="$work/jdk-win-$JDK_VERSION"
-if [[ ! -d "$winjdk/jmods" ]]; then
-    rm -rf "$winjdk" "$work/jdk-win-tmp" && mkdir -p "$work/jdk-win-tmp"
-    unzip -q "$dl/$WIN_JDK_FILE" -d "$work/jdk-win-tmp"
-    mv "$work/jdk-win-tmp"/* "$winjdk" && rmdir "$work/jdk-win-tmp"
-fi
-jlink_args=(--module-path "$winjdk/jmods" --add-modules "$JLINK_MODULES" --strip-debug --no-man-pages --no-header-files --output "$stage/runtime")
+# The Java runtime, cut down to the modules the runner uses.
+jlink_args=(--add-modules "$JLINK_MODULES" --strip-debug --no-man-pages --no-header-files --output "$stage/runtime")
 if [[ $on_windows == 1 ]]; then
+    fetch "$WIN_JDK_URL" "$WIN_JDK_FILE" "$WIN_JDK_SHA256"
+    winjdk="$work/jdk-win-$JDK_VERSION"
+    if [[ ! -x "$winjdk/bin/jlink.exe" ]]; then
+        rm -rf "$winjdk" "$work/jdk-win-tmp" && mkdir -p "$work/jdk-win-tmp"
+        unzip -q "$dl/$WIN_JDK_FILE" -d "$work/jdk-win-tmp"
+        mv "$work/jdk-win-tmp"/* "$winjdk" && rmdir "$work/jdk-win-tmp"
+    fi
     "$winjdk/bin/jlink.exe" "${jlink_args[@]}" --generate-cds-archive
     rm -f "$stage/runtime/bin/server/classes_nocoops.jsa"
 else
+    # On Linux: this JDK version's jlink for Linux links the Windows modules into a Windows runtime.
+    fetch "$WIN_JMODS_URL" "$WIN_JMODS_FILE" "$WIN_JMODS_SHA256"
     fetch "$JDK_URL" "$JDK_FILE" "$JDK_SHA256"
     hostjdk="$work/jdk-host-$JDK_VERSION"
     if [[ ! -x "$hostjdk/bin/jlink" ]]; then
         rm -rf "$hostjdk" && mkdir -p "$hostjdk"
         tar --no-same-owner -xzf "$dl/$JDK_FILE" -C "$hostjdk" --strip-components=1
     fi
+    rm -rf "$work/jmods-win" && mkdir -p "$work/jmods-win"
+    unzip -q "$dl/$WIN_JMODS_FILE" -d "$work/jmods-win"
     # No class-data archive here: making it means running the Windows java.exe. The runner
     # starts a little slower the first time; CI builds on Windows and includes it.
-    "$hostjdk/bin/jlink" "${jlink_args[@]}"
+    "$hostjdk/bin/jlink" --module-path "$(echo "$work"/jmods-win/*)" "${jlink_args[@]}"
 fi
 
 echo "== app folder: $stage ($(du -sm "$stage" | cut -f1) MB)"
