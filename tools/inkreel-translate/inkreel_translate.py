@@ -96,7 +96,7 @@ def faint_candidates(im, D, strong):
         out.append((l, c, b))
     return out
 
-def find_regions(M, im, sfx_tiles=False, faint=True, conf_min=.6):
+def find_regions(M, im, sfx_tiles=False, faint=True, conf_min=.7):  # .6 in the round-2 measurement; .7 chosen afterwards from those pages (unconfirmed)
     """Bubbles and captions: what the detector is sure of. Sound effects and tiny balloons: what it
     half-believes, kept only if the reader then reads short kana there with confidence."""
     W, H = im.size; D = M.detect(im, th=.08); out = []
