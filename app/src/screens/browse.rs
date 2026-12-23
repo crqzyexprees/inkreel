@@ -585,9 +585,7 @@ impl App {
             }
         };
         // Reuse the Browse cover for the manga page.
-        if let Some(c) = s.covers.get(&CoverKey::Runner(m.id)).cloned() {
-            s.covers.entry(CoverKey::Manga(id)).or_insert(c);
-        }
+        s.reuse_cover(m.id, id);
         let back = std::mem::replace(&mut self.screen, Screen::Browse(State::default()));
         self.open_manga(id, Some(Box::new(back)))
     }

@@ -115,7 +115,7 @@ impl ProfileStore {
         // The person's edits; ones the new manga already has win.
         let (old_edit, new_edit) = (self.manga_edit(from)?, self.manga_edit(to)?);
         let had_cover = new_edit.cover.is_some();
-        let takes_picture = !old_edit.is_empty() && self.write_edit(to, new_edit.or(old_edit))?.cover.is_some() && !had_cover;
+        let cover = if old_edit.is_empty() { None } else { self.write_edit(to, new_edit.or(old_edit))?.cover };
         if opts.remove_old {
             tx.execute("DELETE FROM manga_edit WHERE manga_id = ?1", [from])?;
             tx.execute("UPDATE manga SET favorite = 0, favorite_modified_at = ?2 WHERE id = ?1", params![from, crate::now_millis()])?;
@@ -123,11 +123,13 @@ impl ProfileStore {
             tx.execute("DELETE FROM update_failure WHERE manga_id = ?1", [from])?;
         }
         tx.commit()?;
-        if takes_picture && let Ok(picture) = std::fs::read(self.custom_cover_path(from)) {
-            self.save_custom_cover(to, &picture)?;
+        if let Some(cover) = cover.filter(|_| !had_cover)
+            && let Ok(picture) = std::fs::read(self.custom_cover_path(from, &cover))
+        {
+            self.save_custom_cover(to, &cover, &picture)?;
         }
         if opts.remove_old {
-            self.remove_custom_cover(from);
+            self.remove_custom_covers(from);
         }
         Ok(report)
     }
@@ -190,20 +192,20 @@ mod tests {
         // Copy: both have them, each with its own picture; what the new one already had wins.
         let (old, new) = (add(1, "Old"), add(2, "New"));
         store.set_manga_edit(old, &edit).unwrap();
-        store.save_custom_cover(old, b"pic").unwrap();
+        store.save_custom_cover(old, &CustomCover::File, b"pic").unwrap();
         store.set_manga_edit(new, &MangaEdit { author: Some("Already".into()), ..Default::default() }).unwrap();
         store.migrate_manga(old, new, MigrateOptions { remove_old: false, ..Default::default() }).unwrap();
         assert_eq!(store.manga_edit(old).unwrap(), edit);
         assert_eq!(store.manga_edit(new).unwrap(), MangaEdit { author: Some("Already".into()), ..edit.clone() });
-        assert_eq!(std::fs::read(store.custom_cover_path(old)).unwrap(), b"pic");
-        assert_eq!(std::fs::read(store.custom_cover_path(new)).unwrap(), b"pic");
+        assert_eq!(std::fs::read(store.custom_cover_path(old, &CustomCover::File)).unwrap(), b"pic");
+        assert_eq!(std::fs::read(store.custom_cover_path(new, &CustomCover::File)).unwrap(), b"pic");
 
         // Migrate: they leave the old one. A title the new Source has anyway isn't an edit.
         let new = add(3, "Mine");
         store.migrate_manga(old, new, MigrateOptions::default()).unwrap();
         assert!(store.manga_edit(old).unwrap().is_empty());
-        assert!(!store.custom_cover_path(old).exists());
+        assert!(!store.custom_cover_path(old, &CustomCover::File).exists());
         assert_eq!(store.manga_edit(new).unwrap(), MangaEdit { title: None, ..edit });
-        assert_eq!(std::fs::read(store.custom_cover_path(new)).unwrap(), b"pic");
+        assert_eq!(std::fs::read(store.custom_cover_path(new, &CustomCover::File)).unwrap(), b"pic");
     }
 }

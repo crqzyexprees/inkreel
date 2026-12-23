@@ -35,6 +35,8 @@ pub struct Job {
     pub manga_url: String,
     /// The Source's own title (edits don't rename folders, or change what the runner is asked).
     pub manga_title: String,
+    /// The title as shown (edited or not).
+    pub shown_title: String,
     pub chapter_url: String,
     pub chapter_name: String,
     pub target: PathBuf,
@@ -101,6 +103,14 @@ impl Queue {
         n
     }
 
+    /// The manga's title was edited: show the new one in the queue.
+    pub fn retitle(&mut self, source: i64, manga_url: &str, title: &str) {
+        let jobs = self.waiting.iter_mut().chain(self.active.as_mut().map(|a| &mut a.job)).chain(self.failed.iter_mut().map(|f| &mut f.0));
+        for job in jobs.filter(|j| j.source == source && j.manga_url == manga_url) {
+            job.shown_title = title.to_owned();
+        }
+    }
+
     /// Stop the running download and put it back at the front of the queue (its pages stay
     /// in the page cache, so it resumes where it was).
     fn pause(&mut self) {
@@ -147,6 +157,7 @@ fn job(s: &Session, chapter_id: i64) -> Option<Job> {
         target: s.store.download_target(&source_name, &m.source_title, &ch),
         manga_url: m.url,
         manga_title: m.source_title,
+        shown_title: m.title,
         chapter_url: ch.url,
         chapter_name: ch.name,
     })
@@ -539,6 +550,7 @@ mod tests {
             source: 1,
             manga_url: "/m".into(),
             manga_title: "A & B".into(),
+            shown_title: "Edited".into(),
             chapter_url: "/c".into(),
             chapter_name: "Ch. 1".into(),
             target: target.clone(),
@@ -567,6 +579,7 @@ mod tests {
             source: 1,
             manga_url: "/m".into(),
             manga_title: "M".into(),
+            shown_title: "M".into(),
             chapter_url: "/c".into(),
             chapter_name: "C".into(),
             target: target.clone(),
@@ -584,10 +597,21 @@ mod tests {
             source: 1,
             manga_url: "/m".into(),
             manga_title: "M".into(),
+            shown_title: "M".into(),
             chapter_url: format!("/c{id}"),
             chapter_name: format!("C{id}"),
             target: PathBuf::from(format!("/nowhere/{id}.cbz")),
         }
+    }
+
+    #[test]
+    fn an_edited_title_shows_in_the_queue_but_not_on_disk() {
+        let mut q = Queue::default();
+        q.waiting.extend([job(1), Job { manga_url: "/other".into(), ..job(2) }]);
+        q.failed = vec![(job(3), "x".into())];
+        q.retitle(1, "/m", "Mine");
+        assert_eq!(q.waiting.iter().map(|j| j.shown_title.as_str()).collect::<Vec<_>>(), ["Mine", "M"]);
+        assert_eq!((q.failed[0].0.shown_title.as_str(), q.failed[0].0.manga_title.as_str()), ("Mine", "M"));
     }
 
     #[test]

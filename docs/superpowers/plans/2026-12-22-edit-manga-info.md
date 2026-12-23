@@ -1,6 +1,6 @@
 # Edit Manga Info Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Correct a manga's title, author, artist, status, tags, description and cover without touching what the Source says, and carry those edits through Migrate and Backups.
 
@@ -29,22 +29,22 @@
 - `pub enum CustomCover { File, Url(String) }`; `pub struct MangaEdit { title, author, artist, description: Option<String>, genre: Option<Vec<String>>, status: Option<i32>, cover: Option<CustomCover> }` with `is_empty()`
 - `ProfileStore::{source_details(id) -> Result<Option<MangaDetails>>, manga_edit(id) -> Result<MangaEdit>, set_manga_edit(id, &MangaEdit) -> Result<()>, custom_cover_path(id) -> PathBuf, save_custom_cover(id, &[u8]) -> Result<()>}`
 - `LibraryEntry` gains `artist: Option<String>`, `source_title: String`, `source_status: i32`, `custom_cover: Option<CustomCover>`; `title`, `author`, `description`, `genre`, `status` are the edited values
-- [ ] Tests in `edit.rs`: edits lay over and survive `upsert_manga`; blank/equal normalise away and delete the row; Library, History, Reading Time and failures use the edited title and sort by it; `edited_status_doesnt_stop_updates`; removing a cover deletes its file. In `backup.rs`: edits round-trip in Komikku's fields while 1–9 stay the Source's; a picture file isn't written; `restore_adds_only_missing_edits`. In `migrate.rs`: Migrate moves edits and picture, Copy keeps both, the new manga's own edits win.
-- [ ] Run, see them fail; implement; run, see them pass; commit.
+- [x] Tests in `edit.rs`: edits lay over and survive `upsert_manga`; blank/equal normalise away and delete the row; Library, History, Reading Time and failures use the edited title and sort by it; `edited_status_doesnt_stop_updates`; removing a cover deletes its file. In `backup.rs`: edits round-trip in Komikku's fields while 1–9 stay the Source's; a picture file isn't written; `restore_adds_only_missing_edits`. In `migrate.rs`: Migrate moves edits and picture, Copy keeps both, the new manga's own edits win.
+- [x] Run, see them fail; implement; run, see them pass; commit.
 
 ### Task 2: Covers and lookups
 **Files:** modify `app/src/covers.rs`, `app.rs`, `update.rs`, `downloads.rs`, `screens/{manga,reader,migrate,library}.rs`.
 **Produces:** `CoverRequest.custom: Option<(PathBuf, Option<String>)>`; `covers::custom_picture(CustomSource) -> Result<Vec<u8>, String>` (`CustomSource::{File(PathBuf), Url(String)}`), a shrunk JPEG.
-- [ ] Tests: `custom_cover_falls_back_to_the_source`, `not_a_picture_is_an_error`, Library search finds both titles, `checked` follows the Source's status.
-- [ ] Fail, implement, pass, commit.
+- [x] Tests: `custom_cover_falls_back_to_the_source`, `not_a_picture_is_an_error`, Library search finds both titles, `checked` follows the Source's status.
+- [x] Fail, implement, pass, commit.
 
 ### Task 3: The form
 **Files:** create `app/src/screens/edit_info.rs`; modify `screens/{mod,manga}.rs`, `app.rs` (message, Back), `ui.rs` (multi-line box style), `autopilot.rs`.
 **Produces:** `edit_info::State::{new(source: MangaDetails, edit: MangaEdit), changed() -> bool, to_edit() -> MangaEdit}`, `edit_info::Msg`, `edit_info::view`; `manga::Msg::EditInfo`; autopilot `edit-info open|save|cancel|discard|reset-all|<field>=<value>`.
-- [ ] Tests: `untouched_fields_are_never_edits`, ↺ and Reset all, adding tags by comma without duplicates, `changed`.
-- [ ] Fail, implement, pass, commit.
+- [x] Tests: `untouched_fields_are_never_edits`, ↺ and Reset all, adding tags by comma without duplicates, `changed`.
+- [x] Fail, implement, pass, commit.
 
 ### Task 4: See it work, document, review
-- [ ] Virtual display, both themes: edit every field + a picture, save, Library/History show it, restart, reset. Backup out and into a second Profile.
-- [ ] README feature line, GLOSSARY entry, PROGRESS.
-- [ ] Fresh-eyes review of the branch; fix; tests; commit.
+- [x] Virtual display, both themes: edit every field + a picture, save, Library/History show it, restart, reset. Backup out and into a second Profile.
+- [x] README feature line, GLOSSARY entry, PROGRESS.
+- [x] Fresh-eyes review of the branch; fix; tests; commit.

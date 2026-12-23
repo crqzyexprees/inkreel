@@ -14,7 +14,7 @@ use iced::{
 use inkreel_core::{CustomCover, MangaEdit, library::MangaDetails};
 
 use crate::{
-    app::{App, CoverKey, CoverState, Message, Screen, Session},
+    app::{App, CoverKey, CoverState, Message, Screen, Session, Tab},
     covers::{self, CustomSource},
     screens::library::cover_view,
     ui,
@@ -47,8 +47,8 @@ impl std::fmt::Display for StatusChoice {
 }
 
 pub struct State {
-    /// Tells this form's answers (a picture still loading) from an earlier form's.
-    form: u64,
+    /// Tells this form's file dialog from an earlier form's.
+    pub form: u64,
     /// What the Source said when the form opened.
     source: MangaDetails,
     before: MangaEdit,
@@ -69,9 +69,18 @@ pub struct State {
     preview: Option<CoverState>,
     /// The web address box, when open.
     address: Option<String>,
-    loading_picture: bool,
+    /// The picture being loaded, if any; only its answer counts.
+    loading: Option<u64>,
     error: Option<String>,
-    confirm_discard: bool,
+    /// "Discard your changes?" is showing, and what to do after a yes.
+    asking: Option<Leave>,
+}
+
+/// What the person was about to do when asked about unsaved changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leave {
+    CloseForm,
+    Open(Tab),
 }
 
 #[derive(Clone, Debug)]
@@ -88,7 +97,7 @@ pub enum Msg {
     Reset(Field),
     ResetAll,
     PickFile,
-    FilePicked(Option<PathBuf>),
+    FilePicked(u64, Option<PathBuf>),
     ShowAddress,
     Address(String),
     UseAddress,
@@ -100,13 +109,17 @@ pub enum Msg {
     KeepEditing,
 }
 
+fn next_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl State {
     pub fn new(source: MangaDetails, edit: MangaEdit) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         let before = edit.cleaned(&source);
         let shown = |edit: &Option<String>, source: &Option<String>| edit.clone().or_else(|| source.clone()).unwrap_or_default();
         let mut state = Self {
-            form: NEXT.fetch_add(1, Ordering::Relaxed),
+            form: next_number(),
             title: before.title.clone().unwrap_or_else(|| source.title.clone()),
             author: shown(&before.author, &source.author),
             artist: shown(&before.artist, &source.artist),
@@ -119,9 +132,9 @@ impl State {
             picked: None,
             preview: None,
             address: None,
-            loading_picture: false,
+            loading: None,
             error: None,
-            confirm_discard: false,
+            asking: None,
             source,
             before,
         };
@@ -186,7 +199,32 @@ impl State {
                 self.cover = None;
                 self.picked = None;
                 self.address = None;
+                self.loading = None;
             }
+        }
+    }
+
+    /// A picture is on its way; the answer has to bring this number back.
+    fn ask_picture(&mut self) -> u64 {
+        let n = next_number();
+        self.loading = Some(n);
+        self.error = None;
+        n
+    }
+
+    fn picture_loaded(&mut self, n: u64, cover: CustomCover, result: Result<Vec<u8>, String>) {
+        if self.loading != Some(n) {
+            return;
+        }
+        self.loading = None;
+        match result {
+            Ok(jpeg) => {
+                self.preview = Some(CoverState::Ready(Handle::from_bytes(jpeg.clone()), Instant::now()));
+                self.picked = Some(jpeg);
+                self.cover = Some(cover);
+                self.address = None;
+            }
+            Err(e) => self.error = Some(e),
         }
     }
 
@@ -205,7 +243,38 @@ impl State {
     }
 }
 
+/// The open form, also while the Download queue or the failing list is shown over its page.
+pub fn form_mut(screen: &mut Screen) -> Option<&mut State> {
+    match screen {
+        Screen::Manga(m) => m.edit.as_mut(),
+        Screen::Downloads(d) => form_mut(d.back.as_deref_mut()?),
+        Screen::UpdateFailures(f) => form_mut(f.back.as_deref_mut()?),
+        _ => None,
+    }
+}
+
+/// Go back to the page those screens were opened from.
+fn uncover(screen: &mut Screen) {
+    while let Screen::Downloads(crate::screens::downloads::State { back })
+    | Screen::UpdateFailures(crate::screens::update_failures::State { back, .. }) = screen
+    {
+        let Some(under) = back.take() else { return };
+        *screen = *under;
+    }
+}
+
 impl App {
+    /// Before leaving for another tab: with unsaved changes in the form, show it and ask
+    /// (true); the tab opens once the person says to discard them.
+    pub fn ask_about_edits(&mut self, tab: Tab) -> bool {
+        match form_mut(&mut self.screen) {
+            Some(form) if form.changed() => form.asking = Some(Leave::Open(tab)),
+            _ => return false,
+        }
+        uncover(&mut self.screen);
+        true
+    }
+
     /// Open the form for the manga whose page is showing.
     pub fn open_edit_info(&mut self) {
         let (Screen::Manga(m), Some(s)) = (&mut self.screen, &self.session) else { return };
@@ -215,6 +284,22 @@ impl App {
     }
 
     pub fn update_edit_info(&mut self, msg: Msg) -> Task<Message> {
+        // These answers come later, when another screen may be showing over the form.
+        match msg {
+            Msg::PictureLoaded(n, cover, result) => {
+                if let Some(form) = form_mut(&mut self.screen) {
+                    form.picture_loaded(n, cover, result);
+                }
+                return Task::none();
+            }
+            Msg::FilePicked(id, path) => {
+                return match (form_mut(&mut self.screen).filter(|f| f.form == id), path) {
+                    (Some(form), Some(path)) => form.load_picture(CustomCover::File, CustomSource::File(path)),
+                    _ => Task::none(),
+                };
+            }
+            _ => {}
+        }
         let (Screen::Manga(m), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
         let id = m.entry.id;
         let Some(state) = &mut m.edit else { return Task::none() };
@@ -242,6 +327,7 @@ impl App {
                 state.preview = Some(source_cover(s, id));
             }
             Msg::PickFile => {
+                let form = state.form;
                 return Task::perform(
                     async {
                         rfd::AsyncFileDialog::new()
@@ -251,11 +337,9 @@ impl App {
                             .await
                             .map(|f| f.path().to_path_buf())
                     },
-                    |p| Message::EditInfo(Msg::FilePicked(p)),
+                    move |p| Message::EditInfo(Msg::FilePicked(form, p)),
                 );
             }
-            Msg::FilePicked(None) => {}
-            Msg::FilePicked(Some(path)) => return state.load_picture(CustomCover::File, CustomSource::File(path)),
             Msg::ShowAddress => {
                 state.address = match state.address {
                     Some(_) => None,
@@ -269,26 +353,14 @@ impl App {
                     return state.load_picture(CustomCover::Url(url.clone()), CustomSource::Url(url));
                 }
             }
-            Msg::PictureLoaded(form, cover, result) if form == state.form => {
-                state.loading_picture = false;
-                match result {
-                    Ok(jpeg) => {
-                        state.preview = Some(CoverState::Ready(Handle::from_bytes(jpeg.clone()), Instant::now()));
-                        state.picked = Some(jpeg);
-                        state.cover = Some(cover);
-                        state.address = None;
-                    }
-                    Err(e) => state.error = Some(e),
-                }
-            }
-            Msg::PictureLoaded(..) => {}
+            Msg::PictureLoaded(..) | Msg::FilePicked(..) => {}
             Msg::Save => {
                 // A tag typed but not added yet counts.
                 state.add_tags();
                 let edit = state.to_edit();
                 let cover_changed = state.picked.is_some() || edit.cover != state.before.cover;
-                let saved = s.store.set_manga_edit(id, &edit).and_then(|()| match &state.picked {
-                    Some(jpeg) if edit.cover.is_some() => s.store.save_custom_cover(id, jpeg),
+                let saved = s.store.set_manga_edit(id, &edit).and_then(|()| match (&state.picked, &edit.cover) {
+                    (Some(jpeg), Some(cover)) => s.store.save_custom_cover(id, cover, jpeg),
                     _ => Ok(()),
                 });
                 if let Err(e) = saved {
@@ -299,6 +371,7 @@ impl App {
                 m.edit = None;
                 m.reload(&s.store);
                 s.reload_library();
+                s.downloads.retitle(m.entry.source, &m.entry.url, &m.entry.title);
                 if cover_changed {
                     let key = CoverKey::Manga(id);
                     s.covers.remove(&key);
@@ -308,9 +381,16 @@ impl App {
                     }
                 }
             }
-            Msg::Cancel if state.changed() => state.confirm_discard = true,
-            Msg::Cancel | Msg::Discard => m.edit = None,
-            Msg::KeepEditing => state.confirm_discard = false,
+            Msg::Cancel if state.changed() => state.asking = Some(Leave::CloseForm),
+            Msg::Cancel => m.edit = None,
+            Msg::Discard => {
+                let then = state.asking;
+                m.edit = None;
+                if let Some(Leave::Open(tab)) = then {
+                    return self.navigate(tab);
+                }
+            }
+            Msg::KeepEditing => state.asking = None,
         }
         Task::none()
     }
@@ -318,10 +398,8 @@ impl App {
 
 impl State {
     fn load_picture(&mut self, cover: CustomCover, from: CustomSource) -> Task<Message> {
-        self.loading_picture = true;
-        self.error = None;
-        let form = self.form;
-        Task::perform(covers::custom_picture(from), move |r| Message::EditInfo(Msg::PictureLoaded(form, cover.clone(), r)))
+        let n = self.ask_picture();
+        Task::perform(covers::custom_picture(from), move |r| Message::EditInfo(Msg::PictureLoaded(n, cover.clone(), r)))
     }
 }
 
@@ -339,20 +417,20 @@ fn send(m: Msg) -> Message {
 
 pub fn view<'a>(state: &'a State, s: &'a Session, id: i64) -> Element<'a, Message> {
     let mut top = row![ui::heading("Edit info"), space().width(Length::Fill)].spacing(10).align_y(Alignment::Center);
-    top = if state.confirm_discard {
+    top = if state.asking.is_some() {
         top.push(ui::text("Discard your changes?").size(15))
             .push(button(ui::text("Discard")).on_press(send(Msg::Discard)).style(ui::danger))
             .push(button(ui::text("Keep editing")).on_press(send(Msg::KeepEditing)).style(ui::secondary))
     } else {
         top.push(button(ui::text("Cancel")).on_press(send(Msg::Cancel)).style(ui::secondary))
-            .push(button(ui::text("Save")).on_press_maybe((!state.loading_picture).then_some(send(Msg::Save))).style(ui::primary))
+            .push(button(ui::text("Save")).on_press_maybe(state.loading.is_none().then_some(send(Msg::Save))).style(ui::primary))
     };
 
     let preview = state.preview.as_ref().or_else(|| s.cover(CoverKey::Manga(id)));
     let mut cover = column![
         container(cover_view(preview, &state.title)).width(210).height(310),
-        button(ui::text(if state.loading_picture { "Loading…" } else { "Choose picture…" }).size(14))
-            .on_press_maybe((!state.loading_picture).then_some(send(Msg::PickFile)))
+        button(ui::text(if state.loading.is_some() { "Loading…" } else { "Choose picture…" }).size(14))
+            .on_press_maybe(state.loading.is_none().then_some(send(Msg::PickFile)))
             .style(ui::secondary),
         ui::link_button("From web address…", send(Msg::ShowAddress)),
     ]
@@ -364,7 +442,7 @@ pub fn view<'a>(state: &'a State, s: &'a Session, id: i64) -> Element<'a, Messag
         );
         cover = cover.push(
             button(ui::text("Use this address").size(14))
-                .on_press_maybe((!state.loading_picture && !address.trim().is_empty()).then_some(send(Msg::UseAddress)))
+                .on_press_maybe((state.loading.is_none() && !address.trim().is_empty()).then_some(send(Msg::UseAddress)))
                 .style(ui::secondary),
         );
     }
@@ -524,5 +602,42 @@ mod tests {
         let choices = |status| State::new(MangaDetails { status, ..source() }, MangaEdit::default()).status_choices();
         assert!(!choices(1).contains(&StatusChoice(0)));
         assert!(choices(0).contains(&StatusChoice(0)));
+    }
+
+    #[test]
+    fn only_the_last_picture_asked_for_counts() {
+        let jpeg = || Ok(vec![1u8]);
+        let url = |n: u8| CustomCover::Url(format!("https://a/{n}.jpg"));
+        let mut s = State::new(source(), MangaEdit::default());
+        let a = s.ask_picture();
+        let b = s.ask_picture();
+        s.picture_loaded(a, url(1), jpeg());
+        assert!(s.cover.is_none() && s.loading.is_some(), "the second is still on its way");
+        s.picture_loaded(b, url(2), jpeg());
+        s.picture_loaded(a, url(1), jpeg());
+        assert_eq!((s.cover.clone(), s.loading), (Some(url(2)), None));
+        // Resetting the cover also drops one that is still loading.
+        let c = s.ask_picture();
+        s.reset(Field::Cover);
+        s.picture_loaded(c, url(3), jpeg());
+        assert!(s.cover.is_none() && s.loading.is_none() && !s.changed());
+    }
+
+    #[test]
+    fn the_form_is_found_under_the_download_queue() {
+        let page = || {
+            let mut m = crate::screens::manga::State::bare(Default::default(), Vec::new());
+            m.edit = Some(State::new(source(), MangaEdit::default()));
+            Screen::Manga(m)
+        };
+        let mut covered = Screen::Downloads(crate::screens::downloads::State { back: Some(Box::new(page())) });
+        assert!(form_mut(&mut covered).is_some());
+        uncover(&mut covered);
+        assert!(matches!(&covered, Screen::Manga(m) if m.edit.is_some()));
+        // A queue opened from elsewhere stays.
+        let mut plain = Screen::Downloads(Default::default());
+        assert!(form_mut(&mut plain).is_none());
+        uncover(&mut plain);
+        assert!(matches!(plain, Screen::Downloads(_)));
     }
 }

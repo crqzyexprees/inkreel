@@ -20,7 +20,7 @@ pub struct State {
 }
 
 fn label(job: &Job) -> Element<'_, Message> {
-    column![ui::text(&job.chapter_name).size(14), ui::muted(&job.manga_title).size(12)].spacing(1).width(Length::Fill).into()
+    column![ui::text(&job.chapter_name).size(14), ui::muted(&job.shown_title).size(12)].spacing(1).width(Length::Fill).into()
 }
 
 fn small<'a>(label: &'a str, msg: Msg, style: fn(&iced::Theme, button::Status) -> button::Style) -> Element<'a, Message> {
@@ -93,7 +93,7 @@ pub fn view<'a>(_state: &'a State, s: &'a Session) -> Element<'a, Message> {
                 row![
                     column![
                         ui::text(&job.chapter_name).size(14),
-                        ui::muted(&job.manga_title).size(12),
+                        ui::muted(&job.shown_title).size(12),
                         ui::text(error).size(12).color(ui::look().danger),
                     ]
                     .spacing(1)

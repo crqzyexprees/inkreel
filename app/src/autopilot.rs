@@ -414,6 +414,20 @@ impl App {
                 let restore = self.update_settings(crate::screens::settings::Msg::RestorePicked(Some(arg.into())));
                 Task::batch([nav, restore])
             }
+            // `backup <file>`: Settings → Create Backup, without the file dialog.
+            "backup" => {
+                let saved = self.session.as_ref().map(|s| {
+                    let bytes = inkreel_core::backup::create(&s.store).map_err(|e| e.to_string())?;
+                    let bytes = bytes.encode_gzip().map_err(|e| e.to_string())?;
+                    std::fs::write(&arg, bytes).map_err(|e| e.to_string())
+                });
+                match saved {
+                    Some(Ok(())) => tracing::info!("autopilot: Backup written to {arg}"),
+                    Some(Err(e)) => tracing::warn!("autopilot: no Backup: {e}"),
+                    None => tracing::warn!("autopilot: no Profile open"),
+                }
+                Task::none()
+            }
             // Profile picker steps: add | new | back | return | select <name> | hidden
             // | unlock <pin>
             "picker" => {
@@ -465,7 +479,7 @@ impl App {
                     "downloads" => Tab::Downloads,
                     _ => Tab::Library,
                 };
-                self.navigate(tab)
+                self.leave_for(tab)
             }
             "open" => {
                 let q = arg.to_lowercase();
@@ -827,7 +841,10 @@ impl App {
                                 let _ = self.update_edit_info(E::Address(v));
                                 self.update_edit_info(E::UseAddress)
                             }
-                            (_, "cover") => self.update_edit_info(E::FilePicked(Some(v.into()))),
+                            (_, "cover") => match crate::screens::edit_info::form_mut(&mut self.screen).map(|f| f.form) {
+                                Some(form) => self.update_edit_info(E::FilePicked(form, Some(v.into()))),
+                                None => Task::none(),
+                            },
                             _ => Task::none(),
                         }
                     }

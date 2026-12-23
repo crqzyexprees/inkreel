@@ -198,7 +198,9 @@ impl App {
                 let profile = s.profile.id;
                 let (id, source, url, title) =
                     (state.entry.id, state.entry.source, state.entry.url.clone(), state.entry.source_title.clone());
-                let details = force || state.entry.description.is_none();
+                // The Source's own description, not an edited one: without it, its details were never fetched.
+                let details = force
+                    || s.store.source_details(id).ok().flatten().is_none_or(|d| d.description.is_none());
                 return Task::perform(
                     async move {
                         let c = runner.client().await?;

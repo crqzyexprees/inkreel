@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS manga (
 
 -- Edit info: the person's own values, laid over the Source's in `manga` (NULL = not edited).
 -- `cover_file` = they picked a picture file; `cover_url` = a picture on the web. Either way the
--- picture is kept at `custom_covers/<manga id>.jpg`.
+-- picture is kept in `custom_covers/` (ProfileStore::custom_cover_path).
 CREATE TABLE IF NOT EXISTS manga_edit (
     manga_id     INTEGER PRIMARY KEY REFERENCES manga(id) ON DELETE CASCADE,
     title        TEXT,

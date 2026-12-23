@@ -136,13 +136,11 @@ impl App {
                 state.busy = false;
                 match result {
                     Ok((to, report)) => {
-                        // Reuse the search cover for the new manga, unless a picked one moved along.
+                        // Both may look different now: picked covers move along (Edit info).
                         s.covers.remove(&CoverKey::Manga(to));
-                        let picked_cover = s.store.manga(to).ok().flatten().is_some_and(|m| m.custom_cover.is_some());
-                        if let Some(p) = state.picked.as_ref().filter(|_| !picked_cover) {
-                            if let Some(c) = s.covers.get(&CoverKey::Runner(p.id)).cloned() {
-                                s.covers.insert(CoverKey::Manga(to), c);
-                            }
+                        s.covers.remove(&CoverKey::Manga(state.from.id));
+                        if let Some(p) = &state.picked {
+                            s.reuse_cover(p.id, to);
                         }
                         s.reload_library();
                         let mut note = format!("Moved to {}", s.source_name(state.picked.as_ref().map_or(0, |p| p.source_id)));

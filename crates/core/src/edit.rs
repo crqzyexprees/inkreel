@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 use crate::{
     Result,
@@ -146,7 +147,7 @@ impl ProfileStore {
         let before = self.manga_edit(manga_id)?.cover;
         let after = self.write_edit(manga_id, edit.clone())?.cover;
         if before != after {
-            self.remove_custom_cover(manga_id);
+            self.remove_custom_covers(manga_id);
         }
         Ok(())
     }
@@ -173,21 +174,38 @@ impl ProfileStore {
         Ok(e)
     }
 
-    /// Where a picked cover's picture is kept (it may not be there yet, or any more).
-    pub fn custom_cover_path(&self, manga_id: i64) -> PathBuf {
-        self.dir.join("custom_covers").join(format!("{manga_id}.jpg"))
+    /// Where a picked cover's picture is kept (it may not be there yet, or any more). A web
+    /// picture's name has its address in it, so one that arrives after the person picked
+    /// something else can't take the new cover's place.
+    pub fn custom_cover_path(&self, manga_id: i64, cover: &CustomCover) -> PathBuf {
+        let name = match cover {
+            CustomCover::File => format!("{manga_id}.jpg"),
+            CustomCover::Url(url) => {
+                let hash: String = Sha256::digest(url.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+                format!("{manga_id}-{hash}.jpg")
+            }
+        };
+        self.dir.join("custom_covers").join(name)
     }
 
-    pub fn save_custom_cover(&self, manga_id: i64, jpeg: &[u8]) -> Result<()> {
-        let path = self.custom_cover_path(manga_id);
+    pub fn save_custom_cover(&self, manga_id: i64, cover: &CustomCover, jpeg: &[u8]) -> Result<()> {
+        let path = self.custom_cover_path(manga_id, cover);
         let tmp = path.with_extension("part");
         std::fs::create_dir_all(self.dir.join("custom_covers"))?;
         std::fs::write(&tmp, jpeg)?;
         Ok(std::fs::rename(&tmp, &path)?)
     }
 
-    pub(crate) fn remove_custom_cover(&self, manga_id: i64) {
-        let _ = std::fs::remove_file(self.custom_cover_path(manga_id));
+    /// Delete every picture kept for this manga's cover.
+    pub(crate) fn remove_custom_covers(&self, manga_id: i64) {
+        let (file, web) = (format!("{manga_id}.jpg"), format!("{manga_id}-"));
+        for f in std::fs::read_dir(self.dir.join("custom_covers")).into_iter().flatten().flatten() {
+            let name = f.file_name();
+            let name = name.to_string_lossy();
+            if name == file.as_str() || name.starts_with(&web) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
     }
 }
 
@@ -328,18 +346,31 @@ mod tests {
     fn taking_the_cover_away_deletes_its_picture() {
         let (_d, store) = setup();
         let id = add(&store, "Orig");
-        store.set_manga_edit(id, &MangaEdit { cover: Some(CustomCover::File), ..Default::default() }).unwrap();
-        store.save_custom_cover(id, b"jpeg").unwrap();
-        assert_eq!(std::fs::read(store.custom_cover_path(id)).unwrap(), b"jpeg");
-        // Another edit keeps it.
-        store.set_manga_edit(id, &MangaEdit { title: Some("T".into()), cover: Some(CustomCover::File), ..Default::default() }).unwrap();
-        assert!(store.custom_cover_path(id).exists());
-        store.set_manga_edit(id, &MangaEdit { title: Some("T".into()), ..Default::default() }).unwrap();
-        assert!(!store.custom_cover_path(id).exists());
-        // And a different web address drops the picture kept for the old one.
-        store.set_manga_edit(id, &MangaEdit { cover: Some(CustomCover::Url("https://a/1.jpg".into())), ..Default::default() }).unwrap();
-        store.save_custom_cover(id, b"one").unwrap();
-        store.set_manga_edit(id, &MangaEdit { cover: Some(CustomCover::Url("https://a/2.jpg".into())), ..Default::default() }).unwrap();
-        assert!(!store.custom_cover_path(id).exists());
+        // Another manga whose id starts with the same digits keeps its own.
+        let other: i64 = format!("{id}1").parse().unwrap();
+        store.save_custom_cover(other, &CustomCover::File, b"other").unwrap();
+        let file = CustomCover::File;
+        let (one, two) = (CustomCover::Url("https://a/1.jpg".into()), CustomCover::Url("https://a/2.jpg".into()));
+        let set = |title: Option<&str>, cover: Option<&CustomCover>| {
+            store.set_manga_edit(id, &MangaEdit { title: title.map(Into::into), cover: cover.cloned(), ..Default::default() }).unwrap()
+        };
+        let kept = |c| std::fs::read(store.custom_cover_path(id, c)).ok();
+
+        set(None, Some(&file));
+        store.save_custom_cover(id, &file, b"jpeg").unwrap();
+        set(Some("T"), Some(&file));
+        assert_eq!(kept(&file).as_deref(), Some(&b"jpeg"[..]), "another edit keeps it");
+        set(Some("T"), Some(&one));
+        store.save_custom_cover(id, &one, b"one").unwrap();
+        assert_eq!((kept(&file), kept(&one).as_deref()), (None, Some(&b"one"[..])));
+        // A web picture still on its way when the cover changed can't become the new cover's.
+        set(Some("T"), Some(&file));
+        store.save_custom_cover(id, &file, b"mine").unwrap();
+        store.save_custom_cover(id, &one, b"late").unwrap();
+        assert_eq!(kept(&file).as_deref(), Some(&b"mine"[..]));
+        set(Some("T"), Some(&two));
+        assert_eq!((kept(&file), kept(&one), kept(&two)), (None, None, None));
+        set(None, None);
+        assert_eq!(std::fs::read(store.custom_cover_path(other, &file)).unwrap(), b"other");
     }
 }

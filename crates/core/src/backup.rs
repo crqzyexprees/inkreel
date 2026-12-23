@@ -695,7 +695,7 @@ mod tests {
         restore(&a, &Backup { manga: vec![manga("/m", &[("/c1", false)], true)], ..Default::default() }).unwrap();
         let id = a.library().unwrap()[0].id;
         a.set_manga_edit(id, &MangaEdit { title: Some("Here".into()), cover: Some(CustomCover::File), ..Default::default() }).unwrap();
-        a.save_custom_cover(id, b"pic").unwrap();
+        a.save_custom_cover(id, &CustomCover::File, b"pic").unwrap();
         let want = MangaEdit {
             title: Some("Here".into()),
             author: Some("Phone author".into()),
@@ -706,6 +706,6 @@ mod tests {
             restore(&a, &Backup { manga: vec![phone.clone()], ..Default::default() }).unwrap();
             assert_eq!(a.manga_edit(id).unwrap(), want);
         }
-        assert_eq!(std::fs::read(a.custom_cover_path(id)).unwrap(), b"pic");
+        assert_eq!(std::fs::read(a.custom_cover_path(id, &CustomCover::File)).unwrap(), b"pic");
     }
 }

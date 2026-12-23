@@ -124,7 +124,8 @@ pub fn icon_key(url: &str) -> CoverKey {
 
 #[derive(Clone, Debug)]
 pub enum CoverState {
-    Loading,
+    /// Asked for, with the ticket its answer must carry ([`ask_cover`]).
+    Loading(u64),
     /// The cover and when it finished loading (for the fade-in).
     Ready(Handle, Instant),
     /// When it failed: it is asked for again once it comes back into view a while later.
@@ -209,7 +210,7 @@ pub enum Message {
     RunnerStarted(Result<Vec<SourceInfo>, String>),
     RunnerStopped,
     WantCover(CoverKey),
-    CoverLoaded(CoverKey, Result<Handle, String>),
+    CoverLoaded(CoverKey, u64, Result<Handle, String>),
     AcceptRepo(bool),
     RepoAdded(Result<(), String>),
     DeleteProfile(i64),
@@ -563,7 +564,7 @@ impl App {
                 self.toast = None;
                 Task::none()
             }
-            Message::Nav(tab) => self.navigate(tab),
+            Message::Nav(tab) => self.leave_for(tab),
             Message::SwitchProfile => {
                 if let (Screen::Reader(r), Some(s)) = (&mut self.screen, &self.session) {
                     r.save_progress(&s.store);
@@ -626,22 +627,9 @@ impl App {
                 Task::none()
             }
             Message::WantCover(key) => self.want_cover(key),
-            Message::CoverLoaded(key, result) => {
-                // A cover that is already showing stays: this answer is older than it (the person
-                // picked another cover while this one was still loading).
-                if let Some(s) = &mut self.session
-                    && !matches!(s.covers.get(&key), Some(CoverState::Ready(..)))
-                {
-                    s.covers.insert(
-                        key,
-                        match result {
-                            Ok(h) => CoverState::Ready(h, Instant::now()),
-                            Err(e) => {
-                                tracing::debug!(?key, "cover failed: {e}");
-                                CoverState::Failed(Instant::now())
-                            }
-                        },
-                    );
+            Message::CoverLoaded(key, ticket, result) => {
+                if let Some(s) = &mut self.session {
+                    cover_answer(&mut s.covers, key, ticket, result);
                 }
                 Task::none()
             }
@@ -842,6 +830,11 @@ impl App {
         window::set_mode(id, if on { window::Mode::Fullscreen } else { window::Mode::Windowed })
     }
 
+    /// A tab was clicked: go there, unless unsaved edits (Edit info) have to be asked about first.
+    pub fn leave_for(&mut self, tab: Tab) -> Task<Message> {
+        if self.ask_about_edits(tab) { Task::none() } else { self.navigate(tab) }
+    }
+
     pub fn navigate(&mut self, tab: Tab) -> Task<Message> {
         if let (Screen::Reader(r), Some(s)) = (&mut self.screen, &self.session) {
             r.save_progress(&s.store);
@@ -948,15 +941,15 @@ impl App {
         if let CoverKey::Local(id) = key {
             let Ok(Some(item)) = s.store.local_item(id) else { return Task::none() };
             let cache = s.store.covers_dir().join("local").join(format!("{}.jpg", item.fingerprint));
-            s.covers.insert(key, CoverState::Loading);
-            return Task::perform(covers::load_local(cache, item), move |r| Message::CoverLoaded(key, r));
+            let ticket = ask_cover(&mut s.covers, key);
+            return Task::perform(covers::load_local(cache, item), move |r| Message::CoverLoaded(key, ticket, r));
         }
         if let CoverKey::Icon(h) = key {
             let Some(url) = s.icon_urls.get(&h).cloned() else { return Task::none() };
             let cache = s.store.covers_dir().join("icons").join(format!("{h:016x}"));
-            s.covers.insert(key, CoverState::Loading);
+            let ticket = ask_cover(&mut s.covers, key);
             let runner = s.runner.clone();
-            return Task::perform(covers::load_icon(cache, url, runner), move |r| Message::CoverLoaded(key, r));
+            return Task::perform(covers::load_icon(cache, url, runner), move |r| Message::CoverLoaded(key, ticket, r));
         }
         let req = match key {
             CoverKey::Local(_) | CoverKey::Icon(_) => unreachable!(),
@@ -970,8 +963,8 @@ impl App {
                     title: m.source_title,
                     runner_id: None,
                     custom: m.custom_cover.map(|c| {
-                        let url = if let inkreel_core::CustomCover::Url(u) = c { Some(u) } else { None };
-                        (s.store.custom_cover_path(id), url)
+                        let kept = s.store.custom_cover_path(id, &c);
+                        (kept, if let inkreel_core::CustomCover::Url(u) = c { Some(u) } else { None })
                     }),
                 }
             }
@@ -994,9 +987,9 @@ impl App {
                 }
             }
         };
-        s.covers.insert(key, CoverState::Loading);
+        let ticket = ask_cover(&mut s.covers, key);
         let runner = s.runner.clone();
-        Task::perform(covers::load(req, runner), move |r| Message::CoverLoaded(key, r))
+        Task::perform(covers::load(req, runner), move |r| Message::CoverLoaded(key, ticket, r))
     }
 
     /// Make sure the runner knows every Extension Repo this Profile has.
@@ -1367,6 +1360,14 @@ impl Session {
         self.covers.retain(|k, _| !matches!(k, CoverKey::Runner(_)));
     }
 
+    /// Show a search result's cover (the runner's manga `result`) as the Library manga's own,
+    /// unless the person picked one for it.
+    pub fn reuse_cover(&mut self, result: i64, manga: i64) {
+        if self.store.manga(manga).ok().flatten().is_some_and(|m| m.custom_cover.is_none()) {
+            reuse_cover(&mut self.covers, result, manga);
+        }
+    }
+
     pub fn cover(&self, key: CoverKey) -> Option<&CoverState> {
         self.covers.get(&key)
     }
@@ -1378,5 +1379,91 @@ impl Session {
             .map(|s| s.display_name.clone())
             .or_else(|| self.store.source_name(id).ok().flatten())
             .unwrap_or_else(|| format!("Source {id}"))
+    }
+}
+
+/// Mark a cover as loading. Its answer must carry the returned ticket: one for an earlier
+/// request (the cover was changed, or another Profile opened, meanwhile) is dropped.
+fn ask_cover(covers: &mut HashMap<CoverKey, CoverState>, key: CoverKey) -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let ticket = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    covers.insert(key, CoverState::Loading(ticket));
+    ticket
+}
+
+fn cover_answer(covers: &mut HashMap<CoverKey, CoverState>, key: CoverKey, ticket: u64, result: Result<Handle, String>) {
+    if !matches!(covers.get(&key), Some(CoverState::Loading(t)) if *t == ticket) {
+        return;
+    }
+    covers.insert(
+        key,
+        match result {
+            Ok(h) => CoverState::Ready(h, Instant::now()),
+            Err(e) => {
+                tracing::debug!(?key, "cover failed: {e}");
+                CoverState::Failed(Instant::now())
+            }
+        },
+    );
+}
+
+/// Only a loaded cover can be shared: a loading one's answer goes to the search result alone.
+fn reuse_cover(covers: &mut HashMap<CoverKey, CoverState>, result: i64, manga: i64) {
+    let key = CoverKey::Manga(manga);
+    if let Some(c @ CoverState::Ready(..)) = covers.get(&CoverKey::Runner(result)).cloned()
+        && !matches!(covers.get(&key), Some(CoverState::Ready(..)))
+    {
+        covers.insert(key, c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pic(n: u8) -> Handle {
+        Handle::from_bytes(vec![n])
+    }
+
+    fn shown(covers: &HashMap<CoverKey, CoverState>, key: CoverKey) -> Option<Handle> {
+        match covers.get(&key) {
+            Some(CoverState::Ready(h, _)) => Some(h.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn only_the_latest_cover_request_counts() {
+        let key = CoverKey::Manga(1);
+        let mut covers = HashMap::new();
+        let old = ask_cover(&mut covers, key);
+        // The cover is reset (or another Profile opened) while it loads, then asked for again.
+        covers.remove(&key);
+        cover_answer(&mut covers, key, old, Ok(pic(1)));
+        assert!(covers.is_empty(), "nobody is waiting for it");
+        let new = ask_cover(&mut covers, key);
+        cover_answer(&mut covers, key, old, Ok(pic(1)));
+        assert_eq!(shown(&covers, key), None);
+        let latest = pic(2);
+        cover_answer(&mut covers, key, new, Ok(latest.clone()));
+        cover_answer(&mut covers, key, old, Err("late".into()));
+        assert_eq!(shown(&covers, key), Some(latest));
+    }
+
+    #[test]
+    fn a_search_results_cover_is_reused_only_once_loaded() {
+        let (result, manga) = (CoverKey::Runner(5), CoverKey::Manga(1));
+        let mut covers = HashMap::new();
+        let ticket = ask_cover(&mut covers, result);
+        reuse_cover(&mut covers, 5, 1);
+        assert!(!covers.contains_key(&manga), "still loading, so the manga asks for its own");
+        let h = pic(1);
+        cover_answer(&mut covers, result, ticket, Ok(h.clone()));
+        reuse_cover(&mut covers, 5, 1);
+        assert_eq!(shown(&covers, manga), Some(h.clone()));
+        // One already showing stays.
+        covers.insert(result, CoverState::Ready(pic(9), Instant::now()));
+        reuse_cover(&mut covers, 5, 1);
+        assert_eq!(shown(&covers, manga), Some(h));
     }
 }
