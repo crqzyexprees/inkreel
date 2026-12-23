@@ -262,3 +262,5 @@ macOS, encryption, opening several Profiles at once, Tracker-tab manga sync, Tra
 - `dev/tachibk.py` + `dev/compare.py`: Python backup decoder and diff (`python3 -I dev/compare.py a.tachibk b.tachibk`).
 - Mihon Reading Mode flags: `viewer_flags & 7` → 1 LTR, 2 RTL, 3 vertical, 4 webtoon, 5 continuous.
 - Machine: Fedora 45, KDE Wayland, Java 25, Rust 1.99.1, WebKitGTK 2.54 (4.1 + 6.0) installed.
+
+**Lossless JPEG XL repacking** (2026-12-23, branch `big-bets/job-07`, ADR 0008): `inkreel repack in.cbz out.cbz` / `inkreel restore in.cbz out.cbz` (`app/src/books/repack.rs`); new files only, every page verified byte for byte; `.jxl` pages open in the reader and as covers. Needs `cjxl` on the PATH to pack. Measured on Give My Regards to Black Jack vol. 1 (209 pages): 23.8% smaller, 209/209 identical after restore; page decode about 28% slower than the JPEG. Verified with the autopilot (`local-add`, `local-read`). `inkreel page-time book.cbz` times the reader's decoder. The lines-plus-dot-recipe format failed its gate (bigger than AVIF at equal SSIM); kept in `dev/ldr-trial/` for the record. Not built: a button or background job, cjxl as a checked download.

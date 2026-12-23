@@ -13,13 +13,23 @@ summary=dict(pages=n,ratio=ratio,oracle=oracle,tone=tone,min=min(pp),max=max(pp)
   avg={k:sum(r[k] for r in ok(k))/len(ok(k))/1024 for k in('AVIF','JXL','WEBP','JPEG')})
 json.dump(summary,open(J+'/gate.json','w'),indent=1); print(json.dumps(summary,indent=1))
 trs=''.join(f"<tr><td>{r['page']}</td><td>{100*r['tone']:.0f}%</td><td>{kb(r['ldr'])}</td><td>{kb(r['AVIF'])}</td><td>{kb(r['JXL']) if r['JXL'] else '-'}</td><td>{kb(r['WEBP']) if r['WEBP'] else '-'}</td><td>{kb(r['JPEG']) if r['JPEG'] else '-'}</td><td><b>{r['AVIF']/r['ldr']:.2f}</b></td><td>{r['avif60']/r['oracle60']:.2f}</td></tr>" for r in rows)
-if rep:
-    saved=100*(1-rep['after']/rep['before'])
-    head=f"The new comic format failed its test: on real pages its files are {100*(1/ratio['AVIF']-1):.0f}% bigger than AVIF at the same quality, where they had to be 1.5 times smaller. The safe fallback is built instead: Inkreel now makes a copy of a book that is {saved:.1f}% smaller and turns back into the original files byte for byte."
-    fb=f"""<div class=big><div><b>{saved:.1f}%</b><span>smaller, nothing lost<br>({rep['before']/1e6:.1f} MB &rarr; {rep['after']/1e6:.1f} MB)</span></div><div><b>{rep['repacked']}/{rep['pages']}</b><span>pages converted,<br>each checked byte for byte</span></div><div><b>{rep['restore_identical']}/{rep['pages']}</b><span>pages identical<br>after the way back</span></div></div>
-<p>Measured on the real book: all {rep['pages']} JPEG pages of <i>Give My Regards to Black Jack</i> volume 1 (Japanese, 1414&times;2000), as one CBZ. Packing took {rep['pack_s']:.0f} s and the way back {rep['restore_s']:.0f} s on a busy 4-core machine. The original file's checksum was the same before and after. Opening a repacked page costs more than a JPEG: the way back took about 0.37 s a page on this busy machine. A clean timing in the reader was not done.</p>"""
-else:
-    head=f"The new comic format failed its test: on real pages its files are {100*(1/ratio['AVIF']-1):.0f}% bigger than AVIF at the same quality, where they had to be 1.5 times smaller."; fb='<p>Fallback measurement not finished.</p>'
+import re
+def med(f,key):
+    try: return int(re.search(key+r": \d+ pages, median (\d+) ms",open(J+'/'+f).read()).group(1))
+    except Exception: return None
+import statistics
+_p=[l.split() for l in open(J+'/time-pairs.log')] if os.path.exists(J+'/time-pairs.log') else []
+_m=lambda k:[int(l[l.index('median')+1]) for l in _p if l[0]==k]
+tj=int(statistics.median(_m('jpg'))) if _p else None; tx=int(statistics.median(_m('jxl'))) if _p else None
+shot=J+'/page/reader.png'
+saved=100*(1-rep['after']/rep['before'])
+head=f"Inkreel can now make a copy of a book that is {saved:.1f}% smaller with nothing lost, and turn it back into the original files byte for byte. The new lines-plus-dots format failed its test and stops here."
+timing=(f"Opening a page with the reader's own decoder (decode and scale to 1400 wide; 60 pages, three alternating runs, middle values): <b>{tx} ms</b> repacked against <b>{tj} ms</b> for the JPEG original, so {100*(tx/tj-1):.0f}% slower. The machine was running four other jobs (load about 17 on 4 cores), so both numbers are several times higher than on a quiet computer; the gap is what to read. The goal of no slower than JPEG is not met." if tj and tx else "Page-open timing not finished.")
+pic=(f'<figure><img style="width:100%;border:1px solid var(--line)" src="{img("reader.png")}" alt="A repacked book open in the Inkreel reader"><figcaption>The repacked book open in the real Inkreel reader (driven by the app\'s autopilot).</figcaption></figure>' if os.path.exists(shot) else '<p>Screenshot of the repacked book in the reader: not finished.</p>')
+tests=open(J+'/tests.txt').read().strip() if os.path.exists(J+'/tests.txt') else 'Tests: not finished.'
+fb=f"""<div class=big><div><b>{saved:.1f}%</b><span>smaller, nothing lost<br>({rep['before']/1e6:.1f} MB &rarr; {rep['after']/1e6:.1f} MB)</span></div><div><b>{rep['repacked']}/{rep['pages']}</b><span>pages converted,<br>each checked byte for byte</span></div><div><b>{rep['restore_identical']}/{rep['pages']}</b><span>pages identical<br>after the way back</span></div></div>
+<p>Measured on the real book: all {rep['pages']} JPEG pages of <i>Give My Regards to Black Jack</i> volume 1 (Japanese, 1414&times;2000), as one CBZ. Packing took {rep['pack_s']:.0f} s and the way back {rep['restore_s']:.0f} s on the busy machine. The original file's checksum was the same before and after.</p>
+<p>{timing}</p>{pic}<p>{tests}</p>"""
 html=f"""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Job 7: a smaller comic format</title>
 <style>:root{{--bg:#fff;--fg:#0c0c0e;--mut:#5b5b66;--line:#e4e4ea;--red:#c4161f}}@media(prefers-color-scheme:dark){{:root{{--bg:#0c0c0e;--fg:#f4f4f6;--mut:#a0a0ab;--line:#2a2a31}}}}
 *{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 Inter,system-ui,-apple-system,Segoe UI,sans-serif}}main{{max-width:860px;margin:0 auto;padding:28px 18px 60px}}
@@ -29,8 +39,9 @@ h1{{font-size:clamp(22px,4.6vw,34px);line-height:1.2;margin:.2em 0 .6em}}h2{{mar
 .pics{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}}.pics img{{width:100%;image-rendering:pixelated;border:1px solid var(--line)}}figure{{margin:0}}figcaption{{font-size:13px;color:var(--mut)}}
 pre{{background:rgba(127,127,127,.12);padding:12px;border-radius:8px;overflow-x:auto;font-size:13px}}li{{margin:.3em 0}}</style><main>
 <div class=tag>Job 7 &middot; comic format &middot; 23 December 2026</div><h1>{head}</h1>
-<h2>The fallback that ships: smaller copies, nothing lost</h2>{fb}
-<h2>The test the new format failed</h2>
+<h2>Smaller copies, nothing lost</h2>{fb}
+<h2>The new format failed its test</h2>
+<p><b>Lines plus dot recipe did not pass: its files are {100*(1/ratio['AVIF']-1):.0f}% bigger than AVIF at the same quality, where they had to be 1.5 times smaller. It stops here unless you say otherwise.</b></p>
 <div class=big><div><b>{ratio['AVIF']:.2f}&times;</b><span>size of AVIF &divide; size of lines-plus-dots, same quality. Needed: 1.5</span></div><div><b>{oracle:.2f}&times;</b><span>the most this design could ever reach on these pages (dots stored for free)</span></div><div><b>{tone:.0f}%</b><span>of a page is dot tone on average; the rest is pen lines and hatching</span></div></div>
 <p>{n} pages of volume 1 that were never used while building the coder (every 7th page from page 40). The coder finds each dot pattern's spacing and angle, stores them with a coarse map of dot strength, takes the dots out and stores what is left as AVIF. The decoder puts the dots back. Its output was then matched in quality (same SSIM score against the original page, average {summary['ssim']:.4f}) by each ordinary format, and the file sizes compared.</p>
 <div class=tw><table><tr><th>Format at equal quality</th><th>KB per page</th><th>times the lines-plus-dots size</th></tr>
@@ -52,6 +63,6 @@ target/release/inkreel repack  book.cbz book.small.cbz    # new file; book.cbz i
 target/release/inkreel restore book.small.cbz book.back.cbz  # original JPEG bytes again
 # open book.small.cbz in Inkreel like any other book
 # the failed format, for the record: python3 dev/ldr-trial/ldr.py enc page.jpg page.ldr 60</pre>
-<h2>Not done</h2><ul><li>No button in the app yet: repacking is a command, not a background job on chosen books.</li><li>CBZ only. Folders of pictures, CBR and CB7 are not repacked.</li><li>Packing calls the cjxl program; it is not bundled as a checked optional download the way PDFium is.</li><li>Not driven through the app's autopilot with screenshots this round; the repacked book was opened only through the page decoder in tests.</li><li>The equal-quality score is SSIM. No blind side-by-side viewing was done, and only one title was measured.</li></ul>
+<h2>Not done</h2><ul><li>No button in the app yet: repacking is a command, not a background job on chosen books.</li><li>CBZ only. Folders of pictures, CBR and CB7 are not repacked.</li><li>Packing calls the cjxl program from the system. The plan to make it an optional download checked by SHA-256, like PDFium, is written down in docs/adr/0008-lossless-jpeg-xl-repacking.md and not built.</li><li>The equal-quality score for the failed format is SSIM on 12 held-out pages of one title. No blind viewing was done.</li></ul>
 <h2>Needs the owner</h2><ul><li>Decide: stop the lines-plus-dots format here (my recommendation), or find 600-1200 dpi masters from a publisher to test the one case where it could still win.</li><li>Say whether cjxl may be an optional download (BSD-3-Clause, about 5 MB) or must be built into Inkreel.</li></ul></main></html>"""
 open(J+'/page/index.html','w').write(html); print(len(html))
