@@ -25,10 +25,15 @@ Unknown keys are ignored. A page without an entry is announced as having nothing
 
 ## What it does today
 
-- Panels: page-white flood fill plus cuts at thin ruled lines; order by rows, then right to left.
+- Panels: page-white flood fill, then cuts at thin ruled lines (also ones that lean a little or
+  are crossed by a balloon); order by rows, then right to left.
 - Lines: taken from inkreel-translate's reading of the page, placed in their panel, read from
   the top corner where reading starts.
-- Speaker: not worked out (spoken as "Someone says").
+- Speaker (`--faces yunet.onnx --cast cast.json`): faces by YuNet (MIT, OpenCV zoo), the face
+  nearest the balloon in the same panel, named by the nearest face on the series' cast sheet
+  (`make_cast.py`: a dozen named faces). Balloon tails are not used yet. Where no face is found
+  in the panel the line stays "Someone says"; that is most lines today.
 - Description: optional, SmolVLM-500M-Instruct (Apache-2.0) on the CPU, one sentence per panel.
 
-Needs: Python 3, opencv-python, numpy, Pillow; for `--describe` also torch and transformers.
+Needs: Python 3, opencv-python (with FaceDetectorYN), numpy, Pillow; for `--describe` and
+`--cast` also torch and transformers.
