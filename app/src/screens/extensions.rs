@@ -297,7 +297,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     }
     repo_col = repo_col.push(
         row![
-            ui::text_input("Repo URL (index.min.json)", &state.repo_input)
+            ui::text_input("Repo URL (ends in index.pb or index.min.json)", &state.repo_input)
                 .on_input(|v| Message::Extensions(Msg::RepoInput(v)))
                 .on_submit(Message::Extensions(Msg::AddRepo)),
             button(ui::text("Add Repo")).on_press(Message::Extensions(Msg::AddRepo)).style(ui::secondary),

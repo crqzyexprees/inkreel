@@ -587,12 +587,12 @@ pub fn view<'a>(state: &'a State, app: &'a App) -> Element<'a, Message> {
                         .style(ui::secondary),
                 );
             }
-            let create = button(if *busy { "Restoring…" } else { "Create" }).style(ui::primary);
+            let create = button(ui::text(if *busy { "Restoring…" } else { "Create" })).style(ui::primary);
             buttons = buttons.push(if *busy { create } else { create.on_press(Message::Profiles(Msg::Create)) });
             col.push(buttons).into()
         }
         State::PhoneSettings { report, phone, busy, .. } => {
-            let use_it = button(if *busy { "Copying…" } else { "Use phone settings" }).style(ui::primary);
+            let use_it = button(ui::text(if *busy { "Copying…" } else { "Use phone settings" })).style(ui::primary);
             let keep = button(ui::text("Keep Inkreel's defaults")).style(ui::secondary);
             column![
                 ui::muted(restore_summary(report)),

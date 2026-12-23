@@ -436,7 +436,7 @@ fn failure_block<'a>(f: &'a inkreel_core::UpdateFailure, loading: bool) -> Eleme
     .padding([10, 14])
     .style(|_: &Theme| container::Style {
         background: Some(ui::look().danger.scale_alpha(0.08).into()),
-        border: iced::Border { radius: 10.0.into(), width: 1.0, color: ui::look().danger.scale_alpha(0.45) },
+        border: iced::Border { radius: ui::look().radius.into(), width: 1.0, color: ui::look().danger.scale_alpha(0.45) },
         ..Default::default()
     })
     .into()
@@ -481,7 +481,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             button(ui::text("Categories")).on_press(Message::Manga(Msg::ShowCategories)).style(ui::secondary),
             button(ui::text("Migrate")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::Migrate))).style(ui::secondary),
             button(ui::text("Open in browser")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::OpenWeb))).style(ui::secondary),
-            button(if state.loading { "Refreshing…" } else { "Refresh" })
+            button(ui::text(if state.loading { "Refreshing…" } else { "Refresh" }))
                 .on_press_maybe((!state.loading).then_some(Message::Manga(Msg::Refresh(true))))
                 .style(ui::secondary),
         ]

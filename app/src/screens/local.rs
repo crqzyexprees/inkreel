@@ -445,7 +445,7 @@ fn folder_placeholder<'a>(name: &str) -> Element<'a, Message> {
     .center(Length::Fill)
     .style(|_: &iced::Theme| container::Style {
         background: Some(ui::look().surface_hi.into()),
-        border: iced::Border { radius: 12.0.into(), width: 1.0, color: ui::look().border },
+        border: iced::Border { radius: ui::look().cover_radius.into(), width: 1.0, color: ui::look().border },
         ..Default::default()
     })
     .into()

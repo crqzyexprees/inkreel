@@ -1,7 +1,10 @@
 //! Inkreel's look: the palette and theme, widget styles shared by every screen, and small
 //! view helpers. Screens use these instead of iced's stock styles so the app looks consistent.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{
+    LazyLock,
+    atomic::{AtomicU8, Ordering},
+};
 
 use iced::{
     Alignment, Font, Background, Border, Color, Element, Length, Shadow, Theme, Vector,
@@ -63,6 +66,8 @@ pub struct Look {
     pub danger: Color,
     /// The top bar.
     pub bar: Color,
+    /// The manga reader's own top bar.
+    pub reader_bar: Color,
     /// Behind the manga reader's pages.
     pub reader_bg: Color,
     /// The strongest text: a hovered cover's title, the ring around the chosen colour.
@@ -108,6 +113,7 @@ pub const DARK: Look = Look {
     warning: Color::from_rgb(0.969, 0.725, 0.333),
     danger: Color::from_rgb(1.0, 0.353, 0.373),
     bar: Color::from_rgb(0.086, 0.094, 0.118),
+    reader_bar: hex(0x232630),
     reader_bg: Color::from_rgb8(14, 14, 18),
     strong: Color::WHITE,
     tint: Color::WHITE,
@@ -140,6 +146,7 @@ pub const BOOK: Look = Look {
     warning: hex(0x8a500f),
     danger: hex(0xa32a20),
     bar: hex(0xe8dbbd),
+    reader_bar: hex(0xe8dbbd),
     reader_bg: hex(0xf3e9d2),
     strong: hex(0x1d150d),
     tint: hex(0x2f2418),
@@ -187,12 +194,23 @@ pub fn look() -> &'static Look {
 
 /// iced's own theme (menus, scrollbars and other stock widgets) from the current look.
 pub fn theme() -> Theme {
-    let l = look();
-    let name = if l.dark { "Inkreel" } else { "Inkreel Book" };
-    Theme::custom(
-        name.to_owned(),
-        Palette { background: l.bg, text: l.text, primary: l.accent, success: l.success, warning: l.warning, danger: l.danger },
-    )
+    theme_for(theme_kind())
+}
+
+/// `kind`'s iced theme, built once: iced asks for it on every redraw.
+fn theme_for(kind: ThemeKind) -> Theme {
+    fn build(name: &str, l: &Look) -> Theme {
+        Theme::custom(
+            name.to_owned(),
+            Palette { background: l.bg, text: l.text, primary: l.accent, success: l.success, warning: l.warning, danger: l.danger },
+        )
+    }
+    static DARK_THEME: LazyLock<Theme> = LazyLock::new(|| build("Inkreel", &DARK));
+    static BOOK_THEME: LazyLock<Theme> = LazyLock::new(|| build("Inkreel Book", &BOOK));
+    match kind {
+        ThemeKind::Dark => DARK_THEME.clone(),
+        ThemeKind::Book => BOOK_THEME.clone(),
+    }
 }
 
 /// A shadow colour at `alpha` (softened on Book).
@@ -517,6 +535,31 @@ pub(crate) mod tests {
         for c in [BOOK.accent, BOOK.success, BOOK.warning, BOOK.danger] {
             assert!(contrast(c, BOOK.bg) >= 4.5, "{c:?} on paper");
         }
+    }
+
+    #[test]
+    fn the_readers_bar_matches_the_app_bar_in_book_and_is_unchanged_in_dark() {
+        assert_eq!(BOOK.reader_bar, BOOK.bar);
+        // Dark's has always been iced's `background.weak`.
+        let weak = theme_for(ThemeKind::Dark).extended_palette().background.weak.color;
+        assert_eq!(DARK.reader_bar.into_rgba8(), weak.into_rgba8());
+        for look in [&DARK, &BOOK] {
+            assert!(contrast(look.text, look.reader_bar) >= 4.5);
+            assert!(contrast(look.text_dim, look.reader_bar) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn iced_themes_are_built_once_and_differ() {
+        let same = |a: &Theme, b: &Theme| match (a, b) {
+            (Theme::Custom(a), Theme::Custom(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        for k in ThemeKind::ALL {
+            assert!(same(&theme_for(k), &theme_for(k)), "{k:?} was rebuilt");
+        }
+        assert!(!same(&theme_for(ThemeKind::Dark), &theme_for(ThemeKind::Book)));
+        assert_eq!(theme_for(ThemeKind::Book).palette().background, BOOK.bg);
     }
 
     #[test]

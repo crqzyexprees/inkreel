@@ -2,33 +2,34 @@
 
 A fast desktop manga reader for Linux that uses [Mihon](https://mihon.app)'s sources and stays compatible with Mihon backups, so your reading carries between your phone and a shared computer.
 
-> **Status: 1.0.** Linux AppImage below; a Windows installer comes later.
+> **Status: released for Linux** (AppImage below). A Windows installer comes later.
 
 ## Install (Linux AppImage)
 
-Download `Inkreel-v1.0-x86_64.AppImage` from the [Releases page](https://github.com/crqzyexprees/inkreel/releases), then:
+Download the latest `Inkreel-v…-x86_64.AppImage` from the [Releases page](https://github.com/crqzyexprees/inkreel/releases/latest), then, in the folder you saved it to:
 
 ```sh
-chmod +x Inkreel-v1.0-x86_64.AppImage
-./Inkreel-v1.0-x86_64.AppImage
+chmod +x Inkreel-v*-x86_64.AppImage
+./Inkreel-v*-x86_64.AppImage
 ```
 
 It runs on x86_64 distributions with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, current Arch, openSUSE Tumbleweed and the like). It brings everything else it needs: a trimmed OpenJDK runtime (Eclipse Temurin, cut down with jlink) and the pinned Suwayomi-Server jar for Extensions, PDFium for PDFs, and libarchive and dav1d. Nothing is downloaded on first run. Your data goes in `~/.local/share/inkreel`, as with a source build.
 
 - **EPUB novels** use your system's WebKitGTK 4.1, which the AppImage deliberately doesn't contain. Most desktops have it; if yours doesn't, opening a novel tells you the package to install, and everything else works without it.
-- **FUSE**: AppImages mount themselves with FUSE (`fusermount3` or `fusermount`, present on most desktops; no `libfuse2` needed). Without it, run `./Inkreel-v1.0-x86_64.AppImage --appimage-extract-and-run`.
+- **FUSE**: AppImages mount themselves with FUSE (`fusermount3` or `fusermount`, present on most desktops; no `libfuse2` needed). Without it, run it with `--appimage-extract-and-run`.
 - To add it to your app menu, use a tool such as Gear Lever or AppImageLauncher, or copy the desktop file and icon from `--appimage-extract`.
 
 ## Features
 
 - **Profiles**: several people share one computer, each with their own Library, progress, Downloads and Extensions, with an optional PIN.
 - **Mihon backups**: create a Profile from a phone backup (`.tachibk`), and export a backup the phone can restore.
-- **Extensions**: add Extension Repos, install, update and uninstall Mihon extensions, browse and search Sources.
+- **Extensions**: add Extension Repos, install, update and uninstall Mihon extensions, browse and search Sources, and save searches with their filters.
 - **Reader**: Mihon's five Reading Modes, keyboard and mouse controls, zoom, fullscreen, offline re-reading of recent chapters.
 - **Downloads**: chapters saved as CBZ with `ComicInfo.xml`.
 - **Local Library**: read your own CBZ/ZIP, CBR, CB7, CBT, image folders, PDF and EPUB comics where they are. Inkreel never moves or edits them.
 - **EPUB novels**: shown as published (vertical Japanese text and ruby included) with [foliate-js](https://github.com/johnfactotum/foliate-js) in the system's web engine (WebKitGTK 4.1), in their own window; text size, theme, margins, font, pages or scrolling, table of contents, and your place is remembered. Without WebKitGTK everything else still works.
 - **Library Update** and **Stats**, including Reading Time.
+- **Themes**: Dark, or Book (paper, ink and a serif font), chosen per Profile; novels also have their own Book look with facing pages.
 
 ## How it works
 
@@ -60,4 +61,4 @@ Needs `podman` (or `docker`) and network access the first time. It compiles ever
 
 ## License
 
-[Apache-2.0](LICENSE). Bundled or downloaded components keep their own licences (Suwayomi-Server: MPL-2.0; the OpenJDK runtime in the AppImage: GPL-2.0 with the Classpath Exception; PDFium: BSD-3-Clause; libarchive: BSD-2-Clause; dav1d: BSD-2-Clause; foliate-js: MIT; zip.js: BSD-3-Clause; WebKitGTK, used from the system: LGPL). The AppImage carries all their licence texts and source links in `usr/share/licenses/inkreel/` ([`THIRD-PARTY-NOTICES.md`](packaging/appimage/THIRD-PARTY-NOTICES.md)).
+[Apache-2.0](LICENSE). Bundled or downloaded components keep their own licences (Suwayomi-Server: MPL-2.0; the OpenJDK runtime in the AppImage: GPL-2.0 with the Classpath Exception; PDFium: BSD-3-Clause; libarchive: BSD-2-Clause; dav1d: BSD-2-Clause; foliate-js: MIT; zip.js: BSD-3-Clause; Literata, the Book theme's font: SIL OFL 1.1; WebKitGTK, used from the system: LGPL). The AppImage carries all their licence texts and source links in `usr/share/licenses/inkreel/` ([`THIRD-PARTY-NOTICES.md`](packaging/appimage/THIRD-PARTY-NOTICES.md)).

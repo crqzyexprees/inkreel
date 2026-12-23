@@ -1262,7 +1262,7 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
     .height(BAR_HEIGHT)
     .align_y(Alignment::Center)
     .padding([4, 10])
-    .style(|t: &Theme| container::Style { background: Some(t.extended_palette().background.weak.color.into()), ..Default::default() });
+    .style(|_: &Theme| container::Style { background: Some(ui::look().reader_bar.into()), ..Default::default() });
 
     // Same tree shape in every state (so scroll positions survive showing/hiding the bar):
     // the bar sits above the pages normally, and floats over them in full screen.
