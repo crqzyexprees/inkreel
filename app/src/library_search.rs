@@ -41,8 +41,8 @@ struct Term {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
     terms: Vec<Term>,
-    /// All of it as one phrase: a title containing it always matches, so a title that looks
-    /// like search syntax ("Source: Unknown") can still be typed or pasted.
+    /// All of it as one phrase: a title containing it matches, so a title that looks like
+    /// search syntax ("Source: Unknown") can still be typed or pasted.
     whole: String,
 }
 
@@ -108,9 +108,20 @@ impl Query {
             }
             let mut field = None;
             if let Some((r, f)) = FIELDS.iter().find_map(|(name, f)| Some((rest.strip_prefix(name)?, *f))) {
-                field = Some(f);
-                // "tag: romance" means the same as "tag:romance".
                 rest = r.trim_start();
+                // "tag: romance" means the same as "tag:romance". But when another term follows the
+                // space, the field is only half typed and that term stands on its own.
+                if rest.len() != r.len() && (rest.starts_with('-') || FIELDS.iter().any(|(name, _)| rest.starts_with(name))) {
+                    continue;
+                }
+                field = Some(f);
+                if let Some(r) = rest.strip_prefix('-') {
+                    rest = r;
+                    if r.is_empty() || r.starts_with(is_gap) {
+                        continue;
+                    }
+                    exclude = true;
+                }
             }
             let text = match rest.strip_prefix('"') {
                 // Still being typed when there's no closing quote: the phrase runs to the end.
@@ -137,7 +148,15 @@ impl Query {
     }
 
     pub fn matches(&self, m: &SearchText) -> bool {
-        self.terms.iter().all(|t| m.has(t.field, &t.text) != t.exclude) || m.has(Some(Field::Title), &self.whole)
+        self.terms.iter().all(|t| m.has(t.field, &t.text) != t.exclude) || self.whole_in_title(m)
+    }
+
+    fn whole_in_title(&self, m: &SearchText) -> bool {
+        // "-hero" is there to leave out "Anti-Hero", so a leading dash only counts where a word starts.
+        let starts_word = |t: &str, at: usize| t[..at].chars().next_back().is_none_or(char::is_whitespace);
+        m.titles.iter().any(|t| {
+            if self.whole.starts_with('-') { t.match_indices(&self.whole).any(|(at, _)| starts_word(t, at)) } else { t.contains(&self.whole) }
+        })
     }
 
     /// Whether the title alone has every plain word: these are listed first, as descriptions
@@ -205,6 +224,27 @@ mod tests {
             for end in title.char_indices().map(|(i, c)| i + c.len_utf8()) {
                 assert!(Query::parse(&title[..end]).matches(&t), "{title}: {}", &title[..end]);
             }
+        }
+    }
+
+    #[test]
+    fn an_exclusion_reaches_into_hyphenated_titles() {
+        let found = |title: &str, q: &str| {
+            Query::parse(q).matches(&SearchText::new(&LibraryEntry { title: title.into(), ..Default::default() }, ""))
+        };
+        assert!(!found("Anti-Hero Academy", "-hero") && !found("Rom-Comedy Days", "days -comedy"));
+        assert!(found("Anti-Hero Academy", "anti-hero") && found("Anti-Hero Academy", "\"-hero\""));
+        // A title that has the dash itself is still found by typing it.
+        assert!(found("-SINS-", "-sins") && found("Case -Zero-", "-zero-"));
+    }
+
+    #[test]
+    fn a_field_in_front_of_an_exclusion_keeps_it_one() {
+        for q in ["tag:-horror", "tag: -horror", "-tag:-horror", "author: -tag:horror", "-author: -tag:horror", "author: tag:romance", "tag:-", "tag:- sword"] {
+            assert!(found(q), "{q}");
+        }
+        for q in ["tag:-romance", "tag: -romance", "-author: -tag:romance", "author: tag:horror", "tag:-\"slice of life\""] {
+            assert!(!found(q), "{q}");
         }
     }
 

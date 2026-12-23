@@ -16,7 +16,7 @@ Approved by the user 2026-12-22 ("yes and the hidden categories look good"). Thi
 - The field names are ours: without them `-comedy` would drop a manga whose description only mentions the word. Komikku's `$` and wildcards are left out.
 - A "?" beside the box shows this list.
 - My calls while building: `title:` too, since the plain search is now wider than titles; and manga whose *title* has all the plain words come first (the chosen sort holds inside both groups), because descriptions match a lot.
-- **Anti-goal:** pasting or typing a title that is found today must still find it (`Re:Zero`, `Sci-Fi`, `Fate - Zero`, half-typed quotes and `tag:`).
+- **Anti-goal:** pasting or typing a title that is found today must still find it (`Re:Zero`, `Sci-Fi`, `Fate - Zero`, half-typed quotes and `tag:`). One exception, after review: `-hero` no longer finds "Anti-Hero", because it now means "without hero"; a title with a dash at the start of a word (`-SINS-`) is still found.
 
 ## Hidden categories
 - Settings → Categories: Hide / Show on each.

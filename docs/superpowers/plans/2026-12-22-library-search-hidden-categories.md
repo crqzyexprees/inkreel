@@ -36,4 +36,4 @@
 
 ### Task 4: Check and finish
 - [x] Virtual display, both themes: every search in the table, hide, reveal, restart, Backup into a second Profile.
-- [ ] README, GLOSSARY, PROGRESS. Fresh review; fixes; full tests and lint; commit.
+- [x] README, GLOSSARY, PROGRESS. Fresh review; fixes; full tests and lint; commit.

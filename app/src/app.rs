@@ -863,9 +863,7 @@ impl App {
             }
             Tab::Library => {
                 s.reload_library();
-                let mut st = s.library_view.take().unwrap_or_else(|| library::State::load(&s.store, &s.categories));
-                st.settle(&s.categories);
-                self.screen = Screen::Library(st);
+                self.screen = Screen::Library(s.take_library_view());
                 Task::none()
             }
             Tab::Browse => {
@@ -1331,29 +1329,18 @@ impl Session {
     /// Keep the Library's and Browse's state from a screen being left for another tab: the
     /// screen itself, or the one a manga page (or Migrate, Source settings…) would go back to.
     pub fn keep_tab_states(&mut self, left: Screen) {
-        let mut next = Some(left);
-        while let Some(screen) = next.take() {
-            next = match screen {
-                Screen::Library(st) => {
-                    self.library_view = Some(st);
-                    None
-                }
-                Screen::Browse(st) => {
-                    self.browse_view = Some(st);
-                    None
-                }
-                Screen::Manga(m) => Some(*m.back),
-                Screen::Migrate(m) => Some(*m.back),
-                Screen::SourceSettings(st) => Some(*st.back),
-                Screen::Downloads(d) => d.back.map(|b| *b),
-                Screen::UpdateFailures(f) => f.back.map(|b| *b),
-                Screen::Reader(r) => Some(match r.local {
-                    Some(l) => *l.back,
-                    None => Screen::Manga(r.manga),
-                }),
-                _ => None,
-            };
+        match tab_under(left) {
+            Some(Screen::Library(st)) => self.library_view = Some(st),
+            Some(Screen::Browse(st)) => self.browse_view = Some(st),
+            _ => {}
         }
+    }
+
+    /// The Library as it was last left, for a screen that goes back to it.
+    pub fn take_library_view(&mut self) -> library::State {
+        let mut st = self.library_view.take().unwrap_or_else(|| library::State::load(&self.store, &self.categories));
+        st.settle(&self.categories);
+        st
     }
 
     /// Drop Browse / Search covers from memory (they stay on disk). Called when leaving Browse,
@@ -1392,6 +1379,26 @@ impl Session {
             .map(|s| s.display_name.clone())
             .or_else(|| self.store.source_name(id).ok().flatten())
             .unwrap_or_else(|| format!("Source {id}"))
+    }
+}
+
+/// The Library or Browse a screen would go back to, or that screen itself.
+fn tab_under(left: Screen) -> Option<Screen> {
+    let mut screen = left;
+    loop {
+        screen = match screen {
+            Screen::Library(_) | Screen::Browse(_) => return Some(screen),
+            Screen::Manga(m) => *m.back,
+            Screen::Migrate(m) => *m.back,
+            Screen::SourceSettings(st) => *st.back,
+            Screen::Downloads(d) => *d.back?,
+            Screen::UpdateFailures(f) => *f.back?,
+            Screen::Reader(r) => match r.local {
+                Some(l) => *l.back,
+                None => Screen::Manga(r.manga),
+            },
+            _ => return None,
+        };
     }
 }
 
@@ -1461,6 +1468,17 @@ mod tests {
         cover_answer(&mut covers, key, new, Ok(latest.clone()));
         cover_answer(&mut covers, key, old, Err("late".into()));
         assert_eq!(shown(&covers, key), Some(latest));
+    }
+
+    #[test]
+    fn the_library_under_other_screens_is_found_as_it_was_left() {
+        let library = library::State { category: Some(3), show_hidden: true, search: "x".into(), ..Default::default() };
+        let page = crate::screens::manga::State::bare(Default::default(), Vec::new());
+        let page = Screen::Manga(crate::screens::manga::State { back: Box::new(Screen::Library(library)), ..page });
+        let covered = Screen::Downloads(crate::screens::downloads::State { back: Some(Box::new(page)) });
+        let Some(Screen::Library(st)) = tab_under(covered) else { panic!("no Library") };
+        assert_eq!((st.category, st.show_hidden, st.search.as_str()), (Some(3), true, "x"));
+        assert!(tab_under(Screen::Downloads(Default::default())).is_none());
     }
 
     #[test]
