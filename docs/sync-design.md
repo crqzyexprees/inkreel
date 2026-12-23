@@ -1,7 +1,9 @@
 # Sync between copies of Inkreel: design for review
 
 Status: working version on branch `big-bets/job-08` (2026-12-23), with a Settings entry
-(folder, key, Sync now). Please try to break it; "What is not promised" lists what we already know.
+(folder, key, Sync now). A Profile with a folder and key also syncs when it is opened and
+when it is left or the app closes; a failure there never gets in the way (it is logged and
+shown in Settings → Sync). Please try to break it; "What is not promised" lists what we already know.
 
 ## What it is for
 
@@ -54,7 +56,9 @@ forward:
 - over a backwards jump of the device's own clock;
 - and while the computer stays on, the time that passed is taken from its time-since-start
   (which nobody sets, and which counts sleep), so setting the clock while it is on changes
-  nothing. (Linux only so far: `/proc/uptime` and the boot id.)
+  nothing. (Linux: `/proc/uptime` and the boot id, run. Windows: `GetTickCount64` and the
+  registry's boot counter, compile-checked only. macOS: `mach_continuous_time` and
+  `kern.bootsessionuuid`, written but not compiled here.)
 
 What is left: a clock that is wrong when the computer starts and before it has synced. A
 change made then can beat, or lose to, a change made on another device at about the same time
@@ -172,7 +176,9 @@ Plainly:
   Inkreel only sees the file, which is whichever phone uploaded last.
 - Anyone who can read the folder can read the phone's Library. The app must say so where the
   bridge is switched on.
-- The whole-file bridge (`bridge_backup`) drops fields of Komikku's file that `tachibk` does
-  not know, so it must not be used on a real phone's file yet. A run against a real Komikku
-  build is not done. The category field numbers come from SyncYomi's `backup.proto` as noted in
+- The whole-file bridge (`bridge_file`) changes only the read, bookmark, page, version and
+  last-modified fields of the chapters it has to, directly in the file's bytes; every other
+  byte, including fields this app doesn't know, stays as it was (tested on a file with unknown
+  fields at every level; no real Komikku file was available). It is not in Settings, and a
+  run against a real Komikku build is not done. The category field numbers come from SyncYomi's `backup.proto` as noted in
   `docs/PROGRESS.md`; they were not checked against Komikku's source again.
