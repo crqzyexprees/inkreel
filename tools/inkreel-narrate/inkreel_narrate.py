@@ -178,13 +178,17 @@ class Faces:
     """Faces on a page (YuNet, MIT, a detector made for photographs: it finds most faces drawn
     front-on and misses profiles and extreme close-ups) and who they are (nearest face on the
     series' cast sheet, compared with the describing model's picture encoder)."""
-    def __init__(self, detector, model_dir=None, cast=None, threads=2):
+    def __init__(self, detector, model_dir=None, cast=None, threads=2, shared=None):
         import cv2
         self.cv2 = cv2
         self.det = cv2.FaceDetectorYN.create(detector, '', (320, 320), 0.4, 0.3, 5000)
         self.cast = json.loads(Path(cast).read_text()) if cast else None
         self.enc = None
-        if model_dir and self.cast:
+        if shared is not None and self.cast:
+            import torch
+            self.torch = torch
+            self.enc = shared.model.model.vision_model   # one copy of the model for both jobs
+        elif model_dir and self.cast:
             import torch
             from transformers import AutoModelForImageTextToText
             torch.set_num_threads(threads)
@@ -295,7 +299,8 @@ def main():
     from PIL import Image
     want = {int(x) for x in a.pages.split(',') if x.strip()}
     desc = Describer(a.describe, a.threads, a.tiles) if a.describe else None
-    faces = Faces(a.faces, a.encoder or a.describe, a.cast, a.threads) if a.faces else None
+    share = desc if desc and (not a.encoder or a.encoder == a.describe) else None
+    faces = Faces(a.faces, a.encoder or a.describe, a.cast, a.threads, share) if a.faces else None
     pages, timing = {}, {}
     for f in sorted(Path(a.work, 'pages').glob('*.json')):
         pj = json.loads(f.read_text())
