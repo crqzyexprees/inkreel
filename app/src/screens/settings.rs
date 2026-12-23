@@ -265,6 +265,8 @@ impl App {
                     Ok(report) => {
                         s.pending_repos.extend(report.new_repos.clone());
                         s.reload_library();
+                        // The Backup may have brought covers picked on the phone.
+                        s.covers.retain(|k, _| !matches!(k, crate::app::CoverKey::Manga(_)));
                         self.toast(restore_summary(&report));
                     }
                     Err(e) => self.error(format!("Couldn't restore that Backup: {e}")),

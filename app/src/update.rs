@@ -70,9 +70,9 @@ pub enum Msg {
 }
 
 /// Manga Library Update checks: in the Library and not finished (Mihon skips Completed and
-/// Cancelled series by default).
+/// Cancelled series by default). That's the Source's status, not one the person set in Edit info.
 pub fn checked(m: &inkreel_core::LibraryEntry) -> bool {
-    !inkreel_core::watch::FINISHED_STATUSES.contains(&m.status)
+    !inkreel_core::watch::FINISHED_STATUSES.contains(&m.source_status)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -119,7 +119,10 @@ struct Target {
     manga_id: i64,
     source: i64,
     url: String,
+    /// As shown, for the report.
     title: String,
+    /// The Source's own, to find it in the runner.
+    source_title: String,
 }
 
 impl App {
@@ -147,7 +150,7 @@ impl App {
             // Manga whose Source isn't installed in this Profile are skipped (nothing could be
             // checked for them); the Library says how many.
             .filter(|m| checked(m) && installed.contains(&m.source))
-            .map(|m| Target { manga_id: m.id, source: m.source, url: m.url.clone(), title: m.title.clone() })
+            .map(|m| Target { manga_id: m.id, source: m.source, url: m.url.clone(), title: m.title.clone(), source_title: m.source_title.clone() })
             .collect();
         if targets.is_empty() {
             return Task::none();
@@ -236,7 +239,7 @@ async fn run(
     let mut unknown = Vec::new();
     for t in &targets {
         if client.find_manga(t.source, &t.url).await.map_err(|e| e.to_string())?.is_none() {
-            unknown.push((t.source, t.url.clone(), t.title.clone()));
+            unknown.push((t.source, t.url.clone(), t.source_title.clone()));
         }
     }
     client.introduce(&unknown).await.map_err(|e| e.to_string())?;
@@ -251,7 +254,7 @@ async fn run(
             let mut store: Option<ProfileStore> = None;
             for t in group {
                 let fetched = async {
-                    let m = client.resolve_manga(t.source, &t.url, &t.title).await?;
+                    let m = client.resolve_manga(t.source, &t.url, &t.source_title).await?;
                     client.fetch_manga(m.id, false, true).await
                 }
                 .await
@@ -351,7 +354,14 @@ mod tests {
     use super::*;
 
     fn t(id: i64, source: i64) -> Target {
-        Target { manga_id: id, source, url: format!("/{id}"), title: format!("M{id}") }
+        Target { manga_id: id, source, url: format!("/{id}"), title: format!("M{id}"), source_title: format!("M{id}") }
+    }
+
+    #[test]
+    fn the_sources_status_decides_whether_its_checked() {
+        let m = |shown, source| inkreel_core::LibraryEntry { status: shown, source_status: source, ..Default::default() };
+        assert!(checked(&m(2, 1)), "edited to Completed, but the Source still adds chapters");
+        assert!(!checked(&m(1, 2)));
     }
 
     #[test]

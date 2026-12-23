@@ -20,7 +20,7 @@ pub struct Category {
 }
 
 /// A manga as shown: the person's edits (Edit info) laid over the Source's values.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LibraryEntry {
     pub id: i64,
     pub source: i64,

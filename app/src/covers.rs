@@ -54,11 +54,63 @@ pub struct CoverRequest {
     pub title: String,
     /// The runner's own id, when we already know it (Browse results).
     pub runner_id: Option<i64>,
+    /// A cover the person picked (Edit info): where its picture is kept, and its web address
+    /// if it has one. When it can't be shown, the Source's cover is.
+    pub custom: Option<(PathBuf, Option<String>)>,
+}
+
+/// A picture to use as a cover (Edit info).
+#[derive(Clone, Debug)]
+pub enum CustomSource {
+    File(PathBuf),
+    Url(String),
+}
+
+/// Read or fetch a picture for [`CoverRequest::custom`], shrunk like every cover (JPEG). The
+/// error is worded for the person.
+pub async fn custom_picture(from: CustomSource) -> Result<Vec<u8>, String> {
+    let raw = match from {
+        CustomSource::File(path) => tokio::fs::read(&path).await.map_err(|e| format!("Couldn't open that file: {e}"))?,
+        CustomSource::Url(url) => {
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                return Err("That isn't a web address (it should start with https://)".to_owned());
+            }
+            let answer = COVER_HTTP.get(&url).send().await.and_then(|r| r.error_for_status());
+            let read = async { answer?.bytes().await };
+            read.await.map_err(|e| match e.status() {
+                Some(code) => format!("That address answered {code}"),
+                None => "Couldn't reach that address".to_owned(),
+            })?.to_vec()
+        }
+    };
+    tokio::task::spawn_blocking(move || shrink(&raw))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "That isn't a picture Inkreel can read".to_owned())
+}
+
+/// A cover that doesn't need the Source: the one the person picked, else one cached earlier.
+async fn on_hand(req: &CoverRequest) -> Option<Handle> {
+    if let Some((kept, url)) = &req.custom {
+        if let Ok(bytes) = tokio::fs::read(kept).await {
+            return Some(Handle::from_bytes(bytes));
+        }
+        if let Some(url) = url {
+            match custom_picture(CustomSource::Url(url.clone())).await {
+                Ok(small) => {
+                    crate::pages::write_atomic(kept, &small).await;
+                    return Some(Handle::from_bytes(small));
+                }
+                Err(e) => tracing::debug!(url, "picked cover: {e}; showing the Source's"),
+            }
+        }
+    }
+    tokio::fs::read(&req.cache_file).await.ok().map(Handle::from_bytes)
 }
 
 pub async fn load(req: CoverRequest, runner: RunnerHandle) -> Result<Handle, String> {
-    if let Ok(bytes) = tokio::fs::read(&req.cache_file).await {
-        return Ok(Handle::from_bytes(bytes));
+    if let Some(cover) = on_hand(&req).await {
+        return Ok(cover);
     }
     let raw = match direct(&req).await {
         Some(raw) => raw,
@@ -225,6 +277,78 @@ pub async fn load_local(cache_file: std::path::PathBuf, item: inkreel_core::loca
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png(rgb: [u8; 3]) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(640, 900, image::Rgb(rgb)).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    /// Answers every request with this body, and says where.
+    async fn serve(body: Vec<u8>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let _ = c.read(&mut [0; 2048]).await;
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = c.write_all(head.as_bytes()).await;
+                let _ = c.write_all(&body).await;
+            }
+        });
+        format!("http://{at}/c.png")
+    }
+
+    fn bytes(h: &Handle) -> Vec<u8> {
+        match h {
+            Handle::Bytes(_, b) => b.to_vec(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_cover_falls_back_to_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.jpg");
+        std::fs::write(&source, png([1, 2, 3])).unwrap();
+        let custom = dir.path().join("custom/7.jpg");
+        let ask = |custom| CoverRequest {
+            cache_file: source.clone(),
+            thumbnail_url: None,
+            source: 1,
+            url: "/m".into(),
+            title: "M".into(),
+            runner_id: None,
+            custom,
+        };
+        // The web picture is gone (nothing listens there), or answers with something else.
+        for dead in ["http://127.0.0.1:9/c.png".to_owned(), serve(b"<html>404</html>".to_vec()).await] {
+            let got = on_hand(&ask(Some((custom.clone(), Some(dead))))).await.unwrap();
+            assert_eq!(bytes(&got), png([1, 2, 3]));
+            assert!(!custom.exists(), "nothing kept, so it's tried again next time");
+        }
+        // The picked file was deleted from the Profile.
+        assert_eq!(bytes(&on_hand(&ask(Some((custom.clone(), None)))).await.unwrap()), png([1, 2, 3]));
+        // A web picture that works is shown, shrunk, and kept.
+        let got = on_hand(&ask(Some((custom.clone(), Some(serve(png([200, 0, 0])).await))))).await.unwrap();
+        assert_eq!(image::load_from_memory(&bytes(&got)).unwrap().width(), COVER_WIDTH);
+        assert_eq!(std::fs::read(&custom).unwrap(), bytes(&got));
+    }
+
+    #[tokio::test]
+    async fn not_a_picture_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (txt, pic) = (dir.path().join("a.png"), dir.path().join("b.png"));
+        std::fs::write(&txt, "hello").unwrap();
+        std::fs::write(&pic, png([0, 9, 0])).unwrap();
+        let pick = |s| custom_picture(s);
+        assert_eq!(pick(CustomSource::File(txt)).await.unwrap_err(), "That isn't a picture Inkreel can read");
+        assert!(pick(CustomSource::File(dir.path().join("gone.png"))).await.unwrap_err().starts_with("Couldn't open that file"));
+        assert_eq!(pick(CustomSource::Url(serve(b"<html>".to_vec()).await)).await.unwrap_err(), "That isn't a picture Inkreel can read");
+        assert_eq!(pick(CustomSource::Url("ftp://x/y.png".into())).await.unwrap_err(), "That isn't a web address (it should start with https://)");
+        assert_eq!(image::load_from_memory(&pick(CustomSource::File(pic)).await.unwrap()).unwrap().width(), COVER_WIDTH);
+    }
 
     fn busy(g: &Gate) -> usize {
         g.lock().busy

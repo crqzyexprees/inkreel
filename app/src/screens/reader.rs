@@ -315,6 +315,8 @@ impl State {
             downloaded_chapters: 0,
             bookmarked_chapters: 0,
             started: false,
+            source_title: series.to_owned(),
+            ..Default::default()
         };
         let manga = manga::State::bare(entry, chapters);
         let mut state = Self::shell(manga, item_id, mode, s, window);
@@ -365,7 +367,7 @@ impl State {
             );
         }
         let runner = s.runner.clone();
-        let (source, url, title) = (self.manga.entry.source, self.manga.entry.url.clone(), self.manga.entry.title.clone());
+        let (source, url, title) = (self.manga.entry.source, self.manga.entry.url.clone(), self.manga.entry.source_title.clone());
         let chapter_url = self.chapter.url.clone();
         let list_file = self.list_file();
         let generation = self.generation;
@@ -403,7 +405,7 @@ impl State {
         };
         self.preload = Some(Preload { chapter_id: next, listed: None });
         let runner = s.runner.clone();
-        let (source, url, title) = (self.manga.entry.source, self.manga.entry.url.clone(), self.manga.entry.title.clone());
+        let (source, url, title) = (self.manga.entry.source, self.manga.entry.url.clone(), self.manga.entry.source_title.clone());
         let list_file = pages::cache_file(&self.cache_dir, &format!("list|{source}|{url}|{chapter_url}"));
         let cache_dir = self.cache_dir.clone();
         let generation = self.generation;

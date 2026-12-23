@@ -225,6 +225,11 @@ impl App {
     }
 }
 
+/// Whether the (lowercase) search text is in the title, as shown or as the Source has it.
+fn found(m: &LibraryEntry, q: &str) -> bool {
+    m.title.to_lowercase().contains(q) || m.source_title.to_lowercase().contains(q)
+}
+
 fn visible<'a>(state: &State, s: &'a Session) -> Vec<&'a LibraryEntry> {
     let q = state.search.to_lowercase();
     let mut list: Vec<&LibraryEntry> = s
@@ -232,7 +237,7 @@ fn visible<'a>(state: &State, s: &'a Session) -> Vec<&'a LibraryEntry> {
         .iter()
         .filter(|m| state.category.is_none_or(|c| m.categories.contains(&c)))
         .filter(|m| s.library_filters.matches(m))
-        .filter(|m| q.is_empty() || m.title.to_lowercase().contains(&q))
+        .filter(|m| found(m, &q))
         .collect();
     match state.sort {
         Sort::Title => {}
@@ -461,5 +466,19 @@ pub fn cover_image<'a>(state: Option<&CoverState>, title: &str, zoom: f32) -> El
                 .style(frame(hovered))
                 .into()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_finds_the_edited_and_the_original_title() {
+        let m = LibraryEntry { title: "Spring Sword".into(), source_title: "Haru no Ken".into(), ..Default::default() };
+        for q in ["spring", "haru", ""] {
+            assert!(found(&m, q), "{q}");
+        }
+        assert!(!found(&m, "autumn"));
     }
 }

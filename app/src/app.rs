@@ -625,7 +625,11 @@ impl App {
             }
             Message::WantCover(key) => self.want_cover(key),
             Message::CoverLoaded(key, result) => {
-                if let Some(s) = &mut self.session {
+                // A cover that is already showing stays: this answer is older than it (the person
+                // picked another cover while this one was still loading).
+                if let Some(s) = &mut self.session
+                    && !matches!(s.covers.get(&key), Some(CoverState::Ready(..)))
+                {
                     s.covers.insert(
                         key,
                         match result {
@@ -960,8 +964,12 @@ impl App {
                     thumbnail_url: m.thumbnail_url,
                     source: m.source,
                     url: m.url,
-                    title: m.title,
+                    title: m.source_title,
                     runner_id: None,
+                    custom: m.custom_cover.map(|c| {
+                        let url = if let inkreel_core::CustomCover::Url(u) = c { Some(u) } else { None };
+                        (s.store.custom_cover_path(id), url)
+                    }),
                 }
             }
             CoverKey::Runner(rid) => {
@@ -979,6 +987,7 @@ impl App {
                     url: m.url.clone(),
                     title: m.title.clone(),
                     runner_id: Some(rid),
+                    custom: None,
                 }
             }
         };

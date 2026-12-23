@@ -191,7 +191,7 @@ impl App {
                 let data = self.data.clone();
                 let profile = s.profile.id;
                 let (id, source, url, title) =
-                    (state.entry.id, state.entry.source, state.entry.url.clone(), state.entry.title.clone());
+                    (state.entry.id, state.entry.source, state.entry.url.clone(), state.entry.source_title.clone());
                 let details = force || state.entry.description.is_none();
                 return Task::perform(
                     async move {
@@ -249,7 +249,7 @@ impl App {
             }
             Msg::OpenWeb => {
                 let runner = s.runner.clone();
-                let (source, url, title) = (state.entry.source, state.entry.url.clone(), state.entry.title.clone());
+                let (source, url, title) = (state.entry.source, state.entry.url.clone(), state.entry.source_title.clone());
                 return Task::perform(
                     async move {
                         let c = runner.client().await?;
@@ -466,7 +466,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let mut meta = column![
         ui::text(&e.title).size(26),
         ui::muted(
-            [e.author.clone(), Some(s.source_name(e.source)), Some(ui::status_label(e.status).to_owned())]
+            [e.author.clone(), e.artist.clone().filter(|a| e.author.as_ref() != Some(a)), Some(s.source_name(e.source)), Some(ui::status_label(e.status).to_owned())]
                 .into_iter()
                 .flatten()
                 .filter(|x| !x.is_empty())

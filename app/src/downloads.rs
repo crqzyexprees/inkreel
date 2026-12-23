@@ -33,6 +33,7 @@ pub struct Job {
     pub chapter_id: i64,
     pub source: i64,
     pub manga_url: String,
+    /// The Source's own title (edits don't rename folders, or change what the runner is asked).
     pub manga_title: String,
     pub chapter_url: String,
     pub chapter_name: String,
@@ -143,9 +144,9 @@ fn job(s: &Session, chapter_id: i64) -> Option<Job> {
     Some(Job {
         chapter_id,
         source: m.source,
-        target: s.store.download_target(&source_name, &m.title, &ch),
+        target: s.store.download_target(&source_name, &m.source_title, &ch),
         manga_url: m.url,
-        manga_title: m.title,
+        manga_title: m.source_title,
         chapter_url: ch.url,
         chapter_name: ch.name,
     })

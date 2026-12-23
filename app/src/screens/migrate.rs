@@ -49,9 +49,9 @@ impl App {
     pub fn open_migrate(&mut self, from: LibraryEntry, back: Box<Screen>) -> Task<Message> {
         let Some(s) = &self.session else { return Task::none() };
         let mut search = search::Global::default();
-        let task = search.start(s, &from.title, Some(from.source));
+        let task = search.start(s, &from.source_title, Some(from.source));
         self.screen = Screen::Migrate(State {
-            query: from.title.clone(),
+            query: from.source_title.clone(),
             from,
             back,
             search,
@@ -136,8 +136,10 @@ impl App {
                 state.busy = false;
                 match result {
                     Ok((to, report)) => {
-                        // Reuse the search cover for the new manga.
-                        if let Some(p) = &state.picked {
+                        // Reuse the search cover for the new manga, unless a picked one moved along.
+                        s.covers.remove(&CoverKey::Manga(to));
+                        let picked_cover = s.store.manga(to).ok().flatten().is_some_and(|m| m.custom_cover.is_some());
+                        if let Some(p) = state.picked.as_ref().filter(|_| !picked_cover) {
                             if let Some(c) = s.covers.get(&CoverKey::Runner(p.id)).cloned() {
                                 s.covers.insert(CoverKey::Manga(to), c);
                             }
