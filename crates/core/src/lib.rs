@@ -6,11 +6,13 @@
 //! app.db                     Profiles (name, optional PIN hash)
 //! profiles/<id>/profile.db   one Profile's Library, chapters, history, categories, trackers, repos
 //! profiles/<id>/covers/      that Profile's cover cache
+//! profiles/<id>/custom_covers/  covers the person picked (Edit info)
 //! profiles/<id>/runner/      that Profile's extension runner data (Extensions + Source settings)
 //! ```
 
 pub mod backup;
 pub mod chapter_view;
+pub mod edit;
 pub mod library;
 pub mod local;
 pub mod migrate;
@@ -23,6 +25,7 @@ pub mod watch;
 use std::path::{Path, PathBuf};
 
 pub use chapter_view::{ChapterFilter, ChapterSort, ChapterView};
+pub use edit::{CustomCover, MangaEdit};
 pub use library::{Category, ChapterInfo, LibraryEntry, ProfileStore};
 pub use profiles::{Profile, Profiles};
 pub use watch::UpdateFailure;

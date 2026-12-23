@@ -8,7 +8,7 @@ use crate::{DataDir, Result, now_millis, schema};
 
 pub struct ProfileStore {
     pub(crate) db: Connection,
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     profile_id: i64,
 }
 
@@ -19,6 +19,7 @@ pub struct Category {
     pub sort: i64,
 }
 
+/// A manga as shown: the person's edits (Edit info) laid over the Source's values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LibraryEntry {
     pub id: i64,
@@ -26,6 +27,7 @@ pub struct LibraryEntry {
     pub url: String,
     pub title: String,
     pub author: Option<String>,
+    pub artist: Option<String>,
     pub description: Option<String>,
     pub genre: Vec<String>,
     pub status: i32,
@@ -44,6 +46,12 @@ pub struct LibraryEntry {
     pub bookmarked_chapters: i64,
     /// Any chapter read or opened (Mihon's "Started").
     pub started: bool,
+    /// The Source's own title: what the runner is asked for and Downloads are filed under.
+    pub source_title: String,
+    /// The Source's own status: whether Library Update checks it.
+    pub source_status: i32,
+    /// Shown instead of `thumbnail_url` (always the Source's) when set.
+    pub custom_cover: Option<crate::CustomCover>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,7 +110,8 @@ pub struct SourceChapter {
 
 // Chapter counts leave out scanlators the manga hides (Mihon does the same).
 const LIBRARY_SELECT: &str = r#"
-SELECT m.id, m.source, m.url, m.title, m.author, m.description, m.genre, m.status,
+SELECT m.id, m.source, m.url, COALESCE(e.title, m.title), COALESCE(e.author, m.author),
+       COALESCE(e.description, m.description), COALESCE(e.genre, m.genre), COALESCE(e.status, m.status),
        m.thumbnail_url, m.favorite, m.viewer_flags,
        (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND #SHOWN#),
        (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND c.read = 0 AND #SHOWN#),
@@ -111,8 +120,9 @@ SELECT m.id, m.source, m.url, m.title, m.author, m.description, m.genre, m.statu
        m.date_added,
        (SELECT COUNT(*) FROM download d JOIN chapter c ON c.id = d.chapter_id WHERE c.manga_id = m.id AND #SHOWN#),
        (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id AND c.bookmark = 1 AND #SHOWN#),
-       EXISTS (SELECT 1 FROM chapter c WHERE c.manga_id = m.id AND (c.read = 1 OR c.last_page_read > 0) AND #SHOWN#)
-FROM manga m
+       EXISTS (SELECT 1 FROM chapter c WHERE c.manga_id = m.id AND (c.read = 1 OR c.last_page_read > 0) AND #SHOWN#),
+       COALESCE(e.artist, m.artist), m.title, m.status, e.cover_file, e.cover_url
+FROM manga m LEFT JOIN manga_edit e ON e.manga_id = m.id
 "#;
 
 fn library_select() -> String {
@@ -147,6 +157,10 @@ fn entry_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryEntry> {
         downloaded_chapters: r.get(16)?,
         bookmarked_chapters: r.get(17)?,
         started: r.get(18)?,
+        artist: r.get(19)?,
+        source_title: r.get(20)?,
+        source_status: r.get(21)?,
+        custom_cover: crate::edit::cover_from_row(r, 22)?,
     })
 }
 
@@ -339,7 +353,7 @@ impl ProfileStore {
 
     /// Manga in the Library (favorites), newest first within the UI's chosen sort.
     pub fn library(&self) -> Result<Vec<LibraryEntry>> {
-        let sql = format!("{} WHERE m.favorite = 1 ORDER BY m.title COLLATE NOCASE", library_select());
+        let sql = format!("{} WHERE m.favorite = 1 ORDER BY COALESCE(e.title, m.title) COLLATE NOCASE", library_select());
         let mut stmt = self.db.prepare(&sql)?;
         let rows = stmt.query_map([], entry_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -539,11 +553,12 @@ impl ProfileStore {
     pub fn history(&self, limit: i64) -> Result<Vec<HistoryEntry>> {
         // SQLite fills the bare columns from the row that has the MAX().
         let mut stmt = self.db.prepare(
-            "SELECT h.manga_id, m.title, h.chapter_url, MAX(h.last_read) AS t,
+            "SELECT h.manga_id, COALESCE(e.title, m.title), h.chapter_url, MAX(h.last_read) AS t,
                     c.id, c.manga_id, c.url, c.name, c.scanlator, c.read, c.bookmark, c.last_page_read,
                     c.date_upload, c.chapter_number, c.source_order
              FROM history h
              JOIN manga m ON m.id = h.manga_id
+             LEFT JOIN manga_edit e ON e.manga_id = m.id
              LEFT JOIN chapter c ON c.manga_id = h.manga_id AND c.url = h.chapter_url
              WHERE h.last_read > 0
              GROUP BY h.manga_id
@@ -582,7 +597,8 @@ impl ProfileStore {
     /// Total Reading Time per manga (millis), most-read first. Includes manga no longer in the Library.
     pub fn reading_time_by_manga(&self) -> Result<Vec<(i64, String, i64)>> {
         let mut stmt = self.db.prepare(
-            "SELECT m.id, m.title, SUM(h.read_duration) AS t FROM history h JOIN manga m ON m.id = h.manga_id
+            "SELECT m.id, COALESCE(e.title, m.title), SUM(h.read_duration) AS t
+             FROM history h JOIN manga m ON m.id = h.manga_id LEFT JOIN manga_edit e ON e.manga_id = m.id
              GROUP BY m.id HAVING t > 0 ORDER BY t DESC",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;

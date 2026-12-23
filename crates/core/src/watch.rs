@@ -53,10 +53,10 @@ impl ProfileStore {
     /// Manga failing to update, by title. Manga that stopped being checked are left out.
     pub fn update_failures(&self) -> Result<Vec<UpdateFailure>> {
         let mut stmt = self.db.prepare(
-            "SELECT f.manga_id, m.title, m.source, f.since, f.count, f.reason
-             FROM update_failure f JOIN manga m ON m.id = f.manga_id
+            "SELECT f.manga_id, COALESCE(e.title, m.title), m.source, f.since, f.count, f.reason
+             FROM update_failure f JOIN manga m ON m.id = f.manga_id LEFT JOIN manga_edit e ON e.manga_id = m.id
              WHERE m.favorite = 1 AND m.status NOT IN (?1, ?2)
-             ORDER BY m.title COLLATE NOCASE",
+             ORDER BY COALESCE(e.title, m.title) COLLATE NOCASE",
         )?;
         let rows = stmt.query_map(params![FINISHED_STATUSES[0], FINISHED_STATUSES[1]], |r| {
             Ok(UpdateFailure {

@@ -115,6 +115,23 @@ pub struct BackupManga {
     pub memo: Option<Vec<u8>>,
     #[prost(int64, tag = "113")]
     pub next_update: i64,
+    // Komikku / TachiyomiSY: the person's own edits. Fields 1–9 keep the Source's values.
+    /// 0 = not edited.
+    #[prost(int32, tag = "602")]
+    pub custom_status: i32,
+    #[prost(string, optional, tag = "603")]
+    pub custom_thumbnail_url: Option<String>,
+    #[prost(string, optional, tag = "800")]
+    pub custom_title: Option<String>,
+    #[prost(string, optional, tag = "801")]
+    pub custom_artist: Option<String>,
+    #[prost(string, optional, tag = "802")]
+    pub custom_author: Option<String>,
+    #[prost(string, optional, tag = "804")]
+    pub custom_description: Option<String>,
+    /// Empty = not edited.
+    #[prost(string, repeated, tag = "805")]
+    pub custom_genre: Vec<String>,
 }
 
 impl BackupManga {

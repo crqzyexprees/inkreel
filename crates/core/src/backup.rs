@@ -12,7 +12,7 @@ use tachibk::{
     BackupSource, BackupTracking,
 };
 
-use crate::{Result, library::ProfileStore};
+use crate::{CustomCover, MangaEdit, Result, library::ProfileStore};
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct RestoreReport {
@@ -148,6 +148,23 @@ pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
                 id
             }
         };
+
+        // The person's edits, in Komikku's fields: only what isn't edited here already.
+        let theirs = MangaEdit {
+            title: m.custom_title.clone(),
+            author: m.custom_author.clone(),
+            artist: m.custom_artist.clone(),
+            description: m.custom_description.clone(),
+            genre: Some(m.custom_genre.clone()),
+            status: Some(m.custom_status),
+            cover: m.custom_thumbnail_url.clone().map(CustomCover::Url),
+        };
+        if let Some(source) = store.source_details(manga_id)? {
+            let theirs = theirs.cleaned(&source);
+            if !theirs.is_empty() {
+                store.write_edit(manga_id, store.manga_edit(manga_id)?.or(theirs))?;
+            }
+        }
 
         for order in &m.categories {
             if let Some(cat) = by_order.get(order) {
@@ -340,6 +357,16 @@ pub fn create(store: &ProfileStore) -> Result<Backup> {
             next_update: r.get(20)?,
             ..Default::default()
         };
+        let edit = store.manga_edit(id)?;
+        m.custom_title = edit.title;
+        m.custom_author = edit.author;
+        m.custom_artist = edit.artist;
+        m.custom_description = edit.description;
+        m.custom_genre = edit.genre.unwrap_or_default();
+        m.custom_status = edit.status.unwrap_or_default();
+        if let Some(CustomCover::Url(url)) = edit.cover {
+            m.custom_thumbnail_url = Some(url);
+        }
 
         let mut cs = db.prepare_cached("SELECT category_id FROM manga_category WHERE manga_id = ?1")?;
         m.categories = cs
@@ -619,5 +646,66 @@ mod tests {
         assert!(out.extension_repos.is_empty());
         // The output must itself be a valid backup.
         Backup::decode_bytes(&out.encode_gzip().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn edits_travel_in_komikkus_fields() {
+        let (_d, profiles, a) = store();
+        restore(&a, &Backup { manga: vec![manga("/m", &[("/c1", false)], true)], ..Default::default() }).unwrap();
+        let id = a.library().unwrap()[0].id;
+        let edit = MangaEdit {
+            title: Some("Mine".into()),
+            author: Some("Me".into()),
+            artist: Some("Also me".into()),
+            description: Some("Text".into()),
+            genre: Some(vec!["X".into(), "Y".into()]),
+            status: Some(6),
+            cover: Some(CustomCover::Url("https://mine/c.jpg".into())),
+        };
+        a.set_manga_edit(id, &edit).unwrap();
+        // Through the file's bytes, as the phone would read it.
+        let bytes = create(&a).unwrap().encode_to_vec();
+        let out = Backup::decode(bytes.as_slice()).unwrap();
+        let m = &out.manga[0];
+        assert_eq!((m.title.as_str(), m.status, m.author.as_deref()), ("/m", 0, None), "the Source's own values stay");
+        assert_eq!((m.custom_title.as_deref(), m.custom_status), (Some("Mine"), 6));
+        assert_eq!((m.custom_author.as_deref(), m.custom_artist.as_deref()), (Some("Me"), Some("Also me")));
+        assert_eq!((m.custom_description.as_deref(), m.custom_genre.as_slice()), (Some("Text"), &["X".to_owned(), "Y".to_owned()][..]));
+        assert_eq!(m.custom_thumbnail_url.as_deref(), Some("https://mine/c.jpg"));
+
+        let b = profiles.open_store(profiles.create("B", None).unwrap().id).unwrap();
+        restore(&b, &out).unwrap();
+        assert_eq!(b.manga_edit(b.library().unwrap()[0].id).unwrap(), edit);
+
+        // A picture file has no place in a Backup.
+        a.set_manga_edit(id, &MangaEdit { cover: Some(CustomCover::File), ..Default::default() }).unwrap();
+        assert_eq!(create(&a).unwrap().manga[0].custom_thumbnail_url, None);
+    }
+
+    #[test]
+    fn restore_adds_only_missing_edits() {
+        let (_d, _p, a) = store();
+        let phone = BackupManga {
+            custom_title: Some("Phone title".into()),
+            custom_author: Some("Phone author".into()),
+            custom_artist: Some("  ".into()),
+            custom_thumbnail_url: Some("https://phone/c.jpg".into()),
+            ..manga("/m", &[("/c1", false)], true)
+        };
+        restore(&a, &Backup { manga: vec![manga("/m", &[("/c1", false)], true)], ..Default::default() }).unwrap();
+        let id = a.library().unwrap()[0].id;
+        a.set_manga_edit(id, &MangaEdit { title: Some("Here".into()), cover: Some(CustomCover::File), ..Default::default() }).unwrap();
+        a.save_custom_cover(id, b"pic").unwrap();
+        let want = MangaEdit {
+            title: Some("Here".into()),
+            author: Some("Phone author".into()),
+            cover: Some(CustomCover::File),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            restore(&a, &Backup { manga: vec![phone.clone()], ..Default::default() }).unwrap();
+            assert_eq!(a.manga_edit(id).unwrap(), want);
+        }
+        assert_eq!(std::fs::read(a.custom_cover_path(id)).unwrap(), b"pic");
     }
 }

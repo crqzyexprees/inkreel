@@ -50,6 +50,21 @@ CREATE TABLE IF NOT EXISTS manga (
     UNIQUE (source, url)
 );
 
+-- Edit info: the person's own values, laid over the Source's in `manga` (NULL = not edited).
+-- `cover_file` = they picked a picture file; `cover_url` = a picture on the web. Either way the
+-- picture is kept at `custom_covers/<manga id>.jpg`.
+CREATE TABLE IF NOT EXISTS manga_edit (
+    manga_id     INTEGER PRIMARY KEY REFERENCES manga(id) ON DELETE CASCADE,
+    title        TEXT,
+    author       TEXT,
+    artist       TEXT,
+    description  TEXT,
+    genre        TEXT,
+    status       INTEGER,
+    cover_file   INTEGER NOT NULL DEFAULT 0,
+    cover_url    TEXT
+);
+
 CREATE TABLE IF NOT EXISTS chapter (
     id              INTEGER PRIMARY KEY,
     manga_id        INTEGER NOT NULL REFERENCES manga(id) ON DELETE CASCADE,

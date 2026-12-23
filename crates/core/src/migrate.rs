@@ -3,7 +3,8 @@
 //! Chapters are matched by chapter number, as Mihon does: everything up to the highest chapter
 //! read on the old Source counts as read on the new one, and bookmarks, the page reached in an
 //! unfinished chapter, page bookmarks and reading history carry over to the same-numbered
-//! chapter. Categories, Trackers and the reading mode carry over too.
+//! chapter. Categories, Trackers, the reading mode and the person's edits (Edit info) carry
+//! over too.
 
 use std::collections::HashMap;
 
@@ -111,12 +112,23 @@ impl ProfileStore {
              WHERE id = ?1",
             params![to, from, crate::now_millis()],
         )?;
+        // The person's edits; ones the new manga already has win.
+        let (old_edit, new_edit) = (self.manga_edit(from)?, self.manga_edit(to)?);
+        let had_cover = new_edit.cover.is_some();
+        let takes_picture = !old_edit.is_empty() && self.write_edit(to, new_edit.or(old_edit))?.cover.is_some() && !had_cover;
         if opts.remove_old {
+            tx.execute("DELETE FROM manga_edit WHERE manga_id = ?1", [from])?;
             tx.execute("UPDATE manga SET favorite = 0, favorite_modified_at = ?2 WHERE id = ?1", params![from, crate::now_millis()])?;
             tx.execute("DELETE FROM manga_category WHERE manga_id = ?1", [from])?;
             tx.execute("DELETE FROM update_failure WHERE manga_id = ?1", [from])?;
         }
         tx.commit()?;
+        if takes_picture && let Ok(picture) = std::fs::read(self.custom_cover_path(from)) {
+            self.save_custom_cover(to, &picture)?;
+        }
+        if opts.remove_old {
+            self.remove_custom_cover(from);
+        }
         Ok(report)
     }
 }
@@ -161,5 +173,37 @@ mod tests {
         assert!(lib.iter().any(|m| m.id == new && m.categories == [cat]));
         assert!(!lib.iter().any(|m| m.id == old));
         assert!(store.recent(5).unwrap().iter().any(|(m, _)| m.id == new));
+    }
+
+    #[test]
+    fn edits_move_with_the_manga() {
+        use crate::{CustomCover, MangaEdit};
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path().join("data"));
+        let p = Profiles::open(data.clone()).unwrap().create("A", None).unwrap();
+        let store = ProfileStore::open(&data, p.id).unwrap();
+        let add = |source, title: &str| {
+            store.upsert_manga(&MangaDetails { source, url: format!("/{title}"), title: title.into(), ..Default::default() }).unwrap()
+        };
+        let edit = MangaEdit { title: Some("Mine".into()), author: Some("Me".into()), cover: Some(CustomCover::File), ..Default::default() };
+
+        // Copy: both have them, each with its own picture; what the new one already had wins.
+        let (old, new) = (add(1, "Old"), add(2, "New"));
+        store.set_manga_edit(old, &edit).unwrap();
+        store.save_custom_cover(old, b"pic").unwrap();
+        store.set_manga_edit(new, &MangaEdit { author: Some("Already".into()), ..Default::default() }).unwrap();
+        store.migrate_manga(old, new, MigrateOptions { remove_old: false, ..Default::default() }).unwrap();
+        assert_eq!(store.manga_edit(old).unwrap(), edit);
+        assert_eq!(store.manga_edit(new).unwrap(), MangaEdit { author: Some("Already".into()), ..edit.clone() });
+        assert_eq!(std::fs::read(store.custom_cover_path(old)).unwrap(), b"pic");
+        assert_eq!(std::fs::read(store.custom_cover_path(new)).unwrap(), b"pic");
+
+        // Migrate: they leave the old one. A title the new Source has anyway isn't an edit.
+        let new = add(3, "Mine");
+        store.migrate_manga(old, new, MigrateOptions::default()).unwrap();
+        assert!(store.manga_edit(old).unwrap().is_empty());
+        assert!(!store.custom_cover_path(old).exists());
+        assert_eq!(store.manga_edit(new).unwrap(), MangaEdit { title: None, ..edit });
+        assert_eq!(std::fs::read(store.custom_cover_path(new)).unwrap(), b"pic");
     }
 }
