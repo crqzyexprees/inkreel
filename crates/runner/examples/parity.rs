@@ -122,6 +122,22 @@ async fn main() -> R {
             }
             script(&c, a[3].parse()?, &a[4]).await
         }
-        _ => Err("usage: parity slim|stock ...".into()),
+        // parity install <java> <inkreel-engine.jar> <runner-dir> <index.pb url> <extension name>
+        Some("install") => {
+            let runner = SlimRunner::start(&SlimConfig::new(a[2].clone().into(), a[3].clone().into(), a[4].clone().into())).await?;
+            let c = runner.client();
+            c.add_repo(&a[5]).await?;
+            let exts = c.refresh_extensions().await?;
+            let e = exts.iter().find(|e| e.name == a[6]).ok_or("not in the Repo")?;
+            println!("{} extensions in the Repo; {} {} lang={} nsfw={} installed={}", exts.len(), e.name, e.version_name, e.lang, e.is_nsfw, e.is_installed);
+            c.install_extension(&e.pkg_name).await?;
+            let after = c.extensions().await?;
+            let e = after.iter().find(|e| e.name == a[6]).ok_or("gone")?;
+            println!("after install: installed={} update={} sources={}", e.is_installed, e.has_update, c.sources().await?.len());
+            c.uninstall_extension(&e.pkg_name).await?;
+            println!("after uninstall: sources={}", c.sources().await?.len());
+            Ok(())
+        }
+        _ => Err("usage: parity slim|stock|install ...".into()),
     }
 }

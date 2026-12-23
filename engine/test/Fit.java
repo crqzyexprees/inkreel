@@ -7,7 +7,7 @@ import java.util.*; import java.nio.file.*; import java.net.*; import java.util.
 import eu.kanade.tachiyomi.source.*; import eu.kanade.tachiyomi.source.model.*; import eu.kanade.tachiyomi.source.online.HttpSource; import okhttp3.*;
 public class Fit {
   public static final Set<String> seen = Collections.synchronizedSet(new LinkedHashSet<>());
-  public static void rec(String q) { if (q != null && q.length() < 300) seen.add(q); }
+  public static void rec(String q) { if (q != null && q.length() < 300 && !q.startsWith("meta[http-equiv=content-type]")) seen.add(q); }
   static final List<String> reqs = Collections.synchronizedList(new ArrayList<>());
   static volatile String HTML = "";
   static final String JSON = "{\"result\":\"ok\",\"success\":true,\"status\":200,\"total\":3,\"page\":1,\"data\":[" + item(1) + "," + item(2) + "," + item(3) + "],\"results\":[" + item(1) + "," + item(2) + "],\"items\":[" + item(1) + "," + item(2) + "]}";
@@ -23,7 +23,9 @@ public class Fit {
   static String unq(String v) { v = v.trim(); if (v.length() >= 2 && (v.charAt(0) == '"' || v.charAt(0) == '\'')) v = v.substring(1, v.length() - 1); return v; }
   static String esc(String v) { return v.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;"); }
   static String chain(List<String> parts, int at, int i, String inner, String parent) { if (at >= parts.size()) return inner;
-    String c = parts.get(at); String rest = c; StringBuilder text = new StringBuilder(), kids = new StringBuilder();
+    String c = parts.get(at); StringBuilder sib = new StringBuilder();
+    if (c.indexOf('\u001f') >= 0) { String[] ss = c.split("\u001f"); for (int k = 0; k < ss.length - 1; k++) sib.append(chain(List.of(ss[k]), 0, i, "", parent)); c = ss[ss.length - 1]; }   // "a + b": a, then b, side by side
+    String rest = c; StringBuilder text = new StringBuilder(), kids = new StringBuilder();
     Matcher pm = PSEUDO.matcher(c); while (pm.find()) { String n = pm.group(1), arg = pm.group(3); if (arg == null) continue;
       if (n.startsWith("contains") && !n.equals("containsData")) text.append(unq(arg)).append(' '); else if (n.equals("has")) kids.append(page1(arg, i, "")); }
     rest = PSEUDO.matcher(rest).replaceAll("");
@@ -41,8 +43,8 @@ public class Fit {
     String h = b.toString();
     if ((tag.equals("td") || tag.equals("th")) && !parent.equals("tr")) h = "<table><tbody><tr>" + h + "</tr></tbody></table>"; else if (tag.equals("tr") && !Set.of("tbody", "thead", "table").contains(parent)) h = "<table><tbody>" + h + "</tbody></table>";
     else if ((tag.equals("tbody") || tag.equals("thead")) && !parent.equals("table")) h = "<table>" + h + "</table>"; else if (tag.equals("option") && !parent.equals("select")) h = "<select>" + h + "</select>";
-    return h; }
-  static String page1(String selector, int i, String inner) { StringBuilder b = new StringBuilder(); for (String alt : split(selector, ",")) { List<String> parts = split(alt.trim(), " >+~"); if (!parts.isEmpty()) b.append(chain(parts, 0, i, inner, "body")); } return b.toString(); }
+    return sib + h; }
+  static String page1(String selector, int i, String inner) { StringBuilder b = new StringBuilder(); for (String alt : split(selector, ",")) { List<String> parts = split(alt.trim().replaceAll("\\s*[+~]\\s*(?![^\\[(]*[\\])])(?!=)", "\u001f"), " >"); if (!parts.isEmpty()) b.append(chain(parts, 0, i, inner, "body")); } return b.toString(); }
   static String page(Collection<String> sels) { List<String> l = new ArrayList<>(sels); StringBuilder inner = new StringBuilder();
     for (int rep = 0; rep < 1; rep++) for (String s : l.subList(0, Math.min(40, l.size()))) try { inner.append(page1(s, 0, "")); } catch (Throwable t) {}
     StringBuilder b = new StringBuilder("<html><head><title>Title 1</title></head><body>");
@@ -53,7 +55,7 @@ public class Fit {
   static String ex(Throwable t) { Throwable r = t; while (r.getCause() != null) r = r.getCause(); return r.getClass().getName() + ":" + String.valueOf(r.getMessage()).split("\n")[0].replaceAll("@[0-9a-f]{5,}", "@"); }
   static String mangas(MangasPage m) { StringBuilder b = new StringBuilder("OK next=" + m.getHasNextPage() + " n=" + m.getMangas().size()); for (SManga x : m.getMangas()) b.append("|" + x.getUrl() + "~" + x.getTitle() + "~" + x.getThumbnail_url()); return b.toString(); }
   interface Call { String run() throws Throwable; }
-  static String safe(Call c) { try { return c.run(); } catch (Throwable t) { return "ERR " + ex(t); } }
+  static String safe(Call c) { try { return c.run(); } catch (Throwable t) { if (System.getenv("FIT_DEBUG") != null) t.printStackTrace(); return "ERR " + ex(t); } }
   static String g(java.util.function.Supplier<Object> s) { try { return String.valueOf(s.get()); } catch (Throwable t) { return "<unset>"; } }
   /** [popular, search, details, chapters, pages, items(popular), items(search), chapters n, pages n] */
   static String[] phases(Source s) { String[] r = new String[5]; SManga[] first = new SManga[1]; int[] n = new int[4];
@@ -80,13 +82,14 @@ public class Fit {
     List<Path> ps = new ArrayList<>(); try (var ds = Files.newDirectoryStream(Path.of(a[1]), "*.jar")) { ds.forEach(ps::add); } Collections.sort(ps); Collections.shuffle(ps, new Random(7));   // any prefix is a fair sample
     var out = new java.io.PrintWriter(a[3], "UTF-8"); int n = 0;
     for (int pi = 0; pi < ps.size(); pi++) { if (pi % shards != shard) continue; if (System.currentTimeMillis() > lim) break; Path p = ps.get(pi); n++; String name = p.getFileName().toString(); Path saved = pages.resolve(name + ".html"); String line;
+      if (fit && System.getenv("FIT_SKIP_DONE") != null && Files.exists(saved)) { n--; continue; }
       try { if (!fit && !Files.exists(saved)) continue;
         var cl = new Engine.ChildFirst(new URL[]{ p.toUri().toURL() }, Fit.class.getClassLoader()); Object o = cl.loadClass("keiyoushi.source.Generated").getDeclaredConstructor().newInstance();
         List<Source> l = o instanceof SourceFactory f ? f.createSources() : List.of((Source) o); Source s = l.get(0);
         String[] r = null; int rounds = 0;
         if (fit) { seen.clear(); HTML = "<html><head><title>T</title></head><body><div><a href='/manga/title-1/'>Title 1</a></div></body></html>"; int had = -1;
-          while (rounds < 5) { rounds++; r = timed(s, 8000); if (r == null) break; List<String> snap; synchronized (seen) { snap = new ArrayList<>(seen); } if (snap.size() == had) break; had = snap.size(); HTML = page(snap); }
-          Files.writeString(saved, HTML); } else HTML = Files.readString(saved);
+          while (rounds < 12) { rounds++; r = timed(s, 8000); if (r == null) break; List<String> snap; synchronized (seen) { snap = new ArrayList<>(seen); } if (snap.size() == had) break; had = snap.size(); HTML = page(snap); }
+          Files.writeString(saved, HTML); synchronized (seen) { Files.write(pages.resolve(name + ".sel"), seen); } } else HTML = Files.readString(saved);
         reqs.clear(); r = r == null && fit ? null : timed(s, 8000);
         if (r == null) line = name + "\tTIMEOUT"; else { List<String> rq; synchronized (reqs) { rq = new ArrayList<>(reqs); } boolean json = rq.stream().anyMatch(u -> u.contains("api") || u.contains("json") || u.contains("graphql"));
           line = name + "\t" + r[5] + "\t" + r[6] + "\t" + r[7] + "\t" + r[8] + "\t" + (json ? "json" : "html") + "\t" + rq + "\t" + String.join("\t", Arrays.copyOf(r, 5)).replace("\n", " ").replace("\r", " "); }
