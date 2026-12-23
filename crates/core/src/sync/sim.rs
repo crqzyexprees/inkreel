@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Reg, Stamp, State, SyncKey, decode_file, encode_file};
+use super::{Reg, SharedClock, Stamp, State, SyncKey, decode_file, encode_file};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
@@ -28,6 +28,11 @@ pub struct Config {
     pub rule: Rule,
     pub faults: bool,
     pub wrong_clocks: bool,
+    /// Stamp with [`SharedClock`] (what the app does) rather than each device's raw clock.
+    pub shared_clock: bool,
+    /// Of 100 wrong settings of a clock, how many happen while the computer is off (the rest
+    /// happen while it is on, where time-since-start still counts right).
+    pub set_while_off: u64,
     pub steps: usize,
 }
 
@@ -74,8 +79,10 @@ struct Dev {
     /// Bit per change this device has made or received (the simulator's own record).
     seen: u64,
     clock_offset: i64,
+    clock: SharedClock,
+    boot: u64,
     file: String,
-    snapshots: Vec<(State, u64)>,
+    snapshots: Vec<(State, u64, SharedClock)>,
 }
 
 struct Edit {
@@ -120,8 +127,10 @@ pub fn run_one(seed: u64, cfg: &Config) -> Outcome {
             state: State::default(),
             seen: 0,
             clock_offset: if cfg.wrong_clocks { r.below(4000) as i64 - 2000 } else { 0 },
+            clock: SharedClock::default(),
+            boot: r.next() | 1,
             file: format!("dev{i}"),
-            snapshots: vec![(State::default(), 0)],
+            snapshots: vec![(State::default(), 0, SharedClock::default())],
         })
         .collect();
     let mut folder: BTreeMap<String, Vec<Version>> = BTreeMap::new();
@@ -134,7 +143,7 @@ pub fn run_one(seed: u64, cfg: &Config) -> Outcome {
     let mut edits: Vec<Edit> = Vec::new();
     let mut t: u64 = 1_800_000_000_000;
 
-    let sync = |devs: &mut Vec<Dev>, i: usize, folder: &mut BTreeMap<String, Vec<Version>>, r: &mut Rng, faults: bool, out: &mut Outcome| {
+    let sync = |devs: &mut Vec<Dev>, i: usize, t: u64, folder: &mut BTreeMap<String, Vec<Version>>, r: &mut Rng, faults: bool, out: &mut Outcome| {
         out.syncs += 1;
         let mut merged = devs[i].state.clone();
         let mut seen = devs[i].seen;
@@ -181,7 +190,14 @@ pub fn run_one(seed: u64, cfg: &Config) -> Outcome {
         }
         devs[i].state = merged;
         devs[i].seen = seen;
-        let snap = (devs[i].state.clone(), devs[i].seen);
+        if cfg.shared_clock {
+            let wall = (t as i64 + devs[i].clock_offset).max(0) as u64;
+            let newest = devs[i].state.newest();
+            let (boot, clock) = (devs[i].boot, &mut devs[i].clock);
+            clock.now_since_boot(wall, boot, t);
+            clock.observe(wall, newest);
+        }
+        let snap = (devs[i].state.clone(), devs[i].seen, devs[i].clock);
         devs[i].snapshots.push(snap);
         if faults && r.chance(5) {
             out.crashes += 1; // saved, but stopped before writing its file
@@ -229,7 +245,8 @@ pub fn run_one(seed: u64, cfg: &Config) -> Outcome {
             let d = &mut devs[i];
             let changed = match cfg.rule {
                 Rule::Inkreel => {
-                    let now = (t as i64 + d.clock_offset).max(0) as u64;
+                    let wall = (t as i64 + d.clock_offset).max(0) as u64;
+                    let now = if cfg.shared_clock { d.clock.now_since_boot(wall, d.boot, t) } else { wall };
                     d.state.set_local(&keys[k], value, now, d.id)
                 }
                 Rule::KomikkuTie => {
@@ -242,23 +259,27 @@ pub fn run_one(seed: u64, cfg: &Config) -> Outcome {
                 edits.push(Edit { reg_key: k, reg: d.state.regs[&keys[k]].clone(), seen_before: d.seen, true_time: t });
                 d.seen |= 1 << id;
                 out.edits += 1;
-                let snap = (d.state.clone(), d.seen);
+                let snap = (d.state.clone(), d.seen, d.clock);
                 d.snapshots.push(snap);
             }
         } else if what < 88 {
-            sync(&mut devs, i, &mut folder, &mut r, cfg.faults, &mut out);
+            sync(&mut devs, i, t, &mut folder, &mut r, cfg.faults, &mut out);
         } else if what < 94 {
             if cfg.wrong_clocks {
                 // Seconds off, days off, or years off, either way.
                 let scale = [5_000i64, 3 * 86_400_000, 2 * 365 * 86_400_000][r.below(3) as usize];
                 devs[i].clock_offset = r.below(2 * scale as u64) as i64 - scale;
+                if r.chance(cfg.set_while_off) {
+                    devs[i].boot = r.next() | 1; // it was off: a new start
+                }
             }
         } else if cfg.faults {
             // The device is put back to an older copy of itself (a restored disk image).
             let d = &mut devs[i];
-            let (s, seen) = d.snapshots[r.below(d.snapshots.len() as u64) as usize].clone();
+            let (s, seen, clock) = d.snapshots[r.below(d.snapshots.len() as u64) as usize].clone();
             d.state = s;
             d.seen = seen;
+            d.clock = clock;
             out.rollbacks += 1;
         }
     }
@@ -266,7 +287,7 @@ pub fn run_one(seed: u64, cfg: &Config) -> Outcome {
     // Faults stop; everyone syncs twice.
     for _ in 0..2 {
         for i in 0..n_dev {
-            sync(&mut devs, i, &mut folder, &mut r, false, &mut out);
+            sync(&mut devs, i, t, &mut folder, &mut r, false, &mut out);
         }
     }
 
@@ -355,7 +376,7 @@ mod tests {
 
     #[test]
     fn inkreel_rule_survives_faults_and_wrong_clocks() {
-        let cfg = Config { rule: Rule::Inkreel, faults: true, wrong_clocks: true, steps: 40 };
+        let cfg = Config { rule: Rule::Inkreel, faults: true, wrong_clocks: true, shared_clock: true, set_while_off: 50, steps: 40 };
         let t = run_many(0..3000, &cfg);
         assert_eq!((t.diverged, t.lost, t.accepted_damaged), (0, 0, 0), "{t:?}");
         assert!(t.crashes > 1000 && t.bad_reads > 3000 && t.rollbacks > 1000, "faults did happen: {t:?}");
@@ -364,7 +385,7 @@ mod tests {
     #[test]
     fn the_simulator_can_see_a_bad_rule() {
         // Komikku's tie rule on the same kind of schedule, with no faults at all.
-        let cfg = Config { rule: Rule::KomikkuTie, faults: false, wrong_clocks: false, steps: 40 };
+        let cfg = Config { rule: Rule::KomikkuTie, faults: false, wrong_clocks: false, shared_clock: false, set_while_off: 50, steps: 40 };
         let t = run_many(0..2000, &cfg);
         // Its counter does go up past what the device had seen, so nothing is "lost" in that
         // sense; what fails is that devices never agree, and which change stays is arbitrary.

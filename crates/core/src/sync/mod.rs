@@ -29,6 +29,62 @@ pub struct Stamp {
     pub dev: u64,
 }
 
+/// A device's idea of the time shared by all devices of a Profile: its own clock plus an
+/// offset. The offset only ever moves the shared time forward: to the newest stamp seen in
+/// another device's file, and over a backwards jump of the device's own clock. So once devices
+/// have synced with each other they count from the same point at the same rate, whatever their
+/// own clocks say, and a change made later really is stamped later.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SharedClock {
+    pub offset: i64,
+    /// The last shared time read: never goes back.
+    pub last: u64,
+    /// Which start of the computer `last` was read in, and its time-since-start then (see
+    /// [`SharedClock::now_since_boot`]). `boot == 0`: not known.
+    pub boot: u64,
+    pub boot_ms: u64,
+}
+
+impl SharedClock {
+    /// The shared time now, given the device's own clock (milliseconds).
+    pub fn now(&mut self, wall_ms: u64) -> u64 {
+        let t = (wall_ms as i128 + self.offset as i128).clamp(0, i64::MAX as i128) as u64;
+        if t < self.last {
+            // The device's clock was set back: carry on from where the shared time was.
+            self.offset = (self.last as i128 - wall_ms as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+            return self.last;
+        }
+        self.last = t;
+        t
+    }
+
+    /// As [`SharedClock::now`], but while the computer has stayed on since the last reading
+    /// the time that passed is taken from its time-since-start (which nobody sets), so setting
+    /// the clock while the computer is on changes nothing.
+    pub fn now_since_boot(&mut self, wall_ms: u64, boot: u64, boot_ms: u64) -> u64 {
+        let t = if boot != 0 && boot == self.boot && boot_ms >= self.boot_ms {
+            let t = self.last.saturating_add(boot_ms - self.boot_ms).min(i64::MAX as u64);
+            self.offset = (t as i128 - wall_ms as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+            self.last = t;
+            t
+        } else {
+            self.now(wall_ms)
+        };
+        self.boot = boot;
+        self.boot_ms = boot_ms;
+        t
+    }
+
+    /// Another device's stamp was seen: if it is ahead, the shared time moves up to it.
+    pub fn observe(&mut self, wall_ms: u64, stamp_time: u64) {
+        let stamp_time = stamp_time.min(i64::MAX as u64 / 2);
+        if stamp_time > self.now(wall_ms) {
+            self.offset = (stamp_time as i128 - wall_ms as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+            self.last = stamp_time;
+        }
+    }
+}
+
 /// One register: the latest change. `value: None` is a removal record.
 /// Ordered by stamp, then value, so two different registers are never "equal" in a merge.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,6 +123,11 @@ impl State {
             }
         }
         changed
+    }
+
+    /// The newest stamp time held (for [`SharedClock::observe`]).
+    pub fn newest(&self) -> u64 {
+        self.regs.values().map(|r| r.stamp.time).max().unwrap_or(0)
     }
 
     /// A change made on this device. Nothing happens (false) when the value is already held.
@@ -331,6 +392,18 @@ mod tests {
             assert_eq!(decode_file(&key, &flipped), Err(FileError::NotOurs));
         }
         assert_eq!(SyncKey::from_text(&key.to_text()), Some(key));
+    }
+
+    #[test]
+    fn shared_clock_follows_the_fastest_and_never_goes_back() {
+        let mut c = SharedClock::default();
+        assert_eq!(c.now(1000), 1000);
+        c.observe(1100, 9_000_000); // another device is far ahead
+        assert_eq!(c.now(1200), 9_000_100, "counting on from its time at this device's rate");
+        assert_eq!(c.now(200), 9_000_100, "own clock set back: the shared time stays");
+        assert_eq!(c.now(260), 9_000_160);
+        c.observe(300, 5); // an old stamp changes nothing
+        assert_eq!(c.now(300), 9_000_200);
     }
 
     #[test]
