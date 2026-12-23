@@ -33,11 +33,14 @@ fn main() {
     let n: u64 = args.next().and_then(|a| a.parse().ok()).unwrap_or(100_000);
     let threads: u64 = args.next().and_then(|a| a.parse().ok()).unwrap_or(2);
     let first: u64 = args.next().and_then(|a| a.parse().ok()).unwrap_or(0);
-    let full = run("Inkreel rule, faults + wrong clocks", Config { rule: Rule::Inkreel, faults: true, wrong_clocks: true, steps: 40 }, first, n, threads);
-    let side = n / 10;
-    run("Inkreel rule, faults, right clocks", Config { rule: Rule::Inkreel, faults: true, wrong_clocks: false, steps: 40 }, first, side, threads);
-    run("Inkreel rule, no faults, right clocks", Config { rule: Rule::Inkreel, faults: false, wrong_clocks: false, steps: 40 }, first, side, threads);
-    run("Komikku tie rule, no faults (comparison)", Config { rule: Rule::KomikkuTie, faults: false, wrong_clocks: false, steps: 40 }, first, side, threads);
+    let c = |rule, faults, wrong_clocks, shared_clock, set_while_off| Config { rule, faults, wrong_clocks, shared_clock, set_while_off, steps: 40 };
+    let full = run("Inkreel, shared clock, faults + wrong clocks (half set while off, half while on)", c(Rule::Inkreel, true, true, true, 50), first, n, threads);
+    let side = n / 20;
+    run("Inkreel, shared clock, faults + wrong clocks, all set while the computer is off", c(Rule::Inkreel, true, true, true, 100), first, side, threads);
+    run("Inkreel, shared clock, faults + wrong clocks, all set while the computer is on", c(Rule::Inkreel, true, true, true, 0), first, side, threads);
+    run("Inkreel, raw device clocks (round 1), faults + wrong clocks", c(Rule::Inkreel, true, true, false, 50), first, side, threads);
+    run("Inkreel, shared clock, faults, right clocks", c(Rule::Inkreel, true, false, true, 50), first, side, threads);
+    run("Komikku tie rule, no faults (comparison)", c(Rule::KomikkuTie, false, false, false, 50), first, side, threads);
     if full.diverged + full.lost + full.accepted_damaged > 0 {
         std::process::exit(1);
     }
