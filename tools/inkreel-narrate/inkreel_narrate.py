@@ -159,12 +159,13 @@ KIND = {'bubble': 'speech', 'caption': 'caption', 'sfx': 'sound', 'sign': 'sign'
 
 class Describer:
     """A small picture-describing model on the CPU (SmolVLM-500M-Instruct, Apache-2.0)."""
-    def __init__(self, model_dir, threads=2):
+    def __init__(self, model_dir, threads=2, tiles=False):
         import torch
         from transformers import AutoProcessor, AutoModelForImageTextToText
         torch.set_num_threads(threads)
         self.torch = torch
-        self.proc = AutoProcessor.from_pretrained(model_dir)
+        # tiles=False: the model sees each panel once at 512 px (fast); True: also in up to 16 close-up tiles (slow)
+        self.proc = AutoProcessor.from_pretrained(model_dir, do_image_splitting=tiles)
         self.model = AutoModelForImageTextToText.from_pretrained(model_dir, torch_dtype=torch.float32).eval()
 
     def describe(self, pil, max_new_tokens=48):
@@ -187,13 +188,14 @@ def main():
     ap.add_argument('--ltr', action='store_true', help="western reading direction")
     ap.add_argument('--describe', default='', help="folder of the describing model; empty = no descriptions")
     ap.add_argument('--threads', type=int, default=2)
+    ap.add_argument('--tiles', action='store_true', help="describe from close-up tiles too (much slower)")
     ap.add_argument('--text', default='en', help="which field of a region to speak")
     ap.add_argument('--overlay', default='', help="folder for pictures with the panel order drawn on")
     a = ap.parse_args()
     import cv2
     from PIL import Image
     want = {int(x) for x in a.pages.split(',') if x.strip()}
-    desc = Describer(a.describe, a.threads) if a.describe else None
+    desc = Describer(a.describe, a.threads, a.tiles) if a.describe else None
     pages, timing = {}, {}
     for f in sorted(Path(a.work, 'pages').glob('*.json')):
         pj = json.loads(f.read_text())
