@@ -18,6 +18,10 @@ mod ui;
 mod update;
 
 fn main() -> iced::Result {
+    // `inkreel repack in.cbz out.cbz` / `inkreel restore in.cbz out.cbz`: no window.
+    if let Some(code) = books::repack::cli(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     // Before anything else (it may switch this process to X11 for embedded novels).
     if let Ok(profiles) = inkreel_core::Profiles::open(inkreel_core::DataDir::default_location()) {
         novel::startup(&profiles);

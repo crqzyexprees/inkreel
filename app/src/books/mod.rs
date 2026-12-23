@@ -6,6 +6,7 @@
 pub mod archive;
 pub mod epub;
 pub mod pdf;
+pub mod repack;
 
 use std::path::PathBuf;
 

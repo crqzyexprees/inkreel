@@ -86,7 +86,11 @@ pub async fn write_atomic(path: &Path, bytes: &[u8]) {
 
 /// Decode and scale to `max_width` (never upscaling), then slice tall images.
 pub fn decode(bytes: &[u8], max_width: u32) -> Result<DecodedPage, String> {
-    let img = image::load_from_memory(bytes).map_err(|e| format!("couldn't read page image: {e}"))?;
+    let img = if crate::books::repack::is_jxl(bytes) {
+        crate::books::repack::decode(bytes)?
+    } else {
+        image::load_from_memory(bytes).map_err(|e| format!("couldn't read page image: {e}"))?
+    };
     Ok(from_image(img, max_width))
 }
 
