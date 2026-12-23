@@ -403,19 +403,23 @@ fn human_bytes(b: i64) -> String {
     }
 }
 
-/// Linux only: novels open in their own window (native Wayland), or inside this one via XWayland.
+/// Linux and Windows: novels open in their own window, or inside this one (Linux: via XWayland).
+/// macOS can't put another program's view inside a window, so there is no choice to show.
 fn novel_window<'a>() -> Element<'a, Message> {
-    if !cfg!(target_os = "linux") {
+    if !cfg!(any(target_os = "linux", windows)) {
         return space().height(0).into();
     }
+    let note = if cfg!(windows) {
+        "Off: novels open in their own window. On: the novel sits inside Inkreel's window. Takes effect the next time Inkreel starts."
+    } else {
+        "Off: novels open in their own window. On: Inkreel runs through XWayland so the novel can sit inside its window \
+         (text may look slightly soft with fractional scaling). Takes effect the next time Inkreel starts."
+    };
     column![
         checkbox(crate::novel::embed_wanted())
             .font(ui::look().font).label("Show EPUB novels inside the main window")
             .on_toggle(|on| Message::Settings(Msg::NovelEmbed(on))),
-        ui::muted(
-            "Off: novels open in their own window. On: Inkreel runs through XWayland so the novel can sit inside its window \
-             (text may look slightly soft with fractional scaling). Takes effect the next time Inkreel starts.",
-        ),
+        ui::muted(note),
     ]
     .spacing(4)
     .into()

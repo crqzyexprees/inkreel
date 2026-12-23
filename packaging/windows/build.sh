@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Builds the Windows version of Inkreel and its installer:
+#   dist/Inkreel-<version>-windows-x64-setup.exe  (+ .sha256)
+#
+# Runs in two places with the same steps:
+# - on Windows, in an MSYS2 "MINGW64" shell (this is what CI does), with these packages:
+#     mingw-w64-x86_64-{gcc,dav1d,libarchive,pkgconf,nsis} unzip, and Rust's x86_64-pc-windows-gnu;
+# - on Linux, cross-compiling (needs: mingw-w64 gcc, nsis, zstd, a JDK is downloaded). The
+#   dav1d/libarchive libraries are then MSYS2's own packages, downloaded and checked.
+#
+# Options: --no-installer (stop after the app folder), --debug (unoptimised build, for a quick try).
+# Unsigned: Windows SmartScreen warns on first run until the installer is signed.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+src="$(cd "$here/../.." && pwd)"
+source "$here/../appimage/pins.sh"
+source "$here/pins.sh"
+
+installer=1 profile=release
+for a in "$@"; do
+    case "$a" in
+        --no-installer) installer=0 ;;
+        --debug) profile=debug ;;
+        *) echo "unknown option: $a" >&2; exit 2 ;;
+    esac
+done
+
+target=x86_64-pc-windows-gnu
+work="${INKREEL_WIN_WORK:-$src/target/windows}"
+dl="$work/downloads"
+stage="$work/Inkreel"
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$src/Cargo.toml" | head -n1)"
+out="$src/dist/Inkreel-$version-windows-x64-setup.exe"
+mkdir -p "$dl" "$src/dist"
+
+fetch() { # url file sha256
+    if ! echo "$3  $dl/$2" | sha256sum -c --status 2>/dev/null; then
+        echo "== downloading $2"
+        curl -fL --retry 3 -o "$dl/$2.part" "$1"
+        mv "$dl/$2.part" "$dl/$2"
+    fi
+    echo "$3  $dl/$2" | sha256sum -c --status || { echo "checksum mismatch: $2" >&2; exit 1; }
+}
+
+case "$(uname -s)" in
+    MINGW*|MSYS*) on_windows=1; mingw="${MINGW_PREFIX:-/mingw64}" ;;
+    *) on_windows=0; mingw="$work/mingw64" ;;
+esac
+
+if [[ $on_windows == 0 ]]; then
+    # MSYS2's packages, unpacked into $work/mingw64.
+    stamp="$work/.mingw-$(sha256sum < "$here/mingw-libs.txt" | cut -c1-16)"
+    if [[ ! -f "$stamp" ]]; then
+        rm -rf "$mingw"
+        while read -r file sum; do
+            [[ "$file" == \#* || -z "$file" ]] && continue
+            fetch "https://repo.msys2.org/mingw/mingw64/$file" "$file" "$sum"
+            tar --zstd --no-same-owner -xf "$dl/$file" -C "$work" mingw64
+        done < "$here/mingw-libs.txt"
+        touch "$stamp"
+    fi
+    export PKG_CONFIG_ALLOW_CROSS=1
+    export PKG_CONFIG_PATH_x86_64_pc_windows_gnu="$mingw/lib/pkgconfig"
+    export PKG_CONFIG_SYSROOT_DIR_x86_64_pc_windows_gnu="$work"
+    export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER:-x86_64-w64-mingw32-gcc}"
+    objdump="${OBJDUMP:-x86_64-w64-mingw32-objdump}"
+else
+    objdump=objdump
+fi
+
+echo "== building Inkreel $version for Windows ($profile)"
+flags=(--locked --target "$target" -p inkreel -p inkreel-novel)
+[[ $profile == release ]] && flags+=(--release)
+(cd "$src" && cargo build "${flags[@]}")
+bin="${CARGO_TARGET_DIR:-$src/target}/$target/$profile"
+
+echo "== laying out the app folder"
+rm -rf "$stage"
+mkdir -p "$stage/licenses"
+cp "$bin/inkreel.exe" "$bin/inkreel-novel.exe" "$stage/"
+cp "$src/assets/icons/inkreel.ico" "$stage/"
+
+# The DLLs the programs need that Windows doesn't have: follow the import tables through
+# MSYS2's bin folder until nothing new turns up.
+todo=("$stage/inkreel.exe" "$stage/inkreel-novel.exe")
+while ((${#todo[@]})); do
+    f="${todo[0]}"; todo=("${todo[@]:1}")
+    while read -r dll; do
+        if [[ -f "$mingw/bin/$dll" && ! -f "$stage/$dll" ]]; then
+            cp "$mingw/bin/$dll" "$stage/"
+            todo+=("$stage/$dll")
+        fi
+    done < <("$objdump" -p "$f" | sed -n 's/^\s*DLL Name: //p' | tr -d '\r')
+done
+# webview2-com links WebView2Loader statically; if a build ever asks for the DLL, fail loudly.
+if "$objdump" -p "$stage/inkreel-novel.exe" | grep -qi 'DLL Name: WebView2Loader.dll'; then
+    echo "inkreel-novel.exe needs WebView2Loader.dll: add it to the app folder" >&2; exit 1
+fi
+for n in dav1d libarchive bzip2 expat libb2 libiconv lz4 xz zstd zlib gettext-runtime gcc-libs libgcc libstdc++ libwinpthread winpthreads; do
+    [[ -d "$mingw/share/licenses/$n" ]] && mkdir -p "$stage/licenses/$n" && cp -r "$mingw/share/licenses/$n/." "$stage/licenses/$n/"
+done
+cp "$src/LICENSE" "$stage/licenses/Inkreel-LICENSE.txt"
+cp "$src/packaging/appimage/THIRD-PARTY-NOTICES.md" "$stage/licenses/"
+
+fetch "$WIN_PDFIUM_URL" "$WIN_PDFIUM_FILE" "$WIN_PDFIUM_SHA256"
+rm -rf "$work/pdfium" && mkdir -p "$work/pdfium"
+tar --no-same-owner -xzf "$dl/$WIN_PDFIUM_FILE" -C "$work/pdfium"
+cp "$work/pdfium/bin/pdfium.dll" "$stage/"
+mkdir -p "$stage/licenses/pdfium" && cp -r "$work/pdfium/LICENSE" "$work/pdfium/licenses" "$stage/licenses/pdfium/" 2>/dev/null || true
+
+fetch "$SUWAYOMI_URL" "$SUWAYOMI_FILE" "$SUWAYOMI_SHA256"
+cp "$dl/$SUWAYOMI_FILE" "$stage/"
+
+# The Java runtime, cut down to the modules the runner uses. jlink can build a Windows runtime on
+# any system from the Windows JDK's modules, as long as jlink itself is the same Java version.
+fetch "$WIN_JDK_URL" "$WIN_JDK_FILE" "$WIN_JDK_SHA256"
+winjdk="$work/jdk-win-$JDK_VERSION"
+if [[ ! -d "$winjdk/jmods" ]]; then
+    rm -rf "$winjdk" "$work/jdk-win-tmp" && mkdir -p "$work/jdk-win-tmp"
+    unzip -q "$dl/$WIN_JDK_FILE" -d "$work/jdk-win-tmp"
+    mv "$work/jdk-win-tmp"/* "$winjdk" && rmdir "$work/jdk-win-tmp"
+fi
+jlink_args=(--module-path "$winjdk/jmods" --add-modules "$JLINK_MODULES" --strip-debug --no-man-pages --no-header-files --output "$stage/runtime")
+if [[ $on_windows == 1 ]]; then
+    "$winjdk/bin/jlink.exe" "${jlink_args[@]}" --generate-cds-archive
+    rm -f "$stage/runtime/bin/server/classes_nocoops.jsa"
+else
+    fetch "$JDK_URL" "$JDK_FILE" "$JDK_SHA256"
+    hostjdk="$work/jdk-host-$JDK_VERSION"
+    if [[ ! -x "$hostjdk/bin/jlink" ]]; then
+        rm -rf "$hostjdk" && mkdir -p "$hostjdk"
+        tar --no-same-owner -xzf "$dl/$JDK_FILE" -C "$hostjdk" --strip-components=1
+    fi
+    # No class-data archive here: making it means running the Windows java.exe. The runner
+    # starts a little slower the first time; CI builds on Windows and includes it.
+    "$hostjdk/bin/jlink" "${jlink_args[@]}"
+fi
+
+echo "== app folder: $stage ($(du -sm "$stage" | cut -f1) MB)"
+[[ $installer == 1 ]] || exit 0
+
+echo "== building the installer"
+size_kb="$(du -sk "$stage" | cut -f1)"
+if [[ $on_windows == 1 ]]; then
+    # makensis is a Windows program: give it Windows paths.
+    w() { cygpath -w "$1"; }
+else
+    w() { echo "$1"; }
+fi
+(cd "$here" && makensis -V2 -DVERSION="$version" -DSTAGE="$(w "$stage")" -DOUT="$(w "$out")" \
+    -DICON="$(w "$src/assets/icons/inkreel.ico")" -DSIZE_KB="$size_kb" inkreel.nsi)
+(cd "$src/dist" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+echo "== $out ($(du -m "$out" | cut -f1) MB)"

@@ -15,18 +15,37 @@ use sha2::{Digest, Sha256};
 /// Must match the `pdfium_*` API feature of `pdfium-render` (0.9.6 → 8125).
 const RELEASE: &str = "chromium/8125";
 
-#[cfg(target_os = "linux")]
-const ASSET: (&str, &str, &str) = (
-    "pdfium-linux-x64.tgz",
-    "e1c3ce6e270cb5e0c20816b379ad9f2c1309972697c505f508de92bf5e7d6659",
-    "lib/libpdfium.so",
-);
-#[cfg(target_os = "windows")]
-const ASSET: (&str, &str, &str) = (
-    "pdfium-win-x64.tgz",
-    "9a964261760cff52570aabf038ab346d3a5034dd8b30d0d5fe8861235d356b8b",
-    "bin/pdfium.dll",
-);
+/// (file in the release, SHA-256 of that file, path of the library inside it).
+type Asset = (&'static str, &'static str, &'static str);
+
+/// The pinned download for a system and CPU, or `None` where no build is pinned.
+const fn asset_for(os: &str, arch: &str) -> Option<Asset> {
+    Some(match (os.as_bytes(), arch.as_bytes()) {
+        (b"linux", b"x86_64") => {
+            ("pdfium-linux-x64.tgz", "e1c3ce6e270cb5e0c20816b379ad9f2c1309972697c505f508de92bf5e7d6659", "lib/libpdfium.so")
+        }
+        (b"linux", b"aarch64") => {
+            ("pdfium-linux-arm64.tgz", "8b8818f2ec57d1b213d952ca6d7f0ffeca9d0110487d0e20ad83ba918bc92efa", "lib/libpdfium.so")
+        }
+        (b"windows", b"x86_64") => {
+            ("pdfium-win-x64.tgz", "9a964261760cff52570aabf038ab346d3a5034dd8b30d0d5fe8861235d356b8b", "bin/pdfium.dll")
+        }
+        (b"windows", b"aarch64") => {
+            ("pdfium-win-arm64.tgz", "d394ba61991fb53f4d87f70988035f337d9e73f2bd2c3c1b966df8c43fcabb05", "bin/pdfium.dll")
+        }
+        (b"macos", b"aarch64") => {
+            ("pdfium-mac-arm64.tgz", "4939bd935ac83ddc09a3a4f038bc43a19cea1660316a3667f26cb07a070e139d", "lib/libpdfium.dylib")
+        }
+        (b"macos", b"x86_64") => {
+            ("pdfium-mac-x64.tgz", "8a5193535b80c7215d8932f6647ae5097465b6dba2811602c21e120c2af112b0", "lib/libpdfium.dylib")
+        }
+        _ => return None,
+    })
+}
+
+/// This build's download. On other systems PDFs need `INKREEL_PDFIUM` or a library shipped
+/// next to the executable.
+const ASSET: Option<Asset> = asset_for(std::env::consts::OS, std::env::consts::ARCH);
 
 /// Tall pages (e.g. webtoon strips exported to PDF) are capped at this height when rendered.
 const MAX_HEIGHT: i32 = 32_000;
@@ -68,7 +87,9 @@ pub async fn ensure() -> Result<(), String> {
     if find().is_some() {
         return Ok(());
     }
-    let (asset, sha, inner) = ASSET;
+    let Some((asset, sha, inner)) = ASSET else {
+        return Err("there is no PDF engine download for this system".into());
+    };
     let url = format!("https://github.com/bblanchon/pdfium-binaries/releases/download/{}/{asset}", RELEASE.replace('/', "%2F"));
     tracing::info!("downloading the PDF engine from {url}");
     let fail = |e: &dyn std::fmt::Display| format!("couldn't download the PDF engine: {e}");

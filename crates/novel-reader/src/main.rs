@@ -5,11 +5,16 @@
 //! never links WebKitGTK: without it installed, only this program fails to start.
 //!
 //! - Default: its own window (native Wayland on Linux).
-//! - `--embed <X11 window id>`: a child window inside Inkreel's own (X11/XWayland only).
+//! - `--embed <window id>`: a child window inside Inkreel's own. The id is an X11 window id on
+//!   Linux (X11/XWayland only) and an HWND on Windows. macOS has no such thing across programs,
+//!   so novels always get their own window there.
 //!
 //! Book content is untrusted. The page's CSP stops book scripts and any loading from outside
 //! `inkreel:`/`blob:`/`data:`, all HTTP goes to a dead proxy, navigation is limited to our own
 //! scheme, and the page may only send the few messages in [`PageMsg`], which are checked here.
+
+// A release build on Windows is a window program: no console opens with it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assets;
 
@@ -138,6 +143,22 @@ impl wry::raw_window_handle::HasWindowHandle for ForeignX11 {
         let raw = RawWindowHandle::Xlib(XlibWindowHandle::new(self.0 as _));
         // SAFETY: the id names a window owned by our parent process, which outlives us (we exit
         // when its pipe closes); X11 ids are valid across processes.
+        Ok(unsafe { WindowHandle::borrow_raw(raw) })
+    }
+}
+
+/// Inkreel's window on Windows (an HWND), which the embedded reader sits inside.
+#[cfg(windows)]
+struct ForeignHwnd(std::num::NonZeroIsize);
+
+#[cfg(windows)]
+impl wry::raw_window_handle::HasWindowHandle for ForeignHwnd {
+    fn window_handle(&self) -> Result<wry::raw_window_handle::WindowHandle<'_>, wry::raw_window_handle::HandleError> {
+        use wry::raw_window_handle::{RawWindowHandle, Win32WindowHandle, WindowHandle};
+        let raw = RawWindowHandle::Win32(Win32WindowHandle::new(self.0));
+        // SAFETY: the HWND belongs to our parent process, which outlives us (we exit when its
+        // pipe closes); HWNDs are valid across processes and a child window may have a parent
+        // in another process.
         Ok(unsafe { WindowHandle::borrow_raw(raw) })
     }
 }
@@ -355,9 +376,26 @@ fn build(builder: WebViewBuilder, window: Option<&Window>, embed: Option<u64>) -
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn build(builder: WebViewBuilder, window: Option<&Window>, embed: Option<u64>) -> wry::Result<WebView> {
+    match (window, embed) {
+        (Some(w), _) => builder.build(w),
+        (None, Some(hwnd)) => {
+            let hwnd = std::num::NonZeroIsize::new(hwnd as isize).ok_or(wry::Error::UnsupportedWindowHandle)?;
+            builder
+                .with_bounds(wry::Rect {
+                    position: wry::dpi::PhysicalPosition::new(0, 0).into(),
+                    size: wry::dpi::PhysicalSize::new(1, 1).into(),
+                })
+                .build_as_child(&ForeignHwnd(hwnd))
+        }
+        (None, None) => unreachable!("either a window or a parent"),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn build(builder: WebViewBuilder, window: Option<&Window>, _embed: Option<u64>) -> wry::Result<WebView> {
-    // Windows/macOS embedding (a child of Inkreel's window) comes with the Windows build.
+    // macOS: always the reader's own window (Inkreel never passes `--embed` there).
     builder.build(window.ok_or(wry::Error::UnsupportedWindowHandle)?)
 }
 

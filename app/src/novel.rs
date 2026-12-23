@@ -44,16 +44,24 @@ static EMBED_WANTED: AtomicBool = AtomicBool::new(false);
 const MAX_SPENT_MS: u128 = 10 * 60 * 1000;
 
 /// Call first thing in `main`, before any thread starts: with the setting on, Linux runs the
-/// main window through XWayland (wry child web views are X11-only).
+/// main window through XWayland (wry child web views are X11-only); Windows needs nothing extra.
 pub fn startup(profiles: &inkreel_core::Profiles) {
     let wanted = profiles.app_setting(EMBED_KEY).ok().flatten().as_deref() == Some("1");
     EMBED_WANTED.store(wanted, Ordering::Relaxed);
-    if !wanted || !cfg!(target_os = "linux") || std::env::var_os("DISPLAY").is_none() {
+    if !wanted {
         return;
     }
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        // SAFETY: called at the very start of main, before any other thread exists.
-        unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
+    if cfg!(target_os = "linux") {
+        if std::env::var_os("DISPLAY").is_none() {
+            return;
+        }
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            // SAFETY: called at the very start of main, before any other thread exists.
+            unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
+        }
+    } else if !cfg!(windows) {
+        // macOS: a view can't sit inside another program's window, so novels open in their own.
+        return;
     }
     EMBED.store(true, Ordering::Relaxed);
 }
@@ -143,6 +151,8 @@ fn classify(stderr: &str, code: Option<i32>) -> Failure {
 fn install_hint() -> &'static str {
     if cfg!(windows) {
         "Install the Microsoft Edge WebView2 Runtime (it comes with Windows 10 and 11), then try again."
+    } else if cfg!(target_os = "macos") {
+        "Novels are shown with the web engine that comes with macOS (WebKit). Update macOS, then try again."
     } else {
         "Novels are shown with your system's web engine, WebKitGTK 4.1. Install it, then open the book again:\n\
          Fedora: sudo dnf install webkit2gtk4.1\n\
@@ -163,6 +173,9 @@ fn run(generation: u64, args: Vec<String>, dev: bool, mut rx: mpsc::UnboundedRec
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+        // Windows: no console window flashes up behind the reader.
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         if dev {
             cmd.env("INKREEL_NOVEL_DEV", "1");
         }
@@ -441,6 +454,8 @@ fn x11_id(w: &dyn window::Window) -> Option<u64> {
     match w.window_handle().ok()?.as_raw() {
         RawWindowHandle::Xlib(h) => Some(u64::from(h.window)),
         RawWindowHandle::Xcb(h) => Some(u64::from(h.window.get())),
+        // Windows: the main window's HWND; the helper's web view becomes its child window.
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as u64),
         _ => None,
     }
 }

@@ -1,5 +1,8 @@
 //! Inkreel: a fast desktop manga reader that stays compatible with Mihon.
 
+// A release build on Windows is a window program: no console opens with it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod app_update;
 mod appearance;
