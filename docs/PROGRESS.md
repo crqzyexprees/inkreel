@@ -1,6 +1,6 @@
 # Inkreel — build progress
 
-Last updated: 2026-12-21 (saved searches, novel Book look, app Book theme). Goal: v1 shipped; next: gaps, Windows (see `GLOSSARY.md` and `docs/adr/` for the design).
+Last updated: 2026-12-22 (v1.3.0 released; what's left for 1.4 under "Next step"). Goal: v1 shipped; next: gaps, Windows (see `GLOSSARY.md` and `docs/adr/` for the design).
 
 ## Done ✅
 
@@ -158,10 +158,16 @@ Repo: **https://github.com/crqzyexprees/inkreel** (public, created 2026-12-01; C
 
 **v1.0.0 released 2026-12-01**: https://github.com/crqzyexprees/inkreel/releases/tag/v1.0.0 (tag on `9abee8a`; assets `Inkreel-v1.0-x86_64.AppImage` + `.sha256`, built locally with `packaging/appimage/build.sh`). App id `io.github.crqzyexprees.inkreel` (user confirmed). The update check is live: the next Release with a higher tag shows the banner. For the next release: bump the workspace version, the AppStream `<release>` date in `packaging/appimage/`, tag `vX.Y.Z` (the AppImage workflow checks the tag matches Cargo and uploads the AppImage as an artifact; verified on v1.0.0: ~10 min), then create the Release.
 
-Waiting on the user for:
-- Nothing blocking.
+**Start here (2026-12-22): choosing what goes into 1.4.** 1.3 is released and installed. Waiting on the user to pick the 1.4 scope. My suggestion: the small cleanups below plus one or two Komikku features (e.g. Edit manga info, Library search operators), then release.
 
-Can build without input: the small gaps below, then the Windows installer.
+Small cleanups (about an hour together):
+- Extensions: the Repo box's hint says `index.min.json`; Keiyoushi now serves `index.pb` (adding it works, only the hint is old).
+- AppStream `<release>` date in `packaging/appimage/` still 2026-12-04: bump with the 1.4 version commit (along with `Cargo.toml`).
+- App Book theme, deferred from its review: hard-coded corner radii on the Local folder placeholder (`local.rs`, 12) and the manga page's "Failing to update" notice (`manga.rs`, 10) should use `look().cover_radius` / `look().radius`; the reader's top bar uses iced's `background.weak` (a slightly different tan from `look().bar` in Book); README's licence list doesn't name Literata (OFL 1.1); `ui::theme()` rebuilds `Theme::custom` on every sync (cheap; could cache).
+
+Then, in order of size: the Komikku features in "Planned next" (Feed, Merge, Suggestions, Edit info, Library search operators, Reader auto-webtoon + page-matched background, manga two-page spreads); the gaps table (source settings into Backups, Cloudflare without FlareSolverr, trust prompt for unofficial Extensions); Sync with Komikku (on hold, user's "wait"; also waiting on a Komikku build with komikku#2110); the Windows installer; the slim extension runner. Trackers etc. stay parked.
+
+Dev note: Fedora's system OpenJDK 25 occasionally SIGSEGVs in `LambdaProxyClassDictionary` while the runner shuts down in debug runs (writes `hs_err_pid*.log` in the run's working folder). The AppImage's bundled Temurin hasn't shown it.
 
 Known quirks seen in e2e:
 - Autopilot: `create <name>` fails if that Profile already exists, so later steps go nowhere — use a fresh `INKREEL_DATA_DIR` per run. Long waits now log what they're waiting on every 5 s.
