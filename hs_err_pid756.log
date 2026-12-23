@@ -1,0 +1,31 @@
+#
+# A fatal error has been detected by the Java Runtime Environment:
+#
+#  Internal Error (0xc06d007f), pid=756, tid=772
+#
+# JRE version: OpenJDK Runtime Environment Temurin-25.0.5.1+2 (25.0.5.1+2) (build 25.0.5.1+2-LTS)
+# Java VM: OpenJDK 64-Bit Server VM Temurin-25.0.5.1+2 (25.0.5.1+2-LTS, mixed mode, emulated-client, tiered, compressed oops, compressed class ptrs, serial gc, windows-amd64)
+# Problematic frame:
+# C  [kernelbase.dll+0x13f07]
+#
+# No core dump will be written. Minidumps are not enabled by default on client versions of Windows
+#
+# If you would like to submit a bug report, please visit:
+#   https://github.com/adoptium/adoptium-support/issues
+# The crash happened outside the Java Virtual Machine in native code.
+# See problematic frame for where to report the bug.
+#
+
+---------------  S U M M A R Y ------------
+
+Command Line: -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k -XX:+AutoCreateSharedArchive -Xmx320m -XX:SharedArchiveFile=C:\inkreel-data\runtime\runner.jsa -Djava.io.tmpdir=C:\inkreel-data\profiles\1\runner\tmp -Dsuwayomi.tachidesk.config.server.rootDir=C:\inkreel-data\profiles\1\runner -Dsuwayomi.tachidesk.config.server.ip=127.0.0.1 -Dsuwayomi.tachidesk.config.server.port=36035 -Dsuwayomi.tachidesk.config.server.webUIEnabled=false -Dsuwayomi.tachidesk.config.server.initialOpenInBrowserEnabled=false -Dsuwayomi.tachidesk.config.server.systemTrayEnabled=false -Dsuwayomi.tachidesk.config.server.kcefEnabled=true -Dsuwayomi.tachidesk.config.server.globalUpdateInterval=0 -Dsuwayomi.tachidesk.config.server.authMode=none \\?\Z:\tmp\claude-0\s\544548556366\scratchpad\big-bets\jobs\04\winbuild\Inkreel\Suwayomi-Server-v2.4.2373.jar
+
+Host: Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, 15G,  Windows 10 , 64 bit Build 19043 (10.0.19043.1466)
+Time: Wed Dec 23 17:11:30 2026 Greenwich Standard Time elapsed time: 5.890374 seconds (0d 0h 0m 5s)
+
+---------------  T H R E A D  ---------------
+
+Current thread (0x00007fffff23e660):  JavaThread "main"             [_thread_in_native, id=772, stack(0x00007fffff4f0000,0x00007fffff5f0000) (1024K)]
+
+Stack: [0x00007fffff4f0000,0x00007fffff5f0000],  sp=0x00007fffff5ebbf0,  free space=1006k
+Native frames: (J=compiled Java code, j=interpreted, Vv=VM code, C=native code)

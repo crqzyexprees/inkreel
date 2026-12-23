@@ -199,12 +199,18 @@ fn run(generation: u64, args: Vec<String>, dev: bool, mut rx: mpsc::UnboundedRec
         });
         let mut lines = BufReader::new(stdout).lines();
         let mut ready = false;
+        // What the helper itself said went wrong before its web engine came up (on Windows it
+        // has no stderr to say it on).
+        let mut said: Option<String> = None;
         loop {
             tokio::select! {
                 line = lines.next_line() => match line {
                     Ok(Some(l)) => match serde_json::from_str::<FromReader>(&l) {
                         Ok(m) => {
                             ready |= m == FromReader::Ready;
+                            if !ready && let FromReader::Error { message } = &m {
+                                said = Some(message.clone());
+                            }
                             if out.send(Message::Novel(Msg::Reader(generation, m))).await.is_err() {
                                 return;
                             }
@@ -228,7 +234,13 @@ fn run(generation: u64, args: Vec<String>, dev: bool, mut rx: mpsc::UnboundedRec
         }
         let status = child.wait().await.ok();
         let stderr = err_text.await.unwrap_or_default();
-        let failure = (!ready).then(|| classify(&stderr, status.and_then(|s| s.code())));
+        let failure = (!ready).then(|| {
+            let text = match &said {
+                Some(said) => format!("{stderr}\n{said}"),
+                None => stderr.clone(),
+            };
+            classify(&text, status.and_then(|s| s.code()))
+        });
         if !stderr.trim().is_empty() {
             tracing::debug!("novel reader stderr: {stderr}");
         }
@@ -506,6 +518,9 @@ mod tests {
         let e = "./inkreel-novel: error while loading shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file: No such file or directory";
         assert!(matches!(classify(e, Some(127)), Failure::NoWebEngine(_)));
         assert_eq!(classify("", Some(3)), Failure::Other("the novel reader stopped (exit code 3)".into()));
+        // Windows without the WebView2 runtime: the helper's own message (seen under Wine).
+        let w = "\nThe web engine didn't start: WebView2 error: WindowsError(Error { code: HRESULT(0x80070002), message: \"File not found.\" })";
+        assert!(matches!(classify(w, Some(1)), Failure::NoWebEngine(_)));
         assert!(matches!(classify("Gtk-WARNING: cannot open display", Some(1)), Failure::Other(_)));
     }
 }

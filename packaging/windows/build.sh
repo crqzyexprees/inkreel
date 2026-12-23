@@ -101,9 +101,19 @@ while ((${#todo[@]})); do
         fi
     done < <("$objdump" -p "$f" | sed -n 's/^\s*DLL Name: //p' | tr -d '\r')
 done
-# webview2-com links WebView2Loader statically; if a build ever asks for the DLL, fail loudly.
-if "$objdump" -p "$stage/inkreel-novel.exe" | grep -qi 'DLL Name: WebView2Loader.dll'; then
-    echo "inkreel-novel.exe needs WebView2Loader.dll: add it to the app folder" >&2; exit 1
+# The novel reader loads Microsoft's WebView2Loader.dll at start (only MSVC builds can link it
+# in). The webview2-com-sys crate carries it and copies it into its build folder.
+imports="$("$objdump" -p "$stage/inkreel-novel.exe")"
+if grep -qi 'DLL Name: WebView2Loader.dll' <<<"$imports"; then
+    loader="$(ls -t "$bin"/build/webview2-com-sys-*/out/x64/WebView2Loader.dll 2>/dev/null | head -n1 || true)"
+    [[ -n "$loader" ]] || loader="${WEBVIEW2_LOADER:-}"
+    if [[ ! -f "$loader" ]]; then
+        echo "inkreel-novel.exe needs WebView2Loader.dll and it isn't under $bin/build: set WEBVIEW2_LOADER to it" >&2
+        exit 1
+    fi
+    cp "$loader" "$stage/"
+    mkdir -p "$stage/licenses/WebView2Loader"
+    echo "WebView2Loader.dll is Microsoft's loader from the Microsoft.Web.WebView2 SDK (BSD-style licence, (c) Microsoft Corporation), as shipped in the webview2-com-sys crate." > "$stage/licenses/WebView2Loader/NOTICE.txt"
 fi
 for n in dav1d libarchive bzip2 expat libb2 libiconv lz4 xz zstd zlib gettext-runtime gcc-libs libgcc libstdc++ libwinpthread winpthreads; do
     [[ -d "$mingw/share/licenses/$n" ]] && mkdir -p "$stage/licenses/$n" && cp -r "$mingw/share/licenses/$n/." "$stage/licenses/$n/"

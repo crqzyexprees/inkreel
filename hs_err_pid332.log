@@ -1,0 +1,203 @@
+#
+# A fatal error has been detected by the Java Runtime Environment:
+#
+#  Internal Error (0xc06d007f), pid=332, tid=348
+#
+# JRE version: OpenJDK Runtime Environment Temurin-25.0.5.1+2 (25.0.5.1+2) (build 25.0.5.1+2-LTS)
+# Java VM: OpenJDK 64-Bit Server VM Temurin-25.0.5.1+2 (25.0.5.1+2-LTS, mixed mode, emulated-client, tiered, compressed oops, compressed class ptrs, serial gc, windows-amd64)
+# Problematic frame:
+# C  [kernelbase.dll+0x13f07]
+#
+# No core dump will be written. Minidumps are not enabled by default on client versions of Windows
+#
+# If you would like to submit a bug report, please visit:
+#   https://github.com/adoptium/adoptium-support/issues
+# The crash happened outside the Java Virtual Machine in native code.
+# See problematic frame for where to report the bug.
+#
+
+---------------  S U M M A R Y ------------
+
+Command Line: -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k -XX:+AutoCreateSharedArchive -Xmx320m -XX:SharedArchiveFile=C:\inkreel-data\runtime\runner.jsa -Djava.io.tmpdir=C:\inkreel-data\profiles\1\runner\tmp -Dsuwayomi.tachidesk.config.server.rootDir=C:\inkreel-data\profiles\1\runner -Dsuwayomi.tachidesk.config.server.ip=127.0.0.1 -Dsuwayomi.tachidesk.config.server.port=33135 -Dsuwayomi.tachidesk.config.server.webUIEnabled=false -Dsuwayomi.tachidesk.config.server.initialOpenInBrowserEnabled=false -Dsuwayomi.tachidesk.config.server.systemTrayEnabled=false -Dsuwayomi.tachidesk.config.server.kcefEnabled=true -Dsuwayomi.tachidesk.config.server.globalUpdateInterval=0 -Dsuwayomi.tachidesk.config.server.authMode=none \\?\Z:\tmp\claude-0\s\544548556366\scratchpad\big-bets\jobs\04\winbuild\Inkreel\Suwayomi-Server-v2.4.2373.jar
+
+Host: Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, 15G,  Windows 10 , 64 bit Build 19043 (10.0.19043.1466)
+Time: Wed Dec 23 17:11:48 2026 Greenwich Standard Time elapsed time: 4.671509 seconds (0d 0h 0m 4s)
+
+---------------  T H R E A D  ---------------
+
+Current thread (0x00007fffff23e660):  JavaThread "main"             [_thread_in_native, id=348, stack(0x00007fffff4f0000,0x00007fffff5f0000) (1024K)]
+
+Stack: [0x00007fffff4f0000,0x00007fffff5f0000],  sp=0x00007fffff5ebbf0,  free space=1006k
+Native frames: (J=compiled Java code, j=interpreted, Vv=VM code, C=native code)
+C  [kernelbase.dll+0x13f07]  (no source info available)
+
+Java frames: (J=compiled Java code, j=interpreted, Vv=VM code)
+j  java.net.NetworkInterface.getAll()[Ljava/net/NetworkInterface;+0 java.base@25.0.5.1
+j  java.net.NetworkInterface.getNetworkInterfaces()Ljava/util/Enumeration;+0 java.base@25.0.5.1
+j  sun.security.provider.SeedGenerator.addNetworkAdapterInfo(Ljava/security/MessageDigest;)V+0 java.base@25.0.5.1
+j  sun.security.provider.SeedGenerator.getSystemEntropy()[B+92 java.base@25.0.5.1
+j  sun.security.provider.AbstractDrbg$SeederHolder.<clinit>()V+28 java.base@25.0.5.1
+v  ~StubRoutines::call_stub 0x00007fdb1b8b12ed
+j  sun.security.provider.AbstractDrbg.getEntropyInput(IIIZ)[B+87 java.base@25.0.5.1
+j  sun.security.provider.AbstractDrbg.getEntropyInput(Z)[B+14 java.base@25.0.5.1
+j  sun.security.provider.AbstractDrbg.instantiateIfNecessary([B)V+16 java.base@25.0.5.1
+j  sun.security.provider.AbstractDrbg.engineNextBytes([BLjava/security/SecureRandomParameters;)V+157 java.base@25.0.5.1
+j  sun.security.provider.AbstractDrbg.engineNextBytes([B)V+11 java.base@25.0.5.1
+j  sun.security.provider.DRBG.engineNextBytes([B)V+5 java.base@25.0.5.1
+j  java.security.SecureRandom.nextBytes([B)V+17 java.base@25.0.5.1
+j  java.security.SecureRandom.next(I)I+17 java.base@25.0.5.1
+j  java.util.Random.nextLong()J+3 java.base@25.0.5.1
+j  java.io.File$TempDirectory.generateFile(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;+3 java.base@25.0.5.1
+j  java.io.File.createTempFile(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;+65 java.base@25.0.5.1
+j  com.sun.jna.Native.extractFromResourcePath(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/io/File;+650
+j  com.sun.jna.Native.loadNativeDispatchLibraryFromClasspath()V+65
+j  com.sun.jna.Native.loadNativeDispatchLibrary()V+447
+j  com.sun.jna.Native.<clinit>()V+170
+v  ~StubRoutines::call_stub 0x00007fdb1b8b12ed
+j  com.sun.jna.Structure.setAlignType(I)V+13
+j  com.sun.jna.Structure.<init>(Lcom/sun/jna/Pointer;ILcom/sun/jna/TypeMapper;)V+34
+j  com.sun.jna.Structure.<init>(Lcom/sun/jna/Pointer;I)V+4
+j  com.sun.jna.Structure.<init>(I)V+3
+j  com.sun.jna.Structure.<init>()V+2
+j  com.sun.jna.platform.win32.Guid$GUID.<init>()V+1
+j  com.sun.jna.platform.win32.Guid$GUID.fromString(Ljava/lang/String;)Lcom/sun/jna/platform/win32/Guid$GUID;+22
+j  com.sun.jna.platform.win32.KnownFolders.<clinit>()V+2
+v  ~StubRoutines::call_stub 0x00007fdb1b8b12ed
+j  ca.gosyer.appdirs.impl.ShellFolderResolver.convertFolderIdToGuid(Lca/gosyer/appdirs/impl/WindowsAppDirs$FolderId;)Lcom/sun/jna/platform/win32/Guid$GUID;+48
+j  ca.gosyer.appdirs.impl.ShellFolderResolver.get(Lca/gosyer/appdirs/impl/WindowsAppDirs$FolderId;)Ljava/lang/String;+9
+j  ca.gosyer.appdirs.impl.WindowsAppDirs.getLocalAppData()Ljava/lang/String;+7
+j  ca.gosyer.appdirs.impl.WindowsAppDirs.getUserDataDir(Z)Ljava/lang/String;+12
+j  ca.gosyer.appdirs.AppDirs$DefaultImpls.getUserDataDir$default(Lca/gosyer/appdirs/AppDirs;ZILjava/lang/Object;)Ljava/lang/String;+24
+j  xyz.nulldev.ts.config.ApplicationRootDirKt.getApplicationRootDir()Ljava/lang/String;+13
+j  xyz.nulldev.ts.config.ConfigManager.<init>()V+38
+j  xyz.nulldev.ts.config.GlobalConfigManager.<init>()V+1
+j  xyz.nulldev.ts.config.GlobalConfigManager.<clinit>()V+4
+v  ~StubRoutines::call_stub 0x00007fdb1b8b12ed
+j  suwayomi.tachidesk.server.ServerSetupKt.applicationSetup()V+26
+j  suwayomi.tachidesk.MainKt.main()V+6
+j  suwayomi.tachidesk.MainKt.main([Ljava/lang/String;)V+0
+v  ~StubRoutines::call_stub 0x00007fdb1b8b12ed
+
+siginfo: EXCEPTION_?? (0xc06d007f), ExceptionInformation=0x00007fffff5ebcf0 
+
+
+Registers:
+RAX=0x00007fffff5ebc30, RBX=0x0000000000000000, RCX=0x00007fffff5ebc10, RDX=0x0000000000000000
+RSP=0x00007fffff5ebbf0, RBP=0x00007fffff5ebd40, RSI=0x000000000000000a, RDI=0x00006ffffabd0000
+R8 =0x00007fffff5ebcf0, R9 =0x00007fffff5ebd70, R10=0x00000000c0000001, R11=0x00006fffffcc3b00
+R12=0x00006ffff8a5d108, R13=0x00006ffff8a5a8b8, R14=0x00006ffff8a5a540, R15=0x00006ffff8a5d1f0
+RIP=0x00006fffff483f07, EFLAGS=0x0000000000000206
+
+XMM[0]=0x0000000000000000 0x0000000000000000
+XMM[1]=0x0000000000000000 0x00007ffffe220308
+XMM[2]=0x11d49b1aeb004a11 0x0000000100000018
+XMM[3]=0x0000000000000000 0x0000000000000002
+XMM[4]=0x0000000000000000 0x0000000000000000
+XMM[5]=0x0000000000000000 0x0000000000000010
+XMM[6]=0x0000000000000000 0x0000000000000000
+XMM[7]=0x0000000000000000 0x0000000000000000
+XMM[8]=0x0000000000000000 0x0000000000000000
+XMM[9]=0x0000000000000000 0x0000000000000000
+XMM[10]=0x0000000000000000 0x0000000000000000
+XMM[11]=0x0000000000000000 0x0000000000000000
+XMM[12]=0x0000000000000000 0x0000000000000000
+XMM[13]=0x0000000000000000 0x0000000000000000
+XMM[14]=0x0000000000000000 0x0000000000000000
+XMM[15]=0x0000000000000000 0x0000000000000000
+  MXCSR=0x00001fa0
+
+
+Register to memory mapping:
+
+RAX=0x00007fffff5ebc30 is pointing into the stack for thread: 0x00007fffff23e660
+RBX=0x0 is null
+RCX=0x00007fffff5ebc10 is pointing into the stack for thread: 0x00007fffff23e660
+RDX=0x0 is null
+RSP=0x00007fffff5ebbf0 is pointing into the stack for thread: 0x00007fffff23e660
+RBP=0x00007fffff5ebd40 is pointing into the stack for thread: 0x00007fffff23e660
+RSI=0x000000000000000a is an unknown value
+RDI=0x00006ffffabd0000 IPHLPAPI.DLL
+R8 =0x00007fffff5ebcf0 is pointing into the stack for thread: 0x00007fffff23e660
+R9 =0x00007fffff5ebd70 is pointing into the stack for thread: 0x00007fffff23e660
+R10=0x00000000c0000001 is pointing into metadata
+R11=0x00006fffffcc3b00 ntdll.dll::table + 0x0
+R12=0x00006ffff8a5d108 net.dll
+R13=0x00006ffff8a5a8b8 net.dll
+R14=0x00006ffff8a5a540 net.dll
+R15=0x00006ffff8a5d1f0 net.dll
+
+Top of Stack: (sp=0x00007fffff5ebbf0)
+0x00007fffff5ebbf0:   00007fffff5ebc10 00007fdb29a35070   ..^.....pP.)....
+0x00007fffff5ebc00:   0000000000000000 00007ffffe220000   ..........".....
+0x00007fffff5ebc10:   00000000c06d007f 0000000000000000   ..m.............
+0x00007fffff5ebc20:   00006fffff483f07 00006fff00000001   .?H..o.......o..
+0x00007fffff5ebc30:   00007fffff5ebcf0 000000000000000a   ..^.............
+0x00007fffff5ebc40:   00007fffff5ebcb0 00006fffffa980b5   ..^..........o..
+0x00007fffff5ebc50:   00007fffff240010 00007fffff23e660   ..$.....`.#.....
+0x00007fffff5ebc60:   00007fffff5ebcb0 00006ffffab31997   ..^..........o..
+0x00007fffff5ebc70:   0000000000000000 0000000000000000   ................
+0x00007fffff5ebc80:   00007ffffe220308 0000000000000000   ..".............
+0x00007fffff5ebc90:   0000000100000018 11d49b1aeb004a11   .........J......
+0x00007fffff5ebca0:   0000000000000002 0000000000000000   ................
+0x00007fffff5ebcb0:   00007fffff5ebd40 00006ffff8a57eb5   @.^......~...o..
+0x00007fffff5ebcc0:   0000000000000000 00007fdb17dd3570   ........p5......
+0x00007fffff5ebcd0:   00007fffff240010 00007fffff23e660   ..$.....`.#.....
+0x00007fffff5ebce0:   00007fffff5ebdb0 00006ffffabdbbc8   ..^..........o..
+0x00007fffff5ebcf0:   0000000000000048 00006ffff8a5a540   H.......@....o..
+0x00007fffff5ebd00:   00006ffff8a5d108 00006ffff8a598d0   .....o.......o..
+0x00007fffff5ebd10:   0000000000000001 00006ffff8a5a73c   ........<....o..
+0x00007fffff5ebd20:   00006ffffabd0000 0000000000000000   .....o..........
+0x00007fffff5ebd30:   00006fff0000007f 00007fffff5ebda0   .....o....^.....
+0x00007fffff5ebd40:   00007fffff23e660 00007fffff240010   `.#.......$.....
+0x00007fffff5ebd50:   00007fdb17dd3570 0000000000000000   p5..............
+0x00007fffff5ebd60:   00007fffff5ebe30 00006ffff8a5658b   0.^......e...o..
+0x00007fffff5ebd70:   00007fffff5ebcf0 0000000000000002   ..^.............
+0x00007fffff5ebd80:   00007fffff5ebe88 00007fffff23eaa8   ..^.......#.....
+0x00007fffff5ebd90:   00007ffffe220328 00007ffffe220308   (.".......".....
+0x00007fffff5ebda0:   00007ffffe220308 0000000000000000   ..".............
+0x00007fffff5ebdb0:   0000000100000018 11d49b1aeb004a11   .........J......
+0x00007fffff5ebdc0:   0000000000000002 0000000000000000   ................
+0x00007fffff5ebdd0:   00007fffff5ebe30 00006ffff8a549cc   0.^......I...o..
+0x00007fffff5ebde0:   0000000000000002 00007fffff5ebe30   ........0.^.....
+
+Instructions: (pc=0x00006fffff483f07)
+  0x00006fffff483e07:   00 48 83 f8 01 0f 85 47 ff ff ff e8 29 15 04 00
+  0x00006fffff483e17:   48 89 f9 48 c7 43 30 00 00 00 00 48 89 cf e9 2f
+  0x00006fffff483e27:   ff ff ff 66 0f 1f 44 00 00 41 0f bf d5 98 4c 8d
+  0x00006fffff483e37:   0d 74 58 07 00 b9 03 00 00 00 89 54 24 28 4c 8d
+  0x00006fffff483e47:   05 8c 58 07 00 48 8d 15 7d 12 07 00 89 44 24 20
+  0x00006fffff483e57:   e8 c4 93 ff ff e9 14 ff ff ff 0f 1f 80 00 00 00
+  0x00006fffff483e67:   00 31 c9 48 83 fe fe 0f 94 c1 48 83 c4 48 5b 5e
+  0x00006fffff483e77:   5f 41 5c 41 5d 5d e9 ce ad ff ff 90 90 90 90 90
+  0x00006fffff483e87:   90 90 90 90 90 90 90 90 90 e9 7b eb 06 00 0f 1f
+  0x00006fffff483e97:   00 48 8d a4 24 00 00 00 00 48 81 ec c8 00 00 00
+  0x00006fffff483ea7:   48 8d 44 24 20 89 08 83 e2 01 89 50 04 48 c7 40
+  0x00006fffff483eb7:   08 00 00 00 00 48 8d 0d d5 ff ff ff 48 89 48 10
+  0x00006fffff483ec7:   48 89 c1 c7 41 18 00 00 00 00 45 85 c0 74 2c 4d
+  0x00006fffff483ed7:   85 c9 74 27 ba 0f 00 00 00 41 39 d0 41 0f 42 d0
+  0x00006fffff483ee7:   89 51 18 48 8d 41 20 4d 8b 01 4c 89 00 ff ca 74
+  0x00006fffff483ef7:   0a 48 83 c0 08 49 83 c1 08 eb ec e8 59 fe 06 00
+=>0x00006fffff483f07:   48 81 c4 c8 00 00 00 c3 90 f3 0f 1e fa 48 8b 01
+  0x00006fffff483f17:   81 38 06 00 01 40 0f 94 c0 0f b6 c0 c3 66 66 2e
+  0x00006fffff483f27:   0f 1f 84 00 00 00 00 00 90 f3 0f 1e fa 48 8b 01
+  0x00006fffff483f37:   81 38 0a 00 01 40 0f 94 c0 0f b6 c0 c3 66 66 2e
+  0x00006fffff483f47:   0f 1f 84 00 00 00 00 00 90 55 48 89 e5 48 83 ec
+  0x00006fffff483f57:   30 4c 89 4d 28 4c 8d 4d 28 4c 89 4d f8 ff 15 9e
+  0x00006fffff483f67:   c9 0a 00 48 83 c4 30 5d c3 55 57 56 53 48 83 ec
+  0x00006fffff483f77:   38 48 8d 6c 24 30 48 8b 01 44 8b 08 48 89 d6 49
+  0x00006fffff483f87:   63 d0 48 89 cf 48 89 d3 41 81 f9 94 00 00 c0 0f
+  0x00006fffff483f97:   84 e4 01 00 00 77 52 41 81 f9 05 00 00 c0 0f 84
+  0x00006fffff483fa7:   85 01 00 00 0f 87 1f 01 00 00 41 81 f9 00 01 00
+  0x00006fffff483fb7:   80 0f 84 d2 00 00 00 41 81 f9 01 01 00 80 0f 84
+  0x00006fffff483fc7:   25 02 00 00 41 81 f9 02 00 00 80 0f 85 c0 01 00
+  0x00006fffff483fd7:   00 4c 8d 05 b6 5e 07 00 48 89 f1 e8 69 ff ff ff
+  0x00006fffff483fe7:   eb 47 0f 1f 80 00 00 00 00 41 81 f9 fd 00 00 c0
+  0x00006fffff483ff7:   0f 84 db 01 00 00 76 61 41 81 f9 3a 01 00 c0 0f
+
+
+Stack slot to memory mapping:
+
+stack at sp + 0 slots: 0x00007fffff5ebc10 is pointing into the stack for thread: 0x00007fffff23e660
+stack at sp + 1 slots: 0x00007fdb29a35070 points into unknown readable memory: 0x00007ffffe8368a0 | a0 68 83 fe ff 7f 00 00
+stack at sp + 2 slots: 0x0 is null
+stack at sp + 3 slots: 
