@@ -304,7 +304,10 @@ mod platform {
     use windows_sys::Win32::{
         Foundation::{BOOL, CloseHandle, HANDLE},
         System::{
-            Console::{ATTACH_PARENT_PROCESS, AttachConsole, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleCP, SetConsoleCtrlHandler},
+            Console::{
+                ATTACH_PARENT_PROCESS, AttachConsole, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE,
+                STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetStdHandle,
+            },
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                 JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -376,11 +379,20 @@ mod platform {
             // A process has one console at a time. A packaged Inkreel has none; one started from
             // a terminal leaves that terminal briefly and comes back.
             let had_console = GetConsoleCP() != 0;
-            FreeConsole();
-            if AttachConsole(pid) == 0 {
+            // Changing consoles can reset where our own output goes (a log file, a pipe): note
+            // it now and put it back afterwards.
+            let std = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| (which, GetStdHandle(which)));
+            let come_back = || {
                 if had_console {
                     AttachConsole(ATTACH_PARENT_PROCESS);
                 }
+                for (which, handle) in std {
+                    SetStdHandle(which, handle);
+                }
+            };
+            FreeConsole();
+            if AttachConsole(pid) == 0 {
+                come_back();
                 return false;
             }
             // The key press goes to every process in that console, which now includes us.
@@ -390,9 +402,7 @@ mod platform {
             std::thread::sleep(Duration::from_millis(150));
             FreeConsole();
             SWALLOW.store(false, Ordering::SeqCst);
-            if had_console {
-                AttachConsole(ATTACH_PARENT_PROCESS);
-            }
+            come_back();
             sent
         }
     }
