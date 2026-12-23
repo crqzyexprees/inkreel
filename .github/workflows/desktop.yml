@@ -1,0 +1,239 @@
+name: Windows and macOS
+
+# Builds, tests and packages Inkreel for Windows and macOS, drives the real app through the same
+# autopilot script on each (and on Linux, for pictures to compare), and uploads the installers
+# and screenshots as workflow artifacts. It doesn't create a GitHub Release.
+#
+# Unsigned unless the signing secrets exist (see packaging/macos/build.sh). Windows signing isn't
+# wired in yet.
+on:
+  push:
+    tags: ['v*']
+    branches: ['big-bets/job-04']
+  pull_request:
+    paths: ['packaging/windows/**', 'packaging/macos/**', '.github/workflows/desktop.yml', 'crates/runner/**', 'crates/novel-reader/**']
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # No graphics card on the runners: draw in software, the same on all three systems.
+  ICED_BACKEND: tiny-skia
+  RUST_LOG: inkreel=info,warn
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-dav1d mingw-w64-x86_64-libarchive
+            mingw-w64-x86_64-pkgconf mingw-w64-x86_64-nsis unzip
+      - name: Rust for the MinGW toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --no-self-update
+          rustup default stable-x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-gnu
+      - uses: actions/cache@v4
+        with:
+          path: target/windows/downloads
+          key: windows-downloads-${{ hashFiles('packaging/windows/pins.sh', 'packaging/appimage/pins.sh') }}
+      - name: Tests
+        run: cargo test --workspace --locked --target x86_64-pc-windows-gnu
+      - name: Build the app and its installer
+        run: packaging/windows/build.sh
+      - name: Drive the app (new Profile, read a CBZ, a PDF and a novel, start the engine, quit)
+        shell: pwsh
+        run: |
+          $e2e = "$env:RUNNER_TEMP\e2e"
+          python -I dev/ci/make-fixtures.py $e2e
+          $env:INKREEL_DATA_DIR = "$e2e\data"
+          $env:INKREEL_NOVEL_DEV = "1"
+          $app = "target\windows\Inkreel\inkreel.exe"
+          foreach ($run in "run1", "run2") {
+            $env:INKREEL_AUTOPILOT = "$e2e\$run.txt"
+            $p = Start-Process -FilePath $app -PassThru -RedirectStandardOutput "$e2e\$run.out.log" -RedirectStandardError "$e2e\$run.log"
+            if (-not $p.WaitForExit(600000)) { $p.Kill(); Get-Content "$e2e\$run.log" -Tail 60; throw "$run didn't finish in 10 minutes" }
+            Get-Content "$e2e\$run.log" -Tail 40
+            if ($p.ExitCode -ne 0) { throw "$run ended with exit code $($p.ExitCode)" }
+            # Nothing of ours may outlive the window: not the engine (Java), not the novel reader.
+            Start-Sleep -Seconds 6
+            $left = Get-Process -Name java, inkreel-novel, inkreel -ErrorAction SilentlyContinue
+            if ($left) { $left | Format-Table Id, ProcessName, StartTime; throw "still running after $run closed" }
+          }
+          $shots = (Get-ChildItem "$e2e\shots\*.png").Count
+          "screenshots: $shots"
+          if ($shots -lt 11) { throw "expected at least 11 screenshots, got $shots" }
+      - name: Install, install over it, uninstall; the reader's files stay
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\Inkreel-*-windows-x64-setup.exe).FullName
+          $dir = "$env:LOCALAPPDATA\Programs\Inkreel"
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Inkreel"
+          # Stand-ins for a reader's data and books.
+          $data = "$env:APPDATA\inkreel"; New-Item -ItemType Directory -Force "$data\data" | Out-Null
+          Set-Content "$data\data\keep-me.txt" "profile data"
+          $books = "$env:USERPROFILE\Documents\CI Books"; New-Item -ItemType Directory -Force $books | Out-Null
+          Set-Content "$books\book.cbz" "a book"
+          foreach ($pass in "install", "install over it") {
+            $p = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$pass failed: exit code $($p.ExitCode)" }
+            foreach ($f in "inkreel.exe", "inkreel-novel.exe", "pdfium.dll", "runtime\bin\java.exe", "uninstall.exe") {
+              if (-not (Test-Path "$dir\$f")) { throw "$pass: $f is missing" }
+            }
+            if (-not (Get-ItemProperty $key).DisplayVersion) { throw "$pass: not listed in Installed apps" }
+            if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Inkreel.lnk")) { throw "$pass: no Start menu entry" }
+          }
+          # The installed copy starts and draws its first screen.
+          $e2e = "$env:RUNNER_TEMP\e2e-installed"; New-Item -ItemType Directory -Force $e2e | Out-Null
+          Set-Content "$e2e\start.txt" "wait 1`nshot $e2e\installed.png`nquit`n"
+          $env:INKREEL_DATA_DIR = "$e2e\data"; $env:INKREEL_AUTOPILOT = "$e2e\start.txt"
+          $p = Start-Process "$dir\inkreel.exe" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "the installed app didn't close" }
+          if (-not (Test-Path "$e2e\installed.png")) { throw "the installed app drew nothing" }
+          Copy-Item "$e2e\installed.png" "$env:RUNNER_TEMP\e2e\shots\12-installed.png"
+          # `_?=` makes the uninstaller wait instead of handing over to a copy of itself.
+          $p = Start-Process "$dir\uninstall.exe" -ArgumentList "/S", "_?=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall failed: exit code $($p.ExitCode)" }
+          $left = Get-ChildItem $dir -Force -ErrorAction SilentlyContinue | Where-Object Name -ne "uninstall.exe"
+          if ($left) { $left | Format-Table Name; throw "the uninstaller left program files behind" }
+          if (Test-Path $key) { throw "still listed in Installed apps" }
+          if (-not (Test-Path "$data\data\keep-me.txt")) { throw "the uninstaller removed the reader's data" }
+          if (-not (Test-Path "$books\book.cbz")) { throw "the uninstaller removed the reader's books" }
+          "install, install-over and uninstall: ok"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Inkreel-windows-x64
+          path: |
+            dist/*-setup.exe
+            dist/*-setup.exe.sha256
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-windows
+          path: |
+            ${{ runner.temp }}/e2e/shots
+            ${{ runner.temp }}/e2e/*.log
+          if-no-files-found: warn
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, arch: arm64 }
+          - { os: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: target/macos/downloads
+          key: macos-${{ matrix.arch }}-downloads-${{ hashFiles('packaging/macos/pins.sh', 'packaging/appimage/pins.sh') }}
+      - name: Libraries
+        run: |
+          brew install dav1d libarchive pkgconf dylibbundler
+          echo "PKG_CONFIG_PATH=$(brew --prefix dav1d)/lib/pkgconfig:$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Build Inkreel.app and the disk image
+        env:
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          [ -n "$MACOS_SIGN_IDENTITY" ] || unset MACOS_SIGN_IDENTITY
+          packaging/macos/build.sh
+      - name: Drive the app from the disk image (new Profile, read a CBZ, a PDF and a novel, start the engine, quit)
+        run: |
+          e2e="$RUNNER_TEMP/e2e"
+          python3 -I dev/ci/make-fixtures.py "$e2e"
+          # Install the way a reader does: open the disk image, copy the app out.
+          hdiutil attach dist/Inkreel-*-macos-${{ matrix.arch }}.dmg -nobrowse -mountpoint "$RUNNER_TEMP/dmg"
+          mkdir -p "$RUNNER_TEMP/Applications" && cp -R "$RUNNER_TEMP/dmg/Inkreel.app" "$RUNNER_TEMP/Applications/"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          app="$RUNNER_TEMP/Applications/Inkreel.app/Contents/MacOS/inkreel"
+          export INKREEL_DATA_DIR="$e2e/data" INKREEL_NOVEL_DEV=1
+          for run in run1 run2; do
+            INKREEL_AUTOPILOT="$e2e/$run.txt" "$app" > "$e2e/$run.log" 2>&1 &
+            pid=$!
+            for _ in $(seq 600); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+            if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid"; tail -60 "$e2e/$run.log"; echo "::error::$run didn't finish in 10 minutes"; exit 1; fi
+            wait "$pid" || { tail -60 "$e2e/$run.log"; echo "::error::$run failed"; exit 1; }
+            tail -40 "$e2e/$run.log"
+            # Nothing of ours may outlive the window: not the engine (Java), not the novel reader.
+            sleep 6
+            if pgrep -lf 'Inkreel.app/' ; then echo "::error::still running after $run closed"; exit 1; fi
+          done
+          shots="$(ls "$e2e"/shots/*.png | wc -l | tr -d ' ')"
+          echo "screenshots: $shots"
+          [ "$shots" -ge 11 ] || { echo "::error::expected at least 11 screenshots, got $shots"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Inkreel-macos-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-macos-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/e2e/shots
+            ${{ runner.temp }}/e2e/*.log
+          if-no-files-found: warn
+
+  # The same script on Linux, so the three sets of pictures come from the same commit.
+  linux-pictures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libdav1d-dev libarchive-dev \
+            libwebkit2gtk-4.1-dev pkg-config xvfb openjdk-21-jre-headless
+      - run: cargo build --release --locked -p inkreel -p inkreel-novel
+      - name: Drive the app
+        run: |
+          e2e="$RUNNER_TEMP/e2e"
+          python3 -I dev/ci/make-fixtures.py "$e2e"
+          export INKREEL_DATA_DIR="$e2e/data" INKREEL_NOVEL_DEV=1
+          for run in run1 run2; do
+            INKREEL_AUTOPILOT="$e2e/$run.txt" timeout 600 xvfb-run -a -s "-screen 0 1400x900x24" target/release/inkreel > "$e2e/$run.log" 2>&1 \
+              || { tail -60 "$e2e/$run.log"; exit 1; }
+            sleep 6
+            if pgrep -lf 'Suwayomi-Server|inkreel-novel'; then echo "::error::still running after $run closed"; exit 1; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-linux
+          path: |
+            ${{ runner.temp }}/e2e/shots
+            ${{ runner.temp }}/e2e/*.log
