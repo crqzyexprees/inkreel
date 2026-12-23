@@ -92,7 +92,7 @@ jobs:
           foreach ($pass in "install", "install over it") {
             $p = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "$pass failed: exit code $($p.ExitCode)" }
-            foreach ($f in "inkreel.exe", "inkreel-novel.exe", "pdfium.dll", "runtime\bin\java.exe", "uninstall.exe") {
+            foreach ($f in "inkreel.exe", "inkreel-novel.exe", "WebView2Loader.dll", "pdfium.dll", "runtime\bin\java.exe", "uninstall.exe") {
               if (-not (Test-Path "$dir\$f")) { throw "$pass: $f is missing" }
             }
             if (-not (Get-ItemProperty $key).DisplayVersion) { throw "$pass: not listed in Installed apps" }
