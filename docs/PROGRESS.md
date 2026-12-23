@@ -177,7 +177,7 @@ Repo: **https://github.com/crqzyexprees/inkreel** (public, created 2026-12-01; C
 Order (one design each, approved before code):
 1. ~~Small cleanups~~ **done 2026-12-22** on branch `cleanups-1.4`: Repo box hint names `index.pb`; Book theme leftovers (folder placeholder and "Failing to update" corners, the reader's bar via a new `Look::reader_bar`, Dark's value unchanged; three buttons that weren't in Literata; iced themes built once); README (Literata's licence, themes, saved searches, no version numbers in the install commands). Checked in the virtual display in both themes.
 2. ~~Edit manga info~~ **done 2026-12-22** merged to `main` (see "Edit info" above; spec `docs/superpowers/specs/2026-12-22-edit-manga-info-design.md`)
-3. ~~Library search operators + hidden categories~~ **done 2026-12-22** on branch `library-search` (see "Library search and hidden categories" above; spec `docs/superpowers/specs/2026-12-22-library-search-hidden-categories-design.md`)
+3. ~~Library search operators + hidden categories~~ **done 2026-12-22** merged to `main` (see "Library search and hidden categories" above; spec `docs/superpowers/specs/2026-12-22-library-search-hidden-categories-design.md`)
 4. Gaps: Source settings in Backup create; trust prompt for unofficial Extensions
 5. Reader: automatic webtoon detection, page-matched background, manga two-page spreads
 6. Feed tab
