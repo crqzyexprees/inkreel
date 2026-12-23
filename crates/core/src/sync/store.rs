@@ -11,6 +11,8 @@
 //! | `c␟source␟manga url␟url`    | read, bookmark, page reached, last read, Reading Time | name, scanlator, number, upload date, order |
 //! | `k␟name`                    | order, flags, hidden; removal record when deleted     |                                             |
 //! | `g␟source␟manga url␟name`   | the manga is in that category; removal record         |                                             |
+//! | `e␟source␟url`              | Edit info (not a picked picture file); removal record |                                             |
+//! | `s␟source␟name`             | a saved search: name, text, filters; removal record   |                                             |
 //!
 //! Only chapters that were ever read, bookmarked or opened get a register.
 
@@ -21,7 +23,7 @@ use rand_core::{OsRng, RngCore};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
-use super::{Reg, Stamp, State, SyncKey, decode_file, encode_file, state_digest};
+use super::{Reg, SharedClock, Stamp, State, SyncKey, decode_file, encode_file};
 use crate::{ProfileStore, Result, now_millis};
 
 const SEP: char = '\u{1f}';
@@ -32,7 +34,8 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS sync_reg (
     key   TEXT PRIMARY KEY,
     time  INTEGER NOT NULL,
     dev   INTEGER NOT NULL,
-    value BLOB
+    value BLOB,
+    out   INTEGER NOT NULL DEFAULT 1  -- 1 = not yet in one of this device's files
 ) WITHOUT ROWID;";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,8 +48,12 @@ pub struct SyncReport {
     pub local_changes: usize,
     /// Registers that changed here because another device's change was newer.
     pub pulled: usize,
-    /// Size of this device's file when it was rewritten (it isn't when nothing changed).
+    /// Files already merged at an earlier sync and unchanged since: not read again.
+    pub files_known: usize,
+    /// Bytes this device wrote to the folder (nothing when nothing changed).
     pub wrote_bytes: Option<u64>,
+    /// True when that was its whole state again rather than a small file of changes.
+    pub wrote_whole: bool,
     pub registers: usize,
 }
 
@@ -95,6 +102,17 @@ impl ProfileStore {
         Ok(n)
     }
 
+    pub(crate) fn sync_clock(&self) -> Result<SharedClock> {
+        let raw = self.setting("sync_clock")?.unwrap_or_default();
+        let mut it = raw.split(',');
+        let mut n = || it.next().and_then(|v| v.parse::<i128>().ok()).unwrap_or(0);
+        Ok(SharedClock { offset: n() as i64, last: n() as u64, boot: n() as u64, boot_ms: n() as u64 })
+    }
+
+    fn set_sync_clock(&self, c: &SharedClock) -> Result<()> {
+        self.set_setting("sync_clock", &format!("{},{},{},{}", c.offset, c.last, c.boot, c.boot_ms))
+    }
+
     /// The state as last noted.
     pub fn sync_state(&self) -> Result<State> {
         self.sync_schema()?;
@@ -110,14 +128,19 @@ impl ProfileStore {
 
     /// Notes every change made to the Library since the last call, stamped `now_ms` (or the
     /// time the Library itself recorded for it). Returns how many, and the state.
-    pub fn sync_capture(&self, now_ms: u64) -> Result<(usize, State)> {
+    pub fn sync_capture(&self, wall_ms: u64) -> Result<(usize, State)> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-        let out = self.capture_in(now_ms)?;
+        let mut clock = self.sync_clock()?;
+        let now = clock.now(wall_ms);
+        let out = self.capture_in(now, clock.offset)?;
+        self.set_sync_clock(&clock)?;
         tx.commit()?;
         Ok(out)
     }
 
-    fn capture_in(&self, now_ms: u64) -> Result<(usize, State)> {
+    /// `now_ms` is the shared time; `offset` turns the Library's own times into it.
+    fn capture_in(&self, now_ms: u64, offset: i64) -> Result<(usize, State)> {
+        let shared = |t: i64| (t as i128 + offset as i128).clamp(0, i64::MAX as i128) as u64;
         let dev = self.sync_device()?;
         let mut state = self.sync_state()?;
         let mut changed: Vec<String> = Vec::new();
@@ -177,7 +200,7 @@ impl ProfileStore {
                     .and_then(|c| serde_json::from_slice::<Value>(c).ok())
                     .and_then(|v| v.get(3).and_then(Value::as_i64))
                     .unwrap_or(0);
-                let at = if last > held_last && (last as u64) <= now_ms { last as u64 } else { now_ms };
+                let at = if last > held_last && shared(last) <= now_ms { shared(last) } else { now_ms };
                 let ride = json!([
                     r.get::<_, String>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, f64>(9)?,
                     r.get::<_, i64>(10)?, r.get::<_, i64>(11)?
@@ -199,7 +222,7 @@ impl ProfileStore {
             if held.and_then(|h| h.value.as_deref()).map(|v| split(v).0) == Some(cmp.as_bytes()) {
                 continue;
             }
-            let at = m.fav_at.map(|t| t as u64).filter(|&t| t > 0 && t <= now_ms).unwrap_or(now_ms);
+            let at = m.fav_at.filter(|&t| t > 0).map(shared).filter(|&t| t <= now_ms).unwrap_or(now_ms);
             if state.set_local(&key, Some(format!("{cmp}\n{}", m.ride).into_bytes()), at, dev) {
                 changed.push(key);
             }
@@ -230,10 +253,39 @@ impl ProfileStore {
                 present.insert(key);
             }
         }
+        // Edit info and saved searches.
+        {
+            let mut stmt = self.db.prepare("SELECT manga_id, title, author, artist, description, genre, status, cover_url FROM manga_edit")?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let Some(m) = manga.get(&r.get::<_, i64>(0)?) else { continue };
+                let key = format!("e{SEP}{}{SEP}{}", m.source, m.url);
+                let cmp = json!([
+                    r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, Option<String>>(7)?
+                ]);
+                if state.set_local(&key, Some(value(&cmp, &json!([]))), now_ms, dev) {
+                    changed.push(key.clone());
+                }
+                present.insert(key);
+            }
+            let mut stmt = self.db.prepare("SELECT source, name, query, filters_json FROM saved_search")?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let name: String = r.get(1)?;
+                let key = format!("s{SEP}{}{SEP}{}", r.get::<_, i64>(0)?, name.to_lowercase());
+                let cmp = json!([name, r.get::<_, String>(2)?, r.get::<_, String>(3)?]);
+                if state.set_local(&key, Some(value(&cmp, &json!([]))), now_ms, dev) {
+                    changed.push(key.clone());
+                }
+                present.insert(key);
+            }
+        }
         let gone: Vec<String> = state
             .regs
             .iter()
-            .filter(|(k, r)| (k.starts_with('k') || k.starts_with('g')) && r.value.is_some() && !present.contains(*k))
+            .filter(|(k, r)| k.starts_with(['k', 'g', 'e', 's']) && r.value.is_some() && !present.contains(*k))
             .map(|(k, _)| k.clone())
             .collect();
         for key in gone {
@@ -249,7 +301,7 @@ impl ProfileStore {
     fn save_regs<'a>(&self, state: &State, keys: impl Iterator<Item = &'a String>) -> Result<()> {
         let mut stmt = self.db.prepare_cached(
             "INSERT INTO sync_reg (key, time, dev, value) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (key) DO UPDATE SET time = excluded.time, dev = excluded.dev, value = excluded.value",
+             ON CONFLICT (key) DO UPDATE SET time = excluded.time, dev = excluded.dev, value = excluded.value, out = 1",
         )?;
         for key in keys {
             let r = &state.regs[key];
@@ -283,7 +335,7 @@ impl ProfileStore {
 
     /// Writes registers another device won into the Library.
     fn apply(&self, state: &State, changed: &BTreeSet<String>, now_ms: u64) -> Result<()> {
-        for kind in ['m', 'k', 'c', 'g'] {
+        for kind in ['m', 'k', 'c', 'g', 'e', 's'] {
             for key in changed.iter().filter(|k| k.starts_with(kind)) {
                 let reg = &state.regs[key];
                 let mut it = key.splitn(4, SEP).skip(1);
@@ -351,6 +403,47 @@ impl ProfileStore {
                             )?;
                         }
                     }
+                    'e' => {
+                        let (Some(source), Some(url)) = (it.next().and_then(|s| s.parse::<i64>().ok()), it.next()) else { continue };
+                        match reg.value.as_deref().and_then(parts) {
+                            None => {
+                                let Some(id) = self.find_manga(source, url)? else { continue };
+                                // A picture file picked on this device stays.
+                                self.db.execute(
+                                    "UPDATE manga_edit SET title = NULL, author = NULL, artist = NULL, description = NULL,
+                                       genre = NULL, status = NULL, cover_url = NULL WHERE manga_id = ?1",
+                                    [id],
+                                )?;
+                                self.db.execute("DELETE FROM manga_edit WHERE manga_id = ?1 AND cover_file = 0", [id])?;
+                            }
+                            Some((c, _)) => {
+                                let id = self.manga_id_or_stub(source, url, state)?;
+                                self.db.execute(
+                                    "INSERT INTO manga_edit (manga_id, title, author, artist, description, genre, status, cover_url)
+                                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                                     ON CONFLICT (manga_id) DO UPDATE SET title = excluded.title, author = excluded.author,
+                                       artist = excluded.artist, description = excluded.description, genre = excluded.genre,
+                                       status = excluded.status, cover_url = excluded.cover_url",
+                                    params![id, c[0].as_str(), c[1].as_str(), c[2].as_str(), c[3].as_str(), c[4].as_str(), c[5].as_i64(), c[6].as_str()],
+                                )?;
+                            }
+                        }
+                    }
+                    's' => {
+                        let (Some(source), Some(name)) = (it.next().and_then(|s| s.parse::<i64>().ok()), it.next()) else { continue };
+                        match reg.value.as_deref().and_then(parts) {
+                            None => {
+                                self.db.execute("DELETE FROM saved_search WHERE source = ?1 AND name = ?2", params![source, name])?;
+                            }
+                            Some((c, _)) => {
+                                self.db.execute(
+                                    "INSERT INTO saved_search (source, name, query, filters_json) VALUES (?1, ?2, ?3, ?4)
+                                     ON CONFLICT (source, name) DO UPDATE SET name = excluded.name, query = excluded.query, filters_json = excluded.filters_json",
+                                    params![source, c[0].as_str().unwrap_or(name), c[1].as_str().unwrap_or(""), c[2].as_str().unwrap_or("[]")],
+                                )?;
+                            }
+                        }
+                    }
                     _ => {
                         let (Some(source), Some(murl), Some(name)) = (it.next().and_then(|s| s.parse::<i64>().ok()), it.next(), it.next()) else { continue };
                         let Some(manga_id) = self.find_manga(source, murl)? else { continue };
@@ -370,67 +463,165 @@ impl ProfileStore {
     }
 
     /// Notes local changes, merges the given states, writes what they won into the Library.
-    /// One transaction: a crash leaves either all of it or none.
-    pub fn sync_merge(&self, remote: &[State], now_ms: u64) -> Result<(usize, usize, State)> {
+    /// One transaction: a crash leaves either all of it or none. `boot` is which start of the
+    /// computer this is and the time since (see [`SharedClock::now_since_boot`]).
+    pub fn sync_merge(&self, remote: &[State], wall_ms: u64, boot: Option<(u64, u64)>) -> Result<(usize, usize, State)> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-        let (local_changes, mut state) = self.capture_in(now_ms)?;
+        let mut clock = self.sync_clock()?;
+        let now = match boot {
+            Some((id, ms)) => clock.now_since_boot(wall_ms, id, ms),
+            None => clock.now(wall_ms),
+        };
+        let (local_changes, mut state) = self.capture_in(now, clock.offset)?;
         let mut changed = BTreeSet::new();
         for r in remote {
+            clock.observe(wall_ms, r.newest());
             changed.extend(state.merge(r));
         }
-        self.apply(&state, &changed, now_ms)?;
+        self.apply(&state, &changed, wall_ms)?;
         self.save_regs(&state, changed.iter())?;
+        self.set_sync_clock(&clock)?;
         tx.commit()?;
         Ok((local_changes, changed.len(), state))
     }
 
-    /// Sync now: read every sync file in `folder`, merge, and rewrite this device's own file
-    /// if anything changed. Files that don't open with `key` are skipped and left alone.
+    /// Sync now: read the sync files in `folder` that are new or changed, merge, and write
+    /// this device's changes as a small file (or its whole state again when the small files
+    /// have added up). Files that don't open with `key` are skipped and left alone.
     pub fn sync_with_folder(&self, folder: &Path, key: &SyncKey) -> Result<SyncReport> {
-        self.sync_with_folder_at(folder, key, now_millis() as u64)
+        self.sync_folder_inner(folder, key, now_millis() as u64, boot_time())
     }
 
+    /// The same with the clock given (tests).
     pub fn sync_with_folder_at(&self, folder: &Path, key: &SyncKey, now_ms: u64) -> Result<SyncReport> {
+        self.sync_folder_inner(folder, key, now_ms, None)
+    }
+
+    fn sync_folder_inner(&self, folder: &Path, key: &SyncKey, wall_ms: u64, boot: Option<(u64, u64)>) -> Result<SyncReport> {
+        use std::io::Read;
         std::fs::create_dir_all(folder)?;
+        self.sync_schema()?;
         let mut report = SyncReport::default();
+        // Files merged before, by name, length and the 24 random bytes each write starts with.
+        let known: HashSet<String> =
+            self.setting("sync_seen")?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut seen: Vec<String> = Vec::new();
         let mut remote = Vec::new();
         let mut names: Vec<_> = std::fs::read_dir(folder)?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
         names.sort();
         for path in names {
-            if !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(FILE_END)) {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| n.ends_with(FILE_END)) else { continue };
+            // A file that vanished or can't be read right now is tried again next time.
+            let Ok(mut f) = std::fs::File::open(&path) else {
+                report.files_skipped += 1;
+                continue;
+            };
+            let mut head = [0u8; 24];
+            let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+            if f.read_exact(&mut head).is_err() {
+                report.files_skipped += 1;
                 continue;
             }
-            // A file that vanished or can't be read right now is tried again next time.
-            match std::fs::read(&path).ok().map(|bytes| decode_file(key, &bytes)) {
+            let tag = format!("{name}:{len}:{}", hex::encode(head));
+            if known.contains(&tag) {
+                report.files_known += 1;
+                seen.push(tag);
+                continue;
+            }
+            let mut bytes = head.to_vec();
+            match f.read_to_end(&mut bytes).ok().map(|_| decode_file(key, &bytes)) {
                 Some(Ok(state)) => {
                     remote.push(state);
                     report.files_merged += 1;
+                    seen.push(tag);
                 }
                 _ => report.files_skipped += 1,
             }
         }
-        let (local, pulled, state) = self.sync_merge(&remote, now_ms)?;
+        let (local, pulled, state) = self.sync_merge(&remote, wall_ms, boot)?;
+        self.set_setting("sync_seen", &serde_json::to_string(&seen).unwrap_or_default())?;
         report.local_changes = local;
         report.pulled = pulled;
         report.registers = state.regs.len();
 
-        let own = folder.join(self.sync_file_name()?);
-        let digest = state_digest(&state);
-        if !own.exists() || self.setting("sync_written")?.as_deref() != Some(digest.as_str()) {
-            let bytes = encode_file(key, &state);
-            let tmp = own.with_extension("tmp");
-            {
-                use std::io::Write;
-                let mut f = std::fs::File::create(&tmp)?;
-                f.write_all(&bytes)?;
-                f.sync_all()?;
+        // This device's own files: one with its whole state, then small ones with what changed.
+        let base = folder.join(self.sync_file_name()?);
+        let mut small: Vec<String> =
+            self.setting("sync_small")?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let pending: Vec<String> = {
+            let mut stmt = self.db.prepare("SELECT key FROM sync_reg WHERE out = 1")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let write = |path: &Path, state: &State| -> Result<u64> {
+            use std::io::Write;
+            let bytes = encode_file(key, state);
+            let tmp = path.with_extension("tmp");
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, path)?;
+            Ok(bytes.len() as u64)
+        };
+        let whole = !base.exists() || small.len() >= 24 || pending.len() * 8 > state.regs.len().max(512);
+        if whole && (!pending.is_empty() || !base.exists()) {
+            report.wrote_bytes = Some(write(&base, &state)?);
+            report.wrote_whole = true;
+            for name in small.drain(..) {
+                let _ = std::fs::remove_file(folder.join(name));
             }
-            std::fs::rename(&tmp, &own)?;
-            self.set_setting("sync_written", &digest)?;
-            report.wrote_bytes = Some(bytes.len() as u64);
+            self.set_setting("sync_small", "[]")?;
+        } else if !pending.is_empty() {
+            let mut part = State::default();
+            for k in &pending {
+                part.regs.insert(k.clone(), state.regs[k].clone());
+            }
+            let mut b = [0u8; 16];
+            OsRng.fill_bytes(&mut b);
+            let name = format!("{}{FILE_END}", hex::encode(b));
+            // Its name is noted first, so a crash can't leave a file this device doesn't know.
+            small.push(name.clone());
+            self.set_setting("sync_small", &serde_json::to_string(&small).unwrap_or_default())?;
+            report.wrote_bytes = Some(write(&folder.join(name), &part)?);
+        }
+        if !pending.is_empty() {
+            self.db.execute("UPDATE sync_reg SET out = 0 WHERE out = 1", [])?;
         }
         Ok(report)
     }
+
+    /// Settings → Sync now: uses this Profile's `sync_folder` and `sync_key` settings, and
+    /// records the outcome in `sync_last` (`ok|time|taken|sent` or `err|time|why`).
+    pub fn sync_now(&self) -> Result<SyncReport> {
+        let run = || -> std::result::Result<SyncReport, String> {
+            let folder = self.setting("sync_folder").map_err(|e| e.to_string())?.filter(|f| !f.trim().is_empty()).ok_or("Choose a folder first")?;
+            let key = self
+                .setting("sync_key")
+                .map_err(|e| e.to_string())?
+                .and_then(|k| SyncKey::from_text(&k))
+                .ok_or("The key should be 64 letters and digits (0–9, a–f)")?;
+            self.sync_with_folder(Path::new(folder.trim()), &key).map_err(|e| e.to_string())
+        };
+        let out = run();
+        let now = now_millis();
+        let last = match &out {
+            Ok(r) => format!("ok|{now}|{}|{}", r.pulled, r.local_changes),
+            Err(e) => format!("err|{now}|{e}"),
+        };
+        self.set_setting("sync_last", &last)?;
+        out.map_err(crate::Error::Sync)
+    }
+}
+
+/// Which start of the computer this is, and milliseconds since (counting sleep). Linux only
+/// for now; elsewhere the device's clock is used as it is.
+fn boot_time() -> Option<(u64, u64)> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let up = std::fs::read_to_string("/proc/uptime").ok()?;
+    let secs: f64 = up.split_whitespace().next()?.parse().ok()?;
+    let mut h = [0u8; 8];
+    h.copy_from_slice(&<sha2::Sha256 as sha2::Digest>::digest(id.trim().as_bytes())[..8]);
+    Some((u64::from_le_bytes(h) | 1, (secs * 1000.0) as u64))
 }
 
 #[cfg(test)]
@@ -480,6 +671,9 @@ mod tests {
         q("SELECT 'h', m.url, h.chapter_url, h.last_read, h.read_duration FROM history h JOIN manga m ON m.id = h.manga_id
            WHERE h.last_read != 0 ORDER BY 2, 3", &mut out);
         q("SELECT 'k', name, sort, hidden FROM category ORDER BY 2", &mut out);
+        q("SELECT 'e', m.url, e.title, e.author, e.status, e.cover_url FROM manga_edit e JOIN manga m ON m.id = e.manga_id
+           WHERE COALESCE(e.title, e.author, e.artist, e.description, e.genre, e.cover_url) IS NOT NULL OR e.status IS NOT NULL ORDER BY 2", &mut out);
+        q("SELECT 's', source, name, query, filters_json FROM saved_search ORDER BY 2, 3", &mut out);
         q("SELECT 'g', m.url, c.name FROM manga_category mc JOIN manga m ON m.id = mc.manga_id JOIN category c ON c.id = mc.category_id ORDER BY 2, 3", &mut out);
         out
     }
@@ -497,8 +691,10 @@ mod tests {
         a.store.record_progress(ch[0].id, 0, true, 60_000).unwrap();
         a.store.record_progress(ch[1].id, 7, false, 30_000).unwrap();
 
+        a.store.db.execute("INSERT INTO manga_edit (manga_id, title, status) VALUES (?1, 'My own title', 2)", [m]).unwrap();
+        a.store.db.execute("INSERT INTO saved_search (source, name, query, filters_json) VALUES (42, 'Romance', 'love', '[]')", []).unwrap();
         let r = a.store.sync_with_folder(folder.path(), &key).unwrap();
-        assert!(r.local_changes >= 5 && r.wrote_bytes.is_some(), "{r:?}");
+        assert!(r.local_changes >= 5 && r.wrote_whole, "{r:?}");
         // B has never seen this manga: it gets the manga, the chapters touched, the category.
         let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
         assert_eq!((r.files_merged, r.local_changes), (1, 0), "{r:?}");
@@ -508,8 +704,13 @@ mod tests {
         let reached = chb.iter().find(|c| c.url == "/manga/1/ch/1").unwrap();
         assert_eq!((reached.last_page_read, reached.read, reached.name.as_str()), (7, false, "Chapter 1"));
 
+        assert_eq!(b.store.manga(mb).unwrap().unwrap().title, "My own title", "Edit info carried over");
+        b.store.db.execute("DELETE FROM manga_edit", []).unwrap();
+        b.store.db.execute("DELETE FROM saved_search", []).unwrap();
         // B reads on, unbookmarks nothing, removes the category; A marks chapter 0 unread.
         b.store.record_progress(reached.id, 12, false, 5_000).unwrap();
+        let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert!(r.local_changes == 3 && !r.wrote_whole && r.wrote_bytes == Some(4096 + 40), "a few changes are one small file: {r:?}");
         let catb = b.store.categories().unwrap()[0].id;
         b.store.delete_category(catb).unwrap();
         a.store.set_chapters_read(&[ch[0].id], false).unwrap();
@@ -523,9 +724,11 @@ mod tests {
         assert!(!cha.iter().find(|c| c.url == "/manga/1/ch/0").unwrap().read, "unread carried over");
         assert!(a.store.categories().unwrap().is_empty(), "the removal carried over");
 
+        assert_eq!(a.store.manga(m).unwrap().unwrap().title, "Manga 1", "the edit's removal carried over");
         // Nothing changed: a sync reads, writes nothing, changes nothing.
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
         let quiet = a.store.sync_with_folder(folder.path(), &key).unwrap();
-        assert_eq!((quiet.local_changes, quiet.pulled, quiet.wrote_bytes), (0, 0, None));
+        assert_eq!((quiet.local_changes, quiet.pulled, quiet.wrote_bytes, quiet.files_merged), (0, 0, None, 0));
 
         // Removing from the Library carries over too, and the other key sees nothing.
         a.store.set_favorite(m, false).unwrap();
@@ -534,7 +737,8 @@ mod tests {
         assert!(b.store.library().unwrap().iter().all(|e| !e.favorite));
         let c = device();
         let r = c.store.sync_with_folder(folder.path(), &SyncKey::generate()).unwrap();
-        assert_eq!((r.files_merged, r.files_skipped, r.pulled), (0, 2, 0));
+        assert_eq!((r.files_merged, r.pulled), (0, 0));
+        assert!(r.files_skipped >= 2, "{r:?}");
     }
 
     #[test]
@@ -592,7 +796,7 @@ mod tests {
                 let m = lib[rnd(3) as usize];
                 let ch = s.chapters(m).unwrap();
                 let c = ch[rnd(ch.len() as u64) as usize].id;
-                match rnd(12) {
+                match rnd(14) {
                     0 | 1 => s.set_favorite(m, rnd(2) == 0).unwrap(),
                     2 | 3 => s.record_progress(c, rnd(30) as i64, rnd(4) == 0, 1000).unwrap(),
                     4 => s.set_chapters_read(&[c], rnd(2) == 0).unwrap(),
@@ -610,6 +814,20 @@ mod tests {
                         }
                     }
                     8 => s.remove_from_history(m).unwrap(),
+                    9 => {
+                        if rnd(3) == 0 {
+                            s.db.execute("DELETE FROM manga_edit WHERE manga_id = ?1", [m]).unwrap();
+                        } else {
+                            s.db.execute("INSERT OR REPLACE INTO manga_edit (manga_id, title) VALUES (?1, ?2)", params![m, format!("Title {}", rnd(9))]).unwrap();
+                        }
+                    }
+                    10 => {
+                        if rnd(3) == 0 {
+                            s.db.execute("DELETE FROM saved_search", []).unwrap();
+                        } else {
+                            s.db.execute("INSERT OR REPLACE INTO saved_search (source, name, query) VALUES (42, 'Mine', ?1)", [format!("q{}", rnd(9))]).unwrap();
+                        }
+                    }
                     _ => {
                         s.sync_with_folder_at(folder.path(), &key, now).unwrap();
                     }

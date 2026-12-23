@@ -43,6 +43,10 @@ pub struct State {
     pub source_settings: bool,
     pub check_updates: bool,
     pub downloads: (i64, i64),
+    pub sync_folder: String,
+    pub sync_key: String,
+    /// The `sync_last` setting: how the last sync went.
+    pub sync_last: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +79,9 @@ impl State {
             source_settings: include_source_settings(store),
             delete_after_read: store.setting(DELETE_AFTER_READ_KEY).ok().flatten().as_deref() == Some("1"),
             downloads: store.download_totals().unwrap_or_default(),
+            sync_folder: store.setting("sync_folder").ok().flatten().unwrap_or_default(),
+            sync_key: store.setting("sync_key").ok().flatten().unwrap_or_default(),
+            sync_last: store.setting("sync_last").ok().flatten().unwrap_or_default(),
         }
     }
 }
@@ -102,6 +109,12 @@ pub enum Msg {
     RestorePicked(Option<PathBuf>),
     Restored(i64, Result<(RestoreReport, PhoneSettings), String>),
     SourceSettings(bool),
+    SyncFolder(String),
+    SyncKey(String),
+    SyncNewKey,
+    SyncNow,
+    /// Changes taken from other devices, changes sent.
+    Synced(Result<(usize, usize), String>),
     NewPin(String),
     SetPin,
     RemovePin,
@@ -391,6 +404,45 @@ impl App {
             }
             Msg::RestorePicked(None) => {}
             Msg::Restored(..) => {}
+            Msg::SyncFolder(v) => {
+                let _ = s.store.set_setting("sync_folder", &v);
+                state.sync_folder = v;
+            }
+            Msg::SyncKey(v) => {
+                let _ = s.store.set_setting("sync_key", &v);
+                state.sync_key = v;
+            }
+            Msg::SyncNewKey => {
+                state.sync_key = inkreel_core::sync::SyncKey::generate().to_text();
+                let _ = s.store.set_setting("sync_key", &state.sync_key);
+            }
+            Msg::SyncNow => {
+                state.busy = Some("Syncing…");
+                let data = self.data.clone();
+                let profile = s.profile.id;
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let store = ProfileStore::open(&data, profile).map_err(|e| e.to_string())?;
+                            store.sync_now().map(|r| (r.pulled, r.local_changes)).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    |r| Message::Settings(Msg::Synced(r)),
+                );
+            }
+            Msg::Synced(r) => {
+                state.busy = None;
+                state.sync_last = s.store.setting("sync_last").ok().flatten().unwrap_or_default();
+                match r {
+                    Ok((taken, sent)) => {
+                        s.reload_library();
+                        self.toast(format!("Synced: {taken} changes taken, {sent} sent"));
+                    }
+                    Err(e) => self.error(format!("Couldn't sync: {e}")),
+                }
+            }
             Msg::NewPin(v) => state.new_pin = v.chars().filter(char::is_ascii_digit).take(6).collect(),
             Msg::SetPin => match self.profiles.set_pin(s.profile.id, Some(&state.new_pin)) {
                 Ok(()) => {
@@ -667,6 +719,28 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
         .spacing(10),
     );
 
+    let sync = ui::card(
+        column![
+            ui::text("Sync").size(16),
+            ui::muted(
+                "Keeps this Profile in step with Inkreel on your other computers through a folder they share (Syncthing, a network drive, a USB stick). No account and no server. The files are encrypted: only someone with this key can read them, so put the same key on the other computer."
+            ),
+            ui::text_input("Folder, for example /home/you/Sync/inkreel", &state.sync_folder).on_input(|v| Message::Settings(Msg::SyncFolder(v))),
+            row![
+                ui::text_input("Key", &state.sync_key).on_input(|v| Message::Settings(Msg::SyncKey(v))),
+                button(ui::text("New key")).on_press(Message::Settings(Msg::SyncNewKey)).style(ui::secondary),
+            ]
+            .spacing(8),
+            row![
+                button(ui::text("Sync now")).on_press_maybe((!busy).then_some(Message::Settings(Msg::SyncNow))).style(ui::primary),
+                ui::muted(sync_status(&state.sync_last)),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10),
+    );
+
     let pin_row = if s.profile.has_pin {
         row![
             ui::text_input("New PIN", &state.new_pin).secure(true).on_input(|v| Message::Settings(Msg::NewPin(v))).width(160),
@@ -792,6 +866,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             library,
             ui::card(cats),
             backup,
+            sync,
             ui::card(
                 column![
                     ui::text("App updates").size(16),
@@ -811,4 +886,26 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     .id(scroll_id())
     .height(Length::Fill)
     .into()
+}
+
+/// The line beside "Sync now", from the `sync_last` setting.
+fn sync_status(last: &str) -> String {
+    let mut it = last.splitn(3, '|');
+    let (kind, at, rest) = (it.next().unwrap_or(""), it.next().and_then(|t| t.parse::<i64>().ok()), it.next().unwrap_or(""));
+    let Some(at) = at else { return "Not synced yet".into() };
+    let mins = (inkreel_core::now_millis() - at).max(0) / 60_000;
+    let ago = match mins {
+        0 => "just now".to_string(),
+        1 => "a minute ago".to_string(),
+        m if m < 120 => format!("{m} minutes ago"),
+        m if m < 2880 => format!("{} hours ago", m / 60),
+        m => format!("{} days ago", m / 1440),
+    };
+    match kind {
+        "ok" => {
+            let (taken, sent) = rest.split_once('|').unwrap_or(("0", "0"));
+            format!("Last sync {ago}: {taken} changes taken, {sent} sent")
+        }
+        _ => format!("Last sync failed {ago}: {rest}"),
+    }
 }
