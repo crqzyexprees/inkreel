@@ -103,8 +103,14 @@ pub struct BackupManga {
     pub history: Vec<BackupHistory>,
     #[prost(int32, tag = "105")]
     pub update_strategy: i32,
+    /// Sync: when anything about this manga last changed (epoch seconds), and a counter that
+    /// goes up by one on each change. Komikku's merge compares `version`.
+    #[prost(int64, tag = "106")]
+    pub last_modified_at: i64,
     #[prost(int64, optional, tag = "107")]
     pub favorite_modified_at: Option<i64>,
+    #[prost(int64, tag = "109")]
+    pub version: i64,
     #[prost(string, repeated, tag = "108")]
     pub excluded_scanlators: Vec<String>,
     #[prost(string, tag = "110")]
@@ -166,6 +172,11 @@ pub struct BackupChapter {
     pub chapter_number: f32,
     #[prost(int64, tag = "10")]
     pub source_order: i64,
+    /// Sync: as on `BackupManga`.
+    #[prost(int64, tag = "11")]
+    pub last_modified_at: i64,
+    #[prost(int64, tag = "12")]
+    pub version: i64,
     #[prost(bytes = "vec", optional, tag = "13")]
     pub memo: Option<Vec<u8>>,
 }
@@ -183,6 +194,13 @@ pub struct BackupCategory {
     /// Komikku: not shown as a Library tab.
     #[prost(bool, tag = "900")]
     pub hidden: bool,
+    /// Sync (SyncYomi's numbers): counter, an id that survives renames, last change.
+    #[prost(int64, tag = "601")]
+    pub version: i64,
+    #[prost(string, optional, tag = "602")]
+    pub uid: Option<String>,
+    #[prost(int64, tag = "603")]
+    pub last_modified_at: i64,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -488,6 +506,30 @@ impl Backup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_fields_survive_a_round_trip() {
+        let backup = Backup {
+            manga: vec![BackupManga {
+                source: Some(1),
+                url: Some("/x".into()),
+                last_modified_at: 1_797_000_000,
+                version: 7,
+                chapters: vec![BackupChapter { url: Some("/x/1".into()), read: true, last_modified_at: 1_797_000_100, version: 3, ..Default::default() }],
+                ..Default::default()
+            }],
+            categories: vec![BackupCategory { name: Some("Reading".into()), version: 2, uid: Some("u-1".into()), last_modified_at: 5, ..Default::default() }],
+            ..Default::default()
+        };
+        let back = Backup::decode_bytes(&backup.encode_gzip().unwrap()).unwrap();
+        assert_eq!(back.manga[0].version, 7);
+        assert_eq!(back.manga[0].last_modified_at, 1_797_000_000);
+        assert_eq!((back.manga[0].chapters[0].version, back.manga[0].chapters[0].last_modified_at), (3, 1_797_000_100));
+        assert_eq!((back.categories[0].version, back.categories[0].uid.as_deref(), back.categories[0].last_modified_at), (2, Some("u-1"), 5));
+        // The numbers on the wire are the ones Mihon, Komikku and SyncYomi use.
+        let raw = prost::Message::encode_to_vec(&BackupChapter { version: 3, last_modified_at: 9, ..Default::default() });
+        assert_eq!(raw, [11 << 3, 9, 12 << 3, 3]);
+    }
 
     #[test]
     fn saved_searches_are_field_600() {

@@ -36,7 +36,7 @@ fn main() {
     let full = run("Inkreel rule, faults + wrong clocks", Config { rule: Rule::Inkreel, faults: true, wrong_clocks: true, steps: 40 }, first, n, threads);
     let side = n / 10;
     run("Inkreel rule, faults, right clocks", Config { rule: Rule::Inkreel, faults: true, wrong_clocks: false, steps: 40 }, first, side, threads);
-    run("Inkreel rule, no faults, clocks within 2 s", Config { rule: Rule::Inkreel, faults: false, wrong_clocks: false, steps: 40 }, first, side, threads);
+    run("Inkreel rule, no faults, right clocks", Config { rule: Rule::Inkreel, faults: false, wrong_clocks: false, steps: 40 }, first, side, threads);
     run("Komikku tie rule, no faults (comparison)", Config { rule: Rule::KomikkuTie, faults: false, wrong_clocks: false, steps: 40 }, first, side, threads);
     if full.diverged + full.lost + full.accepted_damaged > 0 {
         std::process::exit(1);

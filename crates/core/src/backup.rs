@@ -347,7 +347,7 @@ pub fn create(store: &ProfileStore) -> Result<Backup> {
         for (i, row) in rows.enumerate() {
             let (id, name, flags, hidden) = row?;
             order_of.insert(id, i as i64);
-            backup.categories.push(BackupCategory { name: Some(name), order: i as i64, id, flags, hidden });
+            backup.categories.push(BackupCategory { name: Some(name), order: i as i64, id, flags, hidden, ..Default::default() });
         }
     }
 
@@ -429,6 +429,7 @@ pub fn create(store: &ProfileStore) -> Result<Backup> {
                     chapter_number: r.get::<_, f64>(8)? as f32,
                     source_order: r.get(9)?,
                     memo: r.get(10)?,
+                    ..Default::default()
                 })
             })?
             .collect::<Result<_, _>>()?;

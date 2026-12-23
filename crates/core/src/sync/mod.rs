@@ -9,6 +9,7 @@
 //! * [`encode_file`] / [`decode_file`]: one device's whole state as one encrypted, padded file.
 //! * [`store`]: the same for a real Profile database. [`sim`]: random schedules with faults.
 
+pub mod komikku;
 pub mod sim;
 pub mod store;
 
