@@ -12,11 +12,12 @@
 //! whole file on every change, so this must only run while the Profile's runner is stopped.
 
 use std::{
+    collections::HashSet,
     io::Write,
     path::{Path, PathBuf},
 };
 
-use tachibk::{PrefValue, SourcePreferences};
+use tachibk::{PrefValue, Preference, SourcePreferences};
 
 /// Write the phone's settings for every Source in `prefs` (installed or not), merged over any
 /// settings file already there. Returns how many Sources got settings.
@@ -44,6 +45,68 @@ pub fn write_phone_source_settings(runner_dir: &Path, prefs: &[SourcePreferences
         written += 1;
     }
     Ok(written)
+}
+
+/// Settings in `known` that have another value in the runner's files now, with that value.
+///
+/// The files hold only text, so a setting's type comes from `known`. One that isn't in the file
+/// was never set here; one whose text doesn't fit its type is left alone. The runner may be
+/// running: a file caught half-written doesn't parse, and is skipped.
+pub fn changed_source_settings(runner_dir: &Path, known: &[SourcePreferences]) -> Vec<SourcePreferences> {
+    known
+        .iter()
+        .filter_map(|sp| {
+            let entries = read_entries(runner_dir, sp.source_id()?);
+            let prefs: Vec<Preference> = sp
+                .prefs
+                .iter()
+                .filter_map(|p| {
+                    let value = get_pref(&entries, &p.key, &p.value)?;
+                    (value != p.value).then(|| Preference { key: p.key.clone(), value })
+                })
+                .collect();
+            (!prefs.is_empty()).then(|| SourcePreferences { source_key: sp.source_key.clone(), prefs })
+        })
+        .collect()
+}
+
+/// The settings that were set for a Source here, by key (its defaults aren't in the file).
+pub fn saved_setting_keys(runner_dir: &Path, source_id: i64) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    for (k, _) in read_entries(runner_dir, source_id) {
+        // A string set is saved as `<key>.size`, `<key>.0`, ….
+        if let Some(set) = k.strip_suffix(".size") {
+            keys.insert(set.to_owned());
+        }
+        keys.insert(k);
+    }
+    keys
+}
+
+/// A Source's saved settings; none if there's no file, or it can't be read.
+fn read_entries(runner_dir: &Path, source_id: i64) -> Vec<(String, String)> {
+    let path = source_settings_file(runner_dir, source_id);
+    let Ok(xml) = std::fs::read_to_string(&path) else { return Vec::new() };
+    parse_properties_xml(&xml).unwrap_or_else(|e| {
+        tracing::warn!("couldn't read {}: {e}", path.display());
+        Vec::new()
+    })
+}
+
+/// A setting's value as the same type as `like`, if it's there and fits.
+fn get_pref(entries: &[(String, String)], key: &str, like: &PrefValue) -> Option<PrefValue> {
+    let get = |k: &str| entries.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
+    Some(match like {
+        PrefValue::Int(_) => PrefValue::Int(get(key)?.parse().ok()?),
+        PrefValue::Long(_) => PrefValue::Long(get(key)?.parse().ok()?),
+        PrefValue::Float(_) => PrefValue::Float(get(key)?.parse().ok()?),
+        PrefValue::Bool(_) => PrefValue::Bool(get(key)?.parse().ok()?),
+        PrefValue::String(_) => PrefValue::String(get(key)?.to_owned()),
+        PrefValue::StringSet(_) => {
+            let n: usize = get(&format!("{key}.size"))?.parse().ok()?;
+            PrefValue::StringSet((0..n).map(|i| get(&format!("{key}.{i}")).map(str::to_owned)).collect::<Option<_>>()?)
+        }
+    })
 }
 
 /// Where the runner keeps a Source's settings.
@@ -152,8 +215,6 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use tachibk::Preference;
-
     use super::*;
 
     fn sp(key: &str, prefs: Vec<(&str, PrefValue)>) -> SourcePreferences {
@@ -273,5 +334,61 @@ mod tests {
         assert!(write_phone_source_settings(&dir, &prefs).is_err());
         assert_eq!(std::fs::read_to_string(dir.join("settings/source_1.xml")).unwrap(), "<properties><entry");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_back_what_changed_in_the_type_it_is_known_by() {
+        let dir = tempdir("changed");
+        let set = |items: &[&str]| PrefValue::StringSet(items.iter().map(|s| (*s).into()).collect());
+        let phone = vec![
+            sp(
+                "source_1",
+                vec![
+                    ("lang", set(&["ja"])),
+                    ("cleared", set(&["ja"])),
+                    ("saver", PrefValue::Bool(false)),
+                    ("same", PrefValue::String("x".into())),
+                    ("count", PrefValue::Int(1)),
+                    ("odd", PrefValue::Int(1)),
+                    ("ratio", PrefValue::Float(1.0)),
+                    ("not_here", PrefValue::String("phone".into())),
+                ],
+            ),
+            sp("source_2", vec![("k", PrefValue::Bool(true))]),
+            sp("source_4", vec![("k", PrefValue::Bool(true))]),
+            sp("not-a-source", vec![("k", PrefValue::Bool(true))]),
+        ];
+        std::fs::create_dir_all(dir.join("settings")).unwrap();
+        let entries: Vec<(String, String)> = [
+            ("lang.size", "2"), ("lang.0", "ko"), ("lang.1", "zh"), ("cleared.size", "0"), ("cleared.0", "ja"), ("saver", "true"), ("same", "x"),
+            ("count", "7"), ("odd", "not a number"), ("ratio", "0.5"), ("unknown", "nobody knows its type"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .to_vec();
+        std::fs::write(source_settings_file(&dir, 1), properties_xml(&entries)).unwrap();
+        std::fs::write(source_settings_file(&dir, 2), "<properties><entry").unwrap();
+        assert_eq!(
+            changed_source_settings(&dir, &phone),
+            vec![sp(
+                "source_1",
+                vec![
+                    ("lang", set(&["ko", "zh"])),
+                    ("cleared", set(&[])),
+                    ("saver", PrefValue::Bool(true)),
+                    ("count", PrefValue::Int(7)),
+                    ("ratio", PrefValue::Float(0.5)),
+                ]
+            )]
+        );
+        // The phone's own settings, written and read back, are no change.
+        let same = tempdir("changed-same");
+        write_phone_source_settings(&same, &phone).unwrap();
+        assert!(changed_source_settings(&same, &phone).is_empty());
+
+        let keys = saved_setting_keys(&dir, 1);
+        assert!(["lang", "cleared", "saver", "unknown"].iter().all(|k| keys.contains(*k)));
+        assert!(!keys.contains("not_here") && saved_setting_keys(&dir, 2).is_empty() && saved_setting_keys(&dir, 9).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&same);
     }
 }

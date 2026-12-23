@@ -9,10 +9,44 @@ use prost::Message;
 use rusqlite::{OptionalExtension, params};
 use tachibk::{
     Backup, BackupCategory, BackupChapter, BackupExtensionRepo, BackupHistory, BackupManga, BackupSavedSearch,
-    BackupSource, BackupTracking,
+    BackupSource, BackupTracking, SourcePreferences,
 };
 
 use crate::{CustomCover, MangaEdit, Result, library::ProfileStore};
+
+impl ProfileStore {
+    /// The Source settings the next Backup will carry: the phone's, with those changed here.
+    pub fn source_prefs(&self) -> Result<Vec<SourcePreferences>> {
+        let mut stmt = self.db.prepare("SELECT raw FROM mihon_pref WHERE kind = 'source' ORDER BY key")?;
+        let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows.iter().filter_map(|raw| SourcePreferences::decode_raw(raw).ok()).collect())
+    }
+
+    /// Put these settings over the ones kept, one by one; settings not named here stay.
+    pub fn merge_source_prefs(&self, prefs: &[SourcePreferences]) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for new in prefs.iter().filter(|p| !p.prefs.is_empty()) {
+            let kept: Option<Vec<u8>> = tx
+                .query_row("SELECT raw FROM mihon_pref WHERE kind = 'source' AND key = ?1", [&new.source_key], |r| r.get(0))
+                .optional()?;
+            let mut all = kept
+                .and_then(|raw| SourcePreferences::decode_raw(&raw).ok())
+                .unwrap_or_else(|| SourcePreferences { source_key: new.source_key.clone(), prefs: Vec::new() });
+            for p in &new.prefs {
+                match all.prefs.iter_mut().find(|k| k.key == p.key) {
+                    Some(k) => k.value = p.value.clone(),
+                    None => all.prefs.push(p.clone()),
+                }
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO mihon_pref (kind, key, raw) VALUES ('source', ?1, ?2)",
+                params![new.source_key, all.encode_raw()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct RestoreReport {
@@ -723,5 +757,32 @@ mod tests {
         let mut got: Vec<_> = to.categories().unwrap().into_iter().map(|c| (c.name, c.hidden)).collect();
         got.sort();
         assert_eq!(got, [("Mine".to_owned(), false), ("Reading".to_owned(), false), ("Shelf".to_owned(), true)]);
+    }
+
+    #[test]
+    fn source_settings_changed_here_go_over_the_phones() {
+        use tachibk::{PrefValue, Preference, SourcePreferences};
+        let sp = |source: &str, prefs: &[(&str, PrefValue)]| SourcePreferences {
+            source_key: source.into(),
+            prefs: prefs.iter().map(|(k, v)| Preference { key: (*k).into(), value: v.clone() }).collect(),
+        };
+        let text = |v: &str| PrefValue::String(v.into());
+        let (_d, _p, store) = store();
+        let phone = Backup {
+            source_preferences: vec![sp("source_1", &[("lang", text("en")), ("saver", PrefValue::Bool(true))]).encode_raw()],
+            ..Default::default()
+        };
+        restore(&store, &phone).unwrap();
+        store.merge_source_prefs(&[sp("source_1", &[("lang", text("ko")), ("new", text("x"))]), sp("source_2", &[("q", text("hd"))])]).unwrap();
+        store.merge_source_prefs(&[sp("source_3", &[])]).unwrap();
+        let want = vec![
+            sp("source_1", &[("lang", text("ko")), ("saver", PrefValue::Bool(true)), ("new", text("x"))]),
+            sp("source_2", &[("q", text("hd"))]),
+        ];
+        assert_eq!(store.source_prefs().unwrap(), want);
+        assert_eq!(create(&store).unwrap().decoded_source_preferences(), want);
+        // A Restore alone (settings left out) keeps what's here.
+        restore(&store, &phone).unwrap();
+        assert_eq!(store.source_prefs().unwrap(), want);
     }
 }

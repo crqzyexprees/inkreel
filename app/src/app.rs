@@ -76,6 +76,9 @@ pub struct Session {
     pub update: UpdateState,
     /// Extension Repos found in a restored Backup, waiting for the person to confirm each.
     pub pending_repos: Vec<tachibk::BackupExtensionRepo>,
+    /// After a Restore: the Extensions its Library needs, to install with one click.
+    pub install_offer: Option<crate::install_all::Offer>,
+    pub installing: Option<crate::install_all::Installing>,
     pub extension_updates: usize,
     pub downloads: crate::downloads::Queue,
     /// Icon URLs by key, for Sources and Extensions seen so far.
@@ -214,6 +217,8 @@ pub enum Message {
     WantCover(CoverKey),
     CoverLoaded(CoverKey, u64, Result<Handle, String>),
     AcceptRepo(bool),
+    InstallAll(crate::install_all::Msg),
+    PhoneSettingsUsed(Box<settings::PhoneSettingsUsed>),
     RepoAdded(Result<(), String>),
     DeleteProfile(i64),
     AppUpdate(Result<Option<crate::app_update::Available>, String>),
@@ -260,6 +265,8 @@ impl Message {
             Message::WantCover(_) => "WantCover",
             Message::CoverLoaded(..) => "CoverLoaded",
             Message::AcceptRepo(_) => "AcceptRepo",
+            Message::InstallAll(_) => "InstallAll",
+            Message::PhoneSettingsUsed(_) => "PhoneSettingsUsed",
             Message::RepoAdded(_) => "RepoAdded",
             Message::DeleteProfile(_) => "DeleteProfile",
             Message::AppUpdate(_) => "AppUpdate",
@@ -474,6 +481,8 @@ impl App {
             sources: Vec::new(),
             update: UpdateState::default(),
             pending_repos: Vec::new(),
+            install_offer: None,
+            installing: None,
             extension_updates: 0,
             icon_urls: HashMap::new(),
             source_lang: String::new(),
@@ -609,7 +618,7 @@ impl App {
                             let _ = s.store.set_source_name(src.id, &src.display_name);
                         }
                         s.set_sources(sources);
-                        let mut tasks = vec![self.sync_repos_to_runner()];
+                        let mut tasks = vec![self.sync_repos_to_runner(), self.check_install_offer()];
                         // A Library Update runs every time the app opens (in the background).
                         if !self.session.as_ref().is_some_and(|s| s.update.ran_this_launch) {
                             tasks.push(self.start_library_update());
@@ -643,7 +652,7 @@ impl App {
                 }
                 let repo = s.pending_repos.remove(0);
                 if !accept {
-                    return Task::none();
+                    return self.check_install_offer();
                 }
                 if let Err(e) = s.store.add_extension_repo(&repo) {
                     self.error(e.to_string());
@@ -664,7 +673,7 @@ impl App {
                     Ok(()) => self.toast("Extension Repo added"),
                     Err(e) => self.error(format!("Couldn't add the Repo: {e}")),
                 }
-                Task::none()
+                self.check_install_offer()
             }
             Message::Autopilot(msg) => self.update_autopilot(msg),
             Message::Download(msg) => self.update_downloads(msg),
@@ -710,6 +719,8 @@ impl App {
                 Task::none()
             }
             Message::Extensions(msg) => self.update_extensions(msg),
+            Message::InstallAll(msg) => self.update_install_all(msg),
+            Message::PhoneSettingsUsed(done) => self.phone_settings_used(*done),
             Message::Settings(msg) => self.update_settings(msg),
             Message::Local(msg) => self.update_local(msg),
             Message::Update(msg) => self.update_library_update(msg),
@@ -1045,7 +1056,7 @@ impl App {
         let body: Element<'_, Message> =
             stack![container(body).padding(iced::Padding { top: (1.0 - p) * 14.0, ..Default::default() }), veil].into();
         let content: Element<'_, Message> = match (&self.session, self.current_tab()) {
-            (Some(s), Some(tab)) => column![self.nav_bar(s, tab), self.app_update_banner(), repo_prompt(s), body].into(),
+            (Some(s), Some(tab)) => column![self.nav_bar(s, tab), self.app_update_banner(), repo_prompt(s), crate::install_all::bar(s), body].into(),
             _ => body,
         };
         self.with_toast(content)
@@ -1255,15 +1266,18 @@ impl App {
     }
 }
 
+/// Said before any Repo is added, wherever it comes from.
+pub const REPO_WARNING: &str = "Extensions are code from the internet; only add Repos you trust.";
+
 fn repo_prompt(s: &Session) -> Element<'_, Message> {
     let Some(repo) = s.pending_repos.first() else { return space().height(0).into() };
     let name = repo.name.clone().unwrap_or_default();
     let url = repo.index_url.clone().unwrap_or_default();
-    container(
+    crate::install_all::prompt_bar(
         row![
             column![
                 ui::text(format!("Add the Extension Repo \"{name}\" from your Backup?")).size(15),
-                ui::muted(format!("{url} — Extensions are code from the internet; only add Repos you trust.")),
+                ui::muted(format!("{url}: {REPO_WARNING}")),
             ]
             .spacing(2)
             .width(Length::Fill),
@@ -1273,12 +1287,6 @@ fn repo_prompt(s: &Session) -> Element<'_, Message> {
         .spacing(10)
         .align_y(Alignment::Center),
     )
-    .padding([10, 16])
-    .style(|theme: &Theme| container::Style {
-        background: Some(theme.extended_palette().primary.weak.color.scale_alpha(0.25).into()),
-        ..Default::default()
-    })
-    .into()
 }
 
 impl Session {
@@ -1316,6 +1324,9 @@ impl Session {
         self.remember_icons(sources.iter().map(|x| x.icon_url.as_str()));
         self.sources = sources;
         self.library_text.take();
+        if self.install_offer.as_mut().is_some_and(|o| !o.still_needed(&self.sources)) {
+            self.install_offer = None;
+        }
     }
 
     pub fn remember_icons<'u>(&mut self, urls: impl IntoIterator<Item = &'u str>) {

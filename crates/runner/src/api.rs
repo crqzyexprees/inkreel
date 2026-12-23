@@ -515,7 +515,7 @@ fn long_string<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<i64, D::E
 fn clean_error(msg: &str) -> String {
     let msg = msg.trim();
     let msg = msg.rsplit_once("Exception: ").map(|(_, m)| m).unwrap_or(msg);
-    msg.chars().take(300).collect()
+    msg.lines().next().unwrap_or_default().chars().take(300).collect()
 }
 
 #[cfg(test)]
@@ -583,6 +583,8 @@ mod tests {
     #[test]
     fn cleans_java_errors() {
         assert_eq!(clean_error("java.lang.Exception: HTTP error 404"), "HTTP error 404");
+        let trace = "java.io.IOException: Failed\n\tat a.b(C.java:1)\nCaused by: java.net.UnknownHostException: no such host\n\tat d.e(F.java:2)";
+        assert_eq!(clean_error(trace), "no such host", "the cause, without the stack trace");
     }
 }
 

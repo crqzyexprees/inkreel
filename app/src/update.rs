@@ -49,6 +49,15 @@ pub struct UpdateState {
 }
 
 impl UpdateState {
+    /// Stop a running update without a word (its caller starts it again). True if there was one.
+    pub fn interrupt(&mut self) -> bool {
+        if let Some(h) = self.handle.take() {
+            h.abort();
+        }
+        self.queued.clear();
+        self.progress.take().is_some()
+    }
+
     pub fn interval_hours(store: &ProfileStore) -> u32 {
         store.setting(INTERVAL_KEY).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0)
     }

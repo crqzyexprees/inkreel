@@ -6,6 +6,7 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tachibk::PrefValue;
 
 use crate::{
     Result,
@@ -49,6 +50,16 @@ pub enum PrefChange {
 }
 
 impl SourcePreference {
+    /// Its value as Android stores it, for a Backup.
+    pub fn phone_value(&self) -> Option<PrefValue> {
+        Some(match &self.kind {
+            PrefKind::Switch(v) | PrefKind::CheckBox(v) => PrefValue::Bool(*v),
+            PrefKind::Text { value, .. } => PrefValue::String(value.clone()),
+            PrefKind::List { value, .. } => PrefValue::String(value.clone()?),
+            PrefKind::MultiSelect { value, .. } => PrefValue::StringSet(value.clone()),
+        })
+    }
+
     /// The summary as Android shows it: a list's `%s` becomes the chosen entry.
     pub fn summary_text(&self) -> Option<String> {
         let s = self.summary.as_deref()?.trim();

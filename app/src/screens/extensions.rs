@@ -10,7 +10,8 @@ use iced::{
 use inkreel_runner::Extension;
 
 use crate::{
-    app::{App, Message, Screen},
+    app::{App, Message, REPO_WARNING, Screen},
+    install_all::{self, Need, SourcePkgs, needed},
     screens::{
         browse::{self, LangChoice, lang_choices, lang_matches, lang_name, source_icon},
         source_settings,
@@ -26,8 +27,9 @@ pub struct State {
     pub filter: String,
     pub busy: HashSet<String>,
     pub repo_input: String,
-    /// Source id → (package, Extension name), read from the Repos' indexes.
-    pub source_pkgs: std::collections::HashMap<i64, (String, String)>,
+    /// "Add this Repo?" is showing for the address typed.
+    pub asking_repo: bool,
+    pub source_pkgs: SourcePkgs,
 }
 
 #[derive(Clone, Debug)]
@@ -43,7 +45,9 @@ pub enum Msg {
     Lang(LangChoice),
     ShowNsfw(bool),
     RepoInput(String),
+    /// Ask about the address typed, then add it (or not).
     AddRepo,
+    ConfirmRepo(bool),
     RepoAdded(String, Result<(), String>),
     RemoveRepo(String),
     UpdatesCounted(Result<usize, String>),
@@ -137,7 +141,7 @@ impl App {
                     Err(e) => state.error = Some(e),
                 }
             }
-            Msg::Install(pkg) | Msg::Update(pkg) | Msg::Uninstall(pkg) if state.busy.contains(&pkg) => {}
+            Msg::Install(pkg) | Msg::Update(pkg) | Msg::Uninstall(pkg) if is_busy(state, s, &pkg) => {}
             Msg::Install(pkg) => return change(state, runner, vec![pkg], Action::Install),
             Msg::Uninstall(pkg) => return change(state, runner, vec![pkg], Action::Uninstall),
             Msg::Update(pkg) => return change(state, runner, vec![pkg], Action::Update),
@@ -158,8 +162,14 @@ impl App {
                 let _ = s.store.set_setting(browse::NSFW_KEY, if on { "1" } else { "0" });
                 s.show_nsfw = on;
             }
-            Msg::RepoInput(v) => state.repo_input = v,
-            Msg::AddRepo => {
+            Msg::RepoInput(v) => {
+                state.repo_input = v;
+                state.asking_repo = false;
+            }
+            Msg::AddRepo => state.asking_repo = !state.repo_input.trim().is_empty(),
+            Msg::ConfirmRepo(false) => state.asking_repo = false,
+            Msg::ConfirmRepo(true) => {
+                state.asking_repo = false;
                 let url = state.repo_input.trim().to_owned();
                 if url.is_empty() {
                     return Task::none();
@@ -192,18 +202,13 @@ impl App {
             }
             Msg::UpdatesCounted(_) | Msg::Settings(_) => {}
             Msg::RepoIndex(Ok(list)) => {
-                state.source_pkgs = list
-                    .into_iter()
-                    .flat_map(|e| e.source_ids.into_iter().map(move |id| (id, (e.pkg.clone(), e.name.clone()))))
-                    .collect();
+                state.source_pkgs = install_all::source_pkgs(list);
             }
             Msg::RepoIndex(Err(_)) => {}
             Msg::InstallNeeded => {
-                let (needed, _) = needed(state, s);
-                let pkgs: Vec<String> = needed.into_iter().map(|n| n.0).filter(|p| !state.busy.contains(p)).collect();
-                if !pkgs.is_empty() {
-                    return change(state, runner, pkgs, Action::Install);
-                }
+                let (mut need, _) = needed(&state.source_pkgs, &s.sources, &s.library, &[]);
+                need.retain(|n| !state.busy.contains(&n.pkg));
+                return self.install_all(need);
             }
         }
         Task::none()
@@ -261,23 +266,6 @@ fn repo_name(url: &str) -> String {
         .unwrap_or_else(|| url.to_owned())
 }
 
-/// Extensions the Library needs but this Profile hasn't installed: (pkg, name, manga count),
-/// plus how many Library manga use Sources that none of the Repos provide.
-fn needed(state: &State, s: &crate::app::Session) -> (Vec<(String, String, usize)>, usize) {
-    let installed: HashSet<i64> = s.sources.iter().map(|x| x.id).collect();
-    let mut by_pkg: std::collections::BTreeMap<String, (String, usize)> = Default::default();
-    let mut unknown = 0;
-    for m in s.library.iter().filter(|m| !installed.contains(&m.source)) {
-        match state.source_pkgs.get(&m.source) {
-            Some((pkg, name)) => by_pkg.entry(pkg.clone()).or_insert((name.clone(), 0)).1 += 1,
-            None => unknown += 1,
-        }
-    }
-    let mut v: Vec<_> = by_pkg.into_iter().map(|(pkg, (name, n))| (pkg, name, n)).collect();
-    v.sort_by(|a, b| b.2.cmp(&a.2));
-    (v, unknown)
-}
-
 pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Message> {
     let repos = s.store.extension_repos().unwrap_or_default();
     let mut repo_col = column![ui::section_title("Extension Repos")].spacing(8);
@@ -295,15 +283,25 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             .align_y(Alignment::Center),
         );
     }
-    repo_col = repo_col.push(
+    repo_col = repo_col.push(if state.asking_repo {
+        row![
+            column![ui::text(format!("Add the Extension Repo {}?", state.repo_input.trim())).size(15), ui::muted(REPO_WARNING)]
+                .spacing(2)
+                .width(Length::Fill),
+            button(ui::text("Add")).on_press(Message::Extensions(Msg::ConfirmRepo(true))).style(ui::primary),
+            button(ui::text("Cancel")).on_press(Message::Extensions(Msg::ConfirmRepo(false))).style(ui::secondary),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+    } else {
         row![
             ui::text_input("Repo URL (ends in index.pb or index.min.json)", &state.repo_input)
                 .on_input(|v| Message::Extensions(Msg::RepoInput(v)))
                 .on_submit(Message::Extensions(Msg::AddRepo)),
             button(ui::text("Add Repo")).on_press(Message::Extensions(Msg::AddRepo)).style(ui::secondary),
         ]
-        .spacing(8),
-    );
+        .spacing(8)
+    });
 
     let updates = state.extensions.iter().filter(|e| e.is_installed && e.has_update).count();
     let choices = lang_choices(state.extensions.iter().map(|e| e.lang.as_str()));
@@ -363,23 +361,23 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     }
 
     let mut page = column![toolbar].spacing(16);
-    let (need, unknown) = needed(state, s);
+    let (need, unknown) = needed(&state.source_pkgs, &s.sources, &s.library, &[]);
     if !need.is_empty() || (unknown > 0 && !state.source_pkgs.is_empty()) {
-        let total: usize = need.iter().map(|n| n.2).sum();
+        let total: usize = need.iter().map(|n| n.manga).sum();
         let mut card = column![
             row![
                 ui::text(format!("Your Library needs {} Extension{}", need.len(), if need.len() == 1 { "" } else { "s" })).size(16),
                 space().width(Length::Fill),
                 button(ui::text("Install all").size(14))
-                    .on_press_maybe((!need.is_empty()).then_some(Message::Extensions(Msg::InstallNeeded)))
+                    .on_press_maybe((!need.is_empty() && s.installing.is_none()).then_some(Message::Extensions(Msg::InstallNeeded)))
                     .style(ui::primary),
             ]
             .align_y(Alignment::Center),
             ui::muted(format!("{total} manga in your Library can't be read or updated until their Extension is installed.")),
         ]
         .spacing(8);
-        for (pkg, name, n) in need {
-            let busy = state.busy.contains(&pkg);
+        for Need { pkg, name, manga: n } in need {
+            let busy = is_busy(state, s, &pkg);
             card = card.push(
                 row![
                     ui::text(name).size(14).width(Length::Fill),
@@ -408,8 +406,13 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     scrollable(page.padding(20)).height(Length::Fill).into()
 }
 
+/// Being installed, updated or removed.
+fn is_busy(state: &State, s: &crate::app::Session, pkg: &str) -> bool {
+    state.busy.contains(pkg) || s.installing.as_ref().is_some_and(|i| i.includes(pkg))
+}
+
 fn ext_row<'a>(state: &'a State, s: &'a crate::app::Session, e: &'a Extension) -> Element<'a, Message> {
-    let busy = state.busy.contains(&e.pkg_name);
+    let busy = is_busy(state, s, &e.pkg_name);
     let pkg = e.pkg_name.clone();
     let actions: Element<'a, Message> = if busy {
         ui::muted("Working…").into()

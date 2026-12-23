@@ -70,6 +70,10 @@ impl PhoneSettings {
         Self { prefs, names }
     }
 
+    pub fn source_ids(&self) -> Vec<i64> {
+        self.prefs.iter().filter_map(SourcePreferences::source_id).collect()
+    }
+
     /// Sources with settings.
     pub fn count(&self) -> usize {
         self.prefs.len()
@@ -309,10 +313,10 @@ impl App {
                 }
                 let id = *id;
                 if !yes {
-                    let report = report.clone();
+                    let (report, sources) = (report.clone(), phone.source_ids());
                     let Ok(profile) = self.profiles.get(id) else { return Task::none() };
                     let summary = restore_summary(&report);
-                    return self.open_restored(profile, &report, summary);
+                    return self.open_restored(profile, &report, sources, summary);
                 }
                 *busy = true;
                 let prefs = phone.prefs.clone();
@@ -333,22 +337,22 @@ impl App {
                 )
             }
             Msg::PhoneSettingsWritten(id, result) => {
-                let State::PhoneSettings { id: asked, report, .. } = state else { return Task::none() };
+                let State::PhoneSettings { id: asked, report, phone, .. } = state else { return Task::none() };
                 if *asked != id {
                     return Task::none();
                 }
-                let report = report.clone();
+                let (report, used) = (report.clone(), phone.source_ids());
                 let Ok(profile) = self.profiles.get(id) else { return Task::none() };
                 let summary = restore_summary(&report);
                 match result {
                     Ok(n) => {
                         tracing::info!("phone source settings written for {n} Sources");
                         let sources = if n == 1 { "1 Source".to_owned() } else { format!("{n} Sources") };
-                        self.open_restored(profile, &report, format!("{summary}. Phone settings copied for {sources}"))
+                        self.open_restored(profile, &report, used, format!("{summary}. Phone settings copied for {sources}"))
                     }
                     Err(e) => {
                         tracing::warn!("couldn't write the phone's Source settings: {e}");
-                        let task = self.open_restored(profile, &report, summary);
+                        let task = self.open_restored(profile, &report, used, summary);
                         self.error(format!(
                             "Your Library is restored, but your phone's source settings couldn't be copied ({e}). Sources use Inkreel's defaults."
                         ));
@@ -366,7 +370,7 @@ impl App {
                     }
                     Ok((report, _)) => {
                         let summary = restore_summary(&report);
-                        self.open_restored(profile, &report, summary)
+                        self.open_restored(profile, &report, Vec::new(), summary)
                     }
                     Err(e) => {
                         // Keep the (empty) Profile; the person can restore again from Settings.
@@ -381,11 +385,13 @@ impl App {
         }
     }
 
-    /// Open a Profile just created from a Backup, with the Repos it suggests and a summary toast.
-    fn open_restored(&mut self, profile: Profile, report: &RestoreReport, summary: String) -> Task<Message> {
+    /// Open a Profile just created from a Backup, with the Repos it suggests, the offer to install
+    /// its Extensions (`sources`: those the Backup has settings for) and a summary toast.
+    fn open_restored(&mut self, profile: Profile, report: &RestoreReport, sources: Vec<i64>, summary: String) -> Task<Message> {
         let task = self.enter_profile(profile);
         if let Some(s) = &mut self.session {
             s.pending_repos = report.new_repos.clone();
+            s.install_offer = Some(crate::install_all::Offer::new(sources));
         }
         self.toast(summary);
         task

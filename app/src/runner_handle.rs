@@ -77,6 +77,16 @@ impl RunnerHandle {
         }
     }
 
+    /// Run `f` with the runner stopped, and nothing able to start it meanwhile (for its settings
+    /// files: it reads them once, and rewrites them whole).
+    pub async fn while_stopped<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+        let mut guard = self.inner.lock().await;
+        if let Some(runner) = guard.take() {
+            runner.stop().await;
+        }
+        tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())
+    }
+
     pub async fn stop(&self) {
         if let Some(runner) = self.inner.lock().await.take() {
             runner.stop().await;

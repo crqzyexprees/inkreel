@@ -143,6 +143,8 @@ enum Wait {
     Opened,
     /// No Library Update running.
     Checks,
+    Offer,
+    Installed,
 }
 
 impl Autopilot {
@@ -287,6 +289,8 @@ impl App {
                         || self.session.is_some()
                 }
                 Wait::Opened => self.session.is_some(),
+                Wait::Offer => self.session.as_ref().is_some_and(|s| s.install_offer.as_ref().is_none_or(|o| o.ready())),
+                Wait::Installed => self.session.as_ref().is_some_and(|s| s.installing.is_none()),
                 Wait::Checks => self.session.as_ref().is_some_and(|s| s.update.progress.is_none()),
                 Wait::Restored =>!matches!(&self.screen, Screen::Settings(st) if st.busy.is_some()),
             };
@@ -340,6 +344,8 @@ impl App {
                     "novel" => Wait::Novel,
                     "question" => Wait::Question,
                     "checks" => Wait::Checks,
+                    "offer" => Wait::Offer,
+                    "installed" => Wait::Installed,
                     _ => Wait::Pages,
                 });
                 Task::none()
@@ -417,8 +423,7 @@ impl App {
             // `backup <file>`: Settings → Create Backup, without the file dialog.
             "backup" => {
                 let saved = self.session.as_ref().map(|s| {
-                    let bytes = inkreel_core::backup::create(&s.store).map_err(|e| e.to_string())?;
-                    let bytes = bytes.encode_gzip().map_err(|e| e.to_string())?;
+                    let bytes = crate::screens::settings::backup_bytes(&s.store)?;
                     std::fs::write(&arg, bytes).map_err(|e| e.to_string())
                 });
                 match saved {
@@ -637,12 +642,22 @@ impl App {
                 }
                 self.start_library_update()
             }
-            "add-repo" => {
+            // `ask-repo <url>` stops at the question; `add-repo <url>` answers it too.
+            "add-repo" | "ask-repo" => {
                 if let Screen::Extensions(state) = &mut self.screen {
                     state.repo_input = arg;
                 }
-                self.update_extensions(extensions::Msg::AddRepo)
+                let _ = self.update_extensions(extensions::Msg::AddRepo);
+                if cmd == "ask-repo" { Task::none() } else { self.update_extensions(extensions::Msg::ConfirmRepo(true)) }
             }
+            // The bar after a Restore: `waitfor offer`, then `install-all yes|no|stop`
+            // (`waitfor installed`). `include-settings on|off`: the tick box under Backups.
+            "install-all" => self.update_install_all(match arg.as_str() {
+                "stop" => crate::install_all::Msg::Stop,
+                "no" => crate::install_all::Msg::Later,
+                _ => crate::install_all::Msg::Install,
+            }),
+            "include-settings" => self.update_settings(crate::screens::settings::Msg::SourceSettings(arg == "on")),
             "install" => {
                 let pkg = match &self.screen {
                     Screen::Extensions(state) => state.extensions.iter().find(|e| e.name == arg).map(|e| e.pkg_name.clone()),

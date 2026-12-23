@@ -14,7 +14,7 @@ mod saved_filters;
 mod source_config;
 
 pub use api::*;
-pub use phone_settings::{source_settings_file, write_phone_source_settings};
+pub use phone_settings::{changed_source_settings, saved_setting_keys, source_settings_file, write_phone_source_settings};
 pub use process::{Runner, RunnerConfig};
 pub use repo::{RepoExtension, repo_extensions};
 pub use runtime::{Runtime, SUWAYOMI_VERSION};

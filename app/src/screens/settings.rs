@@ -10,10 +10,10 @@ use iced::{
 use inkreel_core::{ProfileStore, backup::RestoreReport};
 
 use crate::{
-    app::{App, Message, Screen},
+    app::{App, Message, RunnerState, Screen},
     mode::ReadingMode,
     downloads::DELETE_AFTER_READ_KEY,
-    screens::{profiles::restore_summary, reader::DEFAULT_MODE_KEY},
+    screens::{profiles::{PhoneSettings, restore_summary}, reader::DEFAULT_MODE_KEY},
     ui,
     update::{INTERVAL_CHOICES, INTERVAL_KEY, UpdateState},
 };
@@ -39,6 +39,8 @@ pub struct State {
     pub confirming_delete: bool,
     pub busy: Option<&'static str>,
     pub delete_after_read: bool,
+    /// Backups carry Source settings, out and in.
+    pub source_settings: bool,
     pub check_updates: bool,
     pub downloads: (i64, i64),
 }
@@ -70,6 +72,7 @@ impl State {
             confirming_delete: false,
             busy: None,
             check_updates: store.setting(crate::app_update::CHECK_KEY).ok().flatten().as_deref() != Some("0"),
+            source_settings: include_source_settings(store),
             delete_after_read: store.setting(DELETE_AFTER_READ_KEY).ok().flatten().as_deref() == Some("1"),
             downloads: store.download_totals().unwrap_or_default(),
         }
@@ -97,7 +100,8 @@ pub enum Msg {
     BackupSaved(Result<Option<PathBuf>, String>),
     RestoreBackup,
     RestorePicked(Option<PathBuf>),
-    Restored(Result<RestoreReport, String>),
+    Restored(i64, Result<(RestoreReport, PhoneSettings), String>),
+    SourceSettings(bool),
     NewPin(String),
     SetPin,
     RemovePin,
@@ -116,8 +120,123 @@ pub enum Msg {
     CancelDelete,
 }
 
+/// Profile setting: whether Backups carry Source settings, out and in ("0" = no).
+const SOURCE_SETTINGS_KEY: &str = "backup_source_settings";
+
+fn include_source_settings(store: &ProfileStore) -> bool {
+    store.setting(SOURCE_SETTINGS_KEY).ok().flatten().as_deref() != Some("0")
+}
+
+/// A Backup of this Profile, with the Source settings as they are here now (unless left out).
+pub fn backup_bytes(store: &ProfileStore) -> Result<Vec<u8>, String> {
+    let with_settings = include_source_settings(store);
+    if with_settings {
+        let known = store.source_prefs().map_err(|e| e.to_string())?;
+        let changed = inkreel_runner::changed_source_settings(&store.runner_dir(), &known);
+        store.merge_source_prefs(&changed).map_err(|e| e.to_string())?;
+    }
+    let mut backup = inkreel_core::backup::create(store).map_err(|e| e.to_string())?;
+    if !with_settings {
+        backup.source_preferences.clear();
+    }
+    backup.encode_gzip().map_err(|e| e.to_string())
+}
+
+/// The outcome of using a Backup's Source settings in the open Profile.
+#[derive(Clone, Debug)]
+pub struct PhoneSettingsUsed {
+    profile: i64,
+    summary: String,
+    written: Result<usize, String>,
+    sources: Result<Vec<inkreel_runner::SourceInfo>, String>,
+    resume_downloads: bool,
+    resume_update: bool,
+}
+
 impl App {
+    /// A Restore into the open Profile is done; the person may be on another screen by now.
+    fn restored(&mut self, profile: i64, result: Result<(RestoreReport, PhoneSettings), String>) -> Task<Message> {
+        let Some(s) = self.session.as_mut().filter(|s| s.profile.id == profile) else { return Task::none() };
+        if let Screen::Settings(state) = &mut self.screen {
+            state.busy = None;
+        }
+        let (report, phone) = match result {
+            Ok(r) => r,
+            Err(e) => {
+                self.error(format!("Couldn't restore that Backup: {e}"));
+                return Task::none();
+            }
+        };
+        // Restored twice before answering: still one question for each.
+        for repo in &report.new_repos {
+            if !s.pending_repos.iter().any(|r| r.index_url == repo.index_url) {
+                s.pending_repos.push(repo.clone());
+            }
+        }
+        s.install_offer = Some(crate::install_all::Offer::new(phone.source_ids()));
+        s.reload_library();
+        // The Backup may have brought covers picked on the phone.
+        s.covers.retain(|k, _| !matches!(k, crate::app::CoverKey::Manga(_)));
+        let summary = restore_summary(&report);
+        if phone.count() > 0 && include_source_settings(&s.store) {
+            return self.use_phone_settings(phone, summary);
+        }
+        self.toast(summary);
+        self.check_install_offer()
+    }
+
+    /// Put the phone's Source settings over the open Profile's. The runner has to be stopped for
+    /// it, so what it was doing steps aside and carries on afterwards.
+    fn use_phone_settings(&mut self, phone: PhoneSettings, summary: String) -> Task<Message> {
+        let Some(s) = &mut self.session else { return Task::none() };
+        let resume_downloads = !s.downloads.paused;
+        s.downloads.pause();
+        let resume_update = s.update.interrupt();
+        s.runner_state = RunnerState::Starting;
+        let (runner, data, profile) = (s.runner.clone(), self.data.clone(), s.profile.id);
+        Task::perform(
+            async move {
+                let written = runner
+                    .while_stopped(move || {
+                        let store = ProfileStore::open(&data, profile).map_err(|e| e.to_string())?;
+                        let n = inkreel_runner::write_phone_source_settings(&store.runner_dir(), &phone.prefs).map_err(|e| e.to_string())?;
+                        store.merge_source_prefs(&phone.prefs).map_err(|e| e.to_string())?;
+                        Ok(n)
+                    })
+                    .await
+                    .flatten();
+                let sources = match runner.client().await {
+                    Ok(c) => c.sources().await.map_err(|e| e.to_string()),
+                    Err(e) => Err(e),
+                };
+                Box::new(PhoneSettingsUsed { profile, summary, written, sources, resume_downloads, resume_update })
+            },
+            Message::PhoneSettingsUsed,
+        )
+    }
+
+    pub fn phone_settings_used(&mut self, done: PhoneSettingsUsed) -> Task<Message> {
+        let Some(s) = self.session.as_mut().filter(|s| s.profile.id == done.profile) else { return Task::none() };
+        if done.resume_downloads {
+            s.downloads.paused = false;
+        }
+        match done.written {
+            Ok(n) => {
+                let sources = if n == 1 { "1 Source".to_owned() } else { format!("{n} Sources") };
+                self.toast(format!("{}. Phone settings used for {sources}", done.summary));
+            }
+            Err(e) => self.error(format!("{}, but your phone's Source settings couldn't be used: {e}", done.summary)),
+        }
+        let started = self.update(Message::RunnerStarted(done.sources));
+        let downloads = self.pump_downloads();
+        let update = if done.resume_update { self.start_library_update() } else { Task::none() };
+        Task::batch([started, downloads, update])
+    }
+
     pub fn update_settings(&mut self, msg: Msg) -> Task<Message> {
+        if let Msg::Restored(profile, result) = msg {
+            return self.restored(profile, result);
+        }
         let (Screen::Settings(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
         match msg {
             Msg::Mode(m) => {
@@ -127,6 +246,10 @@ impl App {
             Msg::DeleteAfterRead(on) => {
                 state.delete_after_read = on;
                 let _ = s.store.set_setting(DELETE_AFTER_READ_KEY, if on { "1" } else { "0" });
+            }
+            Msg::SourceSettings(on) => {
+                state.source_settings = on;
+                let _ = s.store.set_setting(SOURCE_SETTINGS_KEY, if on { "1" } else { "0" });
             }
             Msg::CheckUpdates(on) => {
                 state.check_updates = on;
@@ -205,8 +328,7 @@ impl App {
                     async move {
                         let bytes = tokio::task::spawn_blocking(move || {
                             let store = ProfileStore::open(&data, profile).map_err(|e| e.to_string())?;
-                            let backup = inkreel_core::backup::create(&store).map_err(|e| e.to_string())?;
-                            backup.encode_gzip().map_err(|e| e.to_string())
+                            backup_bytes(&store)
                         })
                         .await
                         .map_err(|e| e.to_string())??;
@@ -258,28 +380,17 @@ impl App {
                         tokio::task::spawn_blocking(move || {
                             let backup = tachibk::Backup::read_file(&path).map_err(|e| e.to_string())?;
                             let store = ProfileStore::open(&data, profile).map_err(|e| e.to_string())?;
-                            inkreel_core::backup::restore(&store, &backup).map_err(|e| e.to_string())
+                            let report = inkreel_core::backup::restore(&store, &backup).map_err(|e| e.to_string())?;
+                            Ok((report, PhoneSettings::from_backup(&backup)))
                         })
                         .await
                         .map_err(|e| e.to_string())?
                     },
-                    |r| Message::Settings(Msg::Restored(r)),
+                    move |r| Message::Settings(Msg::Restored(profile, r)),
                 );
             }
             Msg::RestorePicked(None) => {}
-            Msg::Restored(r) => {
-                state.busy = None;
-                match r {
-                    Ok(report) => {
-                        s.pending_repos.extend(report.new_repos.clone());
-                        s.reload_library();
-                        // The Backup may have brought covers picked on the phone.
-                        s.covers.retain(|k, _| !matches!(k, crate::app::CoverKey::Manga(_)));
-                        self.toast(restore_summary(&report));
-                    }
-                    Err(e) => self.error(format!("Couldn't restore that Backup: {e}")),
-                }
-            }
+            Msg::Restored(..) => {}
             Msg::NewPin(v) => state.new_pin = v.chars().filter(char::is_ascii_digit).take(6).collect(),
             Msg::SetPin => match self.profiles.set_pin(s.profile.id, Some(&state.new_pin)) {
                 Ok(()) => {
@@ -536,6 +647,14 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             ui::text("Backups").size(16),
             ui::muted(
                 "Backups use Mihon's format and contain only this Profile's data. Restoring adds what's missing and never removes anything."
+            ),
+            checkbox(state.source_settings)
+                .font(ui::look().font)
+                .label("Include Source settings")
+                .on_toggle(|v| Message::Settings(Msg::SourceSettings(v))),
+            ui::muted(
+                "Creating: the ones you changed here go along to your phone. Restoring: the ones in the Backup replace yours here. \
+                 A login typed into a Source's settings can be read in the file."
             ),
             row![
                 button(ui::text("Create Backup…")).on_press_maybe((!busy).then_some(Message::Settings(Msg::CreateBackup))).style(ui::primary),

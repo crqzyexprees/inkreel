@@ -113,7 +113,7 @@ impl Queue {
 
     /// Stop the running download and put it back at the front of the queue (its pages stay
     /// in the page cache, so it resumes where it was).
-    fn pause(&mut self) {
+    pub fn pause(&mut self) {
         self.paused = true;
         if let Some(a) = self.active.take() {
             a.handle.abort();
@@ -236,7 +236,7 @@ impl App {
         if was_running { self.pump_downloads() } else { Task::none() }
     }
 
-    fn pump_downloads(&mut self) -> Task<Message> {
+    pub fn pump_downloads(&mut self) -> Task<Message> {
         let Some(s) = &mut self.session else { return Task::none() };
         if s.downloads.active.is_some() || s.downloads.paused {
             return Task::none();

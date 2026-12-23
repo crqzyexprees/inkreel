@@ -9,6 +9,7 @@ use iced::{
     widget::{button, checkbox, column, container, pick_list, row, scrollable, space, toggler},
 };
 use inkreel_runner::{PrefChange, PrefKind, SourceInfo, SourcePreference};
+use tachibk::{Preference, SourcePreferences};
 
 use crate::{
     app::{App, Message, Screen, Session, Tab},
@@ -35,7 +36,8 @@ pub struct State {
 
 #[derive(Clone, Debug)]
 pub enum Msg {
-    Loaded(i64, Result<Vec<SourcePreference>, String>),
+    /// A Source's settings, read or after a change (to the one at that position), for a Profile.
+    Loaded { profile: i64, source: i64, set: Option<usize>, result: Result<Vec<SourcePreference>, String> },
     Pick(SourceChoice),
     Set(usize, PrefChange),
     Draft(usize, String),
@@ -97,21 +99,27 @@ impl App {
 
     fn load_source_settings(&self, source: i64) -> Task<Message> {
         let Some(s) = &self.session else { return Task::none() };
-        let runner = s.runner.clone();
+        let (runner, profile) = (s.runner.clone(), s.profile.id);
         Task::perform(
             async move {
                 let c = runner.client().await?;
                 c.source_preferences(source).await.map_err(|e| e.to_string())
             },
-            move |r| Message::SourceSettings(Msg::Loaded(source, r)),
+            move |result| Message::SourceSettings(Msg::Loaded { profile, source, set: None, result }),
         )
     }
 
     pub fn update_source_settings(&mut self, msg: Msg) -> Task<Message> {
+        // Also when the person has left the settings before the answer came.
+        if let (Msg::Loaded { profile, source, set, result: Ok(prefs) }, Some(s)) = (&msg, &self.session)
+            && *profile == s.profile.id
+        {
+            keep_for_backup(s, *source, *set, prefs);
+        }
         let (Screen::SourceSettings(state), Some(s)) = (&mut self.screen, &self.session) else { return Task::none() };
         match msg {
-            Msg::Loaded(source, result) => {
-                if source != state.source {
+            Msg::Loaded { profile, source, result, .. } => {
+                if source != state.source || profile != s.profile.id {
                     return Task::none();
                 }
                 state.loading = false;
@@ -151,13 +159,13 @@ impl App {
                 if let Some(p) = state.prefs.iter_mut().find(|p| p.position == pos) {
                     apply(&mut p.kind, &change);
                 }
-                let (runner, source) = (s.runner.clone(), state.source);
+                let (runner, source, profile) = (s.runner.clone(), state.source, s.profile.id);
                 return Task::perform(
                     async move {
                         let c = runner.client().await?;
                         c.set_source_preference(source, pos, &change).await.map_err(|e| e.to_string())
                     },
-                    move |r| Message::SourceSettings(Msg::Loaded(source, r)),
+                    move |result| Message::SourceSettings(Msg::Loaded { profile, source, set: Some(pos), result }),
                 );
             }
             Msg::Back => {
@@ -171,6 +179,22 @@ impl App {
             }
         }
         Task::none()
+    }
+}
+
+/// Keep the settings chosen here (in the runner's file, or `set` just now) for the next Backup.
+/// A Source's settings page is where their types are known; a Backup needs those.
+fn keep_for_backup(s: &Session, source: i64, set: Option<usize>, prefs: &[SourcePreference]) {
+    let chosen = inkreel_runner::saved_setting_keys(&s.store.runner_dir(), source);
+    let prefs = prefs
+        .iter()
+        .filter_map(|p| {
+            let key = p.key.as_ref().filter(|k| set == Some(p.position) || chosen.contains(*k))?;
+            Some(Preference { key: key.clone(), value: p.phone_value()? })
+        })
+        .collect();
+    if let Err(e) = s.store.merge_source_prefs(&[SourcePreferences { source_key: format!("source_{source}"), prefs }]) {
+        tracing::warn!("couldn't keep a Source's settings for the next Backup: {e}");
     }
 }
 
