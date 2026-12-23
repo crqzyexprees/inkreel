@@ -7,7 +7,7 @@ where Inkreel's reader finds them (toggle "EN" / key T).
 
 Steps (each is a subcommand, `all` chains what can run unattended):
   read      find bubbles, captions and sound effects, read the Japanese          (local models)
-  translate fill in English, using the series memory                             (backend: manual | claude)
+  translate fill in English, using the series memory                             (backend: local | manual | service)
   render    erase the Japanese, repair the art, letter the English               (local)
   check     build side-by-side sheets + automatic checks for the second reader   (local; reader = backend)
 State is kept in a work folder so every step can be resumed.
@@ -68,33 +68,40 @@ class Models:
             lg = 1 / (1 + np.exp(-d['logits'][0])); L = lg.argmax(1); C = lg.max(1); b = d['pred_boxes'][0]
             B = np.stack([(b[:, 0] - b[:, 2] / 2) * im.width, (b[:, 1] - b[:, 3] / 2) * im.height, (b[:, 0] + b[:, 2] / 2) * im.width, (b[:, 1] + b[:, 3] / 2) * im.height], 1)
         return [(int(l), float(c), [int(v) for v in x]) for l, c, x in zip(L, C, B) if c > th]
-    def ocr(s, im):
+    def ocr(s, im, conf=False):
         a = (np.asarray(im.convert('L').convert('RGB').resize((224, 224), 2), np.float32) / 127.5 - 1).transpose(2, 0, 1)[None]
-        h = s.enc.run(None, {s.enc.get_inputs()[0].name: a})[0]; ids = [2]
+        h = s.enc.run(None, {s.enc.get_inputs()[0].name: a})[0]; ids = [2]; ps = []
         for _ in range(80):
-            t = int(s.dec.run(None, {'input_ids': np.array([ids], np.int64), 'encoder_hidden_states': h})[0][0, -1].argmax())
+            z = s.dec.run(None, {'input_ids': np.array([ids], np.int64), 'encoder_hidden_states': h})[0][0, -1]
+            t = int(z.argmax()); z = z - z.max(); ps.append(float(1 / np.exp(z).sum()))
             if t == 3: break
             ids.append(t)
-        return ''.join(s.vocab[i] for i in ids[1:] if i > 4).replace('##', '')
+        txt = ''.join(s.vocab[i] for i in ids[1:] if i > 4).replace('##', '')
+        return (txt, float(np.mean(ps))) if conf else txt
 
 def inter(a, b): return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
 def area(a): return max(1, (a[2] - a[0]) * (a[3] - a[1]))
 
-def find_regions(M, im, sfx_tiles=True):
-    """Bubbles/captions from one whole-page pass; sound effects from a second, zoomed pass
-    (the detector misses drawn effects at page scale; at 2x zoom and a lower bar it finds many)."""
-    W, H = im.size; D = M.detect(im); t = {}
-    bubbles = [b for l, c, b in D if l == 0]; texts = [(l, c, b) for l, c, b in D if l != 0]
-    if sfx_tiles:
-        tw, th = int(W * .6), int(H * .6)
-        for ox in (0, W - tw):
-            for oy in (0, (H - th) // 2, H - th):
-                for l, c, b in M.detect(im.crop((ox, oy, ox + tw, oy + th)), th=.3):
-                    b = [b[0] + ox, b[1] + oy, b[2] + ox, b[3] + oy]
-                    if l == 0 or any(inter(b, q[2]) > .2 * min(area(b), area(q[2])) for q in texts): continue
-                    if min(b[0] - ox, b[1] - oy, ox + tw - b[2], oy + th - b[3]) < 4 and not (b[0] < 6 or b[1] < 6 or b[2] > W - 6 or b[3] > H - 6): continue  # cut by the tile edge
-                    texts.append((3, c, b))  # 3 = found only in the zoomed pass
-    out = []
+SFX_OK = re.compile(r'^[\u3041-\u3096\u30a1-\u30fa\u30fc\u30c3\u3063…・.!?！？〜~ッっ]+$')
+def faint_candidates(im, D, strong):
+    """Places the detector only half-believes in (score .08 to .4). Drawn sound effects and tiny
+    breath balloons live here, among a lot of rubbish (door frames, ties, shading)."""
+    g = np.asarray(im.convert('L')); H, W = g.shape; out = []
+    for l, c, b in sorted((d for d in D if d[0] != 0 and d[1] < .4), key=lambda d: -d[1]):
+        b = [max(0, b[0]), max(0, b[1]), min(W, b[2]), min(H, b[3])]; w, h = b[2] - b[0], b[3] - b[1]
+        if min(w, h) < 16 or max(w, h) > .45 * max(W, H) or max(w, h) / max(1, min(w, h)) > 4.5: continue
+        ink = (g[b[1]:b[3], b[0]:b[2]] < 110).mean()
+        if not .05 < ink < .6: continue
+        if any(inter(b, q) > .3 * min(area(b), area(q)) for q in strong + [o[2] for o in out]): continue
+        out.append((l, c, b))
+    return out
+
+def find_regions(M, im, sfx_tiles=False, faint=True, conf_min=.6):
+    """Bubbles and captions: what the detector is sure of. Sound effects and tiny balloons: what it
+    half-believes, kept only if the reader then reads short kana there with confidence."""
+    W, H = im.size; D = M.detect(im, th=.08); out = []
+    bubbles = [b for l, c, b in D if l == 0 and c > .4]; weak_bub = [b for l, c, b in D if l == 0 and c <= .4]
+    texts = [(l, c, b) for l, c, b in D if l != 0 and c > .4]
     for l, c, b in texts:
         b = [max(0, b[0]), max(0, b[1]), min(W, b[2]), min(H, b[3])]
         if b[2] - b[0] < 12 or b[3] - b[1] < 12: continue
@@ -102,8 +109,18 @@ def find_regions(M, im, sfx_tiles=True):
         if bub is not None and inter(b, bub) < .6 * area(b): bub = None
         ja = M.ocr(im.crop((max(0, b[0] - 4), max(0, b[1] - 4), b[2] + 4, b[3] + 4)))
         if not JA.search(ja): continue
-        kind = 'bubble' if bub is not None else ('sfx' if (KANA_ONLY.match(ja) and len(ja) <= 9) or l == 3 and len(ja) <= 6 else 'caption')
+        kind = 'bubble' if bub is not None else ('sfx' if KANA_ONLY.match(ja) and len(ja) <= 9 else 'caption')
         out.append(dict(kind=kind, box=b, bubble=bub, score=round(c, 2), ja=ja, en=''))
+    if faint:
+        for l, c, b in faint_candidates(im, D, [t[2] for t in texts]):
+            ja, p = M.ocr(im.crop((max(0, b[0] - 4), max(0, b[1] - 4), b[2] + 4, b[3] + 4)), conf=True)
+            if p < conf_min or not SFX_OK.match(ja) or not 1 < len(ja) <= 7 or not JA.search(ja): continue
+            bub = max(bubbles + weak_bub, key=lambda q: inter(b, q), default=None)
+            if bub is not None and (inter(b, bub) < .6 * area(b) or area(bub) > 6 * area(b)): bub = None
+            g = np.asarray(im.convert('L'))[b[1]:b[3], b[0]:b[2]]
+            in_balloon = bub is not None and (g > 200).mean() > .6   # white inside: a small balloon, not art
+            out.append(dict(kind='bubble' if in_balloon else 'sfx', box=b, bubble=bub if in_balloon else None,
+                            score=round(c, 2), ja=ja, en='', faint=round(p, 2)))
     out.sort(key=lambda r: (r['box'][1] // (H // 6), -r['box'][2]))  # rough manga order: top band first, right to left
     for i, r in enumerate(out): r['id'] = i + 1
     return out
@@ -337,6 +354,44 @@ def numbered(im, regions, w=1100):
         t = str(r['id']); tw = d.textlength(t, font=f); d.rectangle([b[0], b[1] - f.size, b[0] + tw + 8, b[1]], fill=col); d.text((b[0] + 4, b[1] - f.size - 2), t, fill='white', font=f)
     return im.resize((w, round(im.height * w / im.width)), Image.LANCZOS)
 
+# ---------------------------------------------------------------- the translator plug-in point
+# Every translator gets the same request and gives the same reply, one page at a time, in reading order:
+#   request  {"format": 1, "series": str, "names": {ja: en}, "terms": {ja: en}, "voices": {who: how}, "notes": [str],
+#             "sfx": {ja: en}, "context": [{"ja": str, "en": str}, ...up to 30 earlier lines],
+#             "page": int, "lines": [{"id": int, "kind": "bubble|caption|sfx", "ja": str}],
+#             "picture_jpeg_base64": str (only if the translator asks for the page picture)}
+#   reply    {"lines": {"<id>": "<English>"}, "new_names": {ja: en} (optional), "voices": {...} (optional)}
+# "=" as the English means: leave this place as drawn.
+def translation_request(mem, ctx, page, regions):
+    return dict(format=1, series=mem.get('series', ''), names=mem['names'], terms=mem['terms'], voices=mem['voices'], notes=mem['notes'], sfx=mem['sfx'],
+                context=ctx[-30:], page=page, lines=[dict(id=r['id'], kind=r['kind'], ja=r['ja']) for r in regions])
+class LocalTranslator:
+    """Default. A model on this computer, run as a separate program (ADR 0007): it is started once, then gets one
+    request per line on stdin and answers one reply per line on stdout. Nothing leaves the computer."""
+    wants_picture = False
+    def __init__(s, cmd):
+        import shlex, subprocess
+        cmd = cmd or os.environ.get('INKREEL_TRANSLATE_LOCAL')
+        if not cmd: sys.exit('no local translator set: pass --translator "<command>" or set INKREEL_TRANSLATE_LOCAL (see README: Translator plug-in)')
+        s.p = subprocess.Popen(shlex.split(cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf8', bufsize=1)
+    def translate(s, req, picture=None):
+        if picture: import base64; req = dict(req, picture_jpeg_base64=base64.b64encode(picture()).decode())
+        s.p.stdin.write(json.dumps(req, ensure_ascii=False) + '\n'); s.p.stdin.flush(); line = s.p.stdout.readline()
+        if not line: sys.exit('the local translator stopped without answering')
+        out = json.loads(line); out['lines'] = {str(k): str(w) for k, w in out.get('lines', {}).items()}; return out
+    def close(s): s.p.stdin.close(); s.p.wait(timeout=60)
+class ServiceTranslator:
+    """Opt-in. Sends the page picture, its lines and the series memory to the Anthropic API. NEVER RUN (no key in the trial)."""
+    wants_picture = True
+    def __init__(s, model): s.model = model; s.use = dict(input_tokens=0, output_tokens=0)
+    def translate(s, req, picture=None):
+        ms = json.dumps({k: req[k] for k in ('names', 'terms', 'voices', 'notes', 'sfx')}, ensure_ascii=False)
+        out, u = claude_call(PROMPT.format(memory=ms, context='\n'.join(f"{c['ja']} => {c['en']}" for c in req['context']),
+                             lines='\n'.join(f"{l['id']} [{l['kind']}] {l['ja']}" for l in req['lines'])), [picture()] if picture else [], s.model)
+        for k in s.use: s.use[k] += u.get(k, 0)
+        return out
+    def close(s): print('tokens', s.use)
+
 # ---------------------------------------------------------------- commands
 def pj(work, i): return os.path.join(work, 'pages', f'{i:04d}.json')
 def sel(a, n):
@@ -371,18 +426,18 @@ def cmd_translate(a):
             p['memory_issues'] = memory_issues(mem, p['regions']); json.dump(p, open(pj(a.work, int(k)), 'w'), ensure_ascii=False, indent=1)
             if p['memory_issues']: print(k, 'memory:', p['memory_issues'])
         return
-    ctx = []; use = dict(input_tokens=0, output_tokens=0)
+    tr = (LocalTranslator(a.translator) if a.backend == 'local' else ServiceTranslator(a.model)); ctx = []
     for i in idx:
         p = json.load(open(pj(a.work, i)))
         if not p['regions']: continue
-        lines = '\n'.join(f"{r['id']} [{r['kind']}] {r['ja']}" for r in p['regions']); ms = json.dumps({k: mem[k] for k in ('names', 'terms', 'voices', 'notes', 'sfx')}, ensure_ascii=False)
-        out, u = claude_call(PROMPT.format(memory=ms, context='\n'.join(ctx[-30:]), lines=lines), [jpeg(numbered(v.image(p['name']), p['regions']))], a.model)
-        for r in p['regions']: r['en'] = out['lines'].get(str(r['id']), ''); ctx.append(f"{r['ja']} => {r['en']}")
+        req = translation_request(mem, ctx, i, p['regions'])
+        out = tr.translate(req, (lambda: jpeg(numbered(v.image(p['name']), p['regions']))) if tr.wants_picture or a.send_picture else None)
+        for r in p['regions']:
+            r['en'] = out['lines'].get(str(r['id']), ''); ctx.append(dict(ja=r['ja'], en=r['en']))
         mem['names'].update({k: w for k, w in out.get('new_names', {}).items() if k not in mem['names']}); mem['voices'].update(out.get('voices', {}))
-        for k in use: use[k] += u.get(k, 0)
-        p['memory_issues'] = memory_issues(mem, p['regions']); json.dump(p, open(pj(a.work, i), 'w'), ensure_ascii=False, indent=1); print(i, u, flush=True)
+        p['memory_issues'] = memory_issues(mem, p['regions']); json.dump(p, open(pj(a.work, i), 'w'), ensure_ascii=False, indent=1); print(i, len(out['lines']), 'lines', flush=True)
+    tr.close()
     if a.memory: json.dump(mem, open(a.memory, 'w'), ensure_ascii=False, indent=1)
-    print('tokens', use)
 def out_dir(a, fp): return a.out or os.path.join(a.data, 'profiles', str(a.profile), 'translations', fp, 'en')
 def cmd_render(a):
     v = Volume(a.volume); mem = load_memory(a.memory); fp = v.fingerprint(); out = out_dir(a, fp); os.makedirs(out, exist_ok=True)
@@ -405,7 +460,7 @@ def cmd_check(a):
     for i in sel(a, len(v.names)):
         if not os.path.exists(pj(a.work, i)): continue
         p = json.load(open(pj(a.work, i)))
-        if a.backend == 'claude' and p['regions']:
+        if a.backend == 'service' and p['regions']:
             lines = '\n'.join(f"{r['id']} [{r['kind']}] {r['en']}" for r in p['regions'])
             res, u = claude_call(CHECK.format(memory=json.dumps(mem, ensure_ascii=False), lines=lines), [jpeg(numbered(v.image(p['name']), p['regions'])), open(os.path.join(out, f'{i + 1:04d}.jpg'), 'rb').read()], a.model)
             for r in p['regions']:
@@ -417,7 +472,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('cmd', choices=['read', 'translate', 'render', 'check', 'all'])
     ap.add_argument('volume'); ap.add_argument('--work', required=True); ap.add_argument('--pages', help='e.g. 10-29 (0-based); default all')
     ap.add_argument('--data', default=os.environ.get('INKREEL_DATA_DIR', os.path.expanduser('~/.local/share/inkreel'))); ap.add_argument('--profile', default='1'); ap.add_argument('--out')
-    ap.add_argument('--memory', help='series memory JSON, shared by every volume of the series'); ap.add_argument('--backend', default='manual', choices=['manual', 'claude'])
+    ap.add_argument('--memory', help='series memory JSON, shared by every volume of the series'); ap.add_argument('--backend', default='local', choices=['local', 'manual', 'service'], help='local: a model on this computer (default); manual: fill lines.json by hand; service: Anthropic API, opt-in')
+    ap.add_argument('--translator', help='command that runs the local translator (or set INKREEL_TRANSLATE_LOCAL)'); ap.add_argument('--send-picture', action='store_true', help='also give the local translator the page picture')
     ap.add_argument('--model', default='claude-opus-5-6'); ap.add_argument('--engine', default=''); ap.add_argument('--threads', type=int, default=3); ap.add_argument('--force', action='store_true'); ap.add_argument('--sfx-zoom', action='store_true', help='second, zoomed pass that looks for drawn sound effects (6 more detector runs a page)')
     a = ap.parse_args(); a.engine = a.engine or a.backend
     for c in (['read', 'translate', 'render', 'check', 'render'] if a.cmd == 'all' else [a.cmd]): globals()['cmd_' + c](a)

@@ -9,9 +9,28 @@ with the **English** button (or `T`). The book is only read; the copy is written
     python inkreel_translate.py render    book.cbz --work work/ --memory series.json
     python inkreel_translate.py check     book.cbz --work work/ --memory series.json   # second reader
 
-`--backend manual` (default): a person or an assistant fills `lines.json` while looking at `work/sheets/`.
-`--backend claude`: sends each numbered page picture, the OCR lines and the series memory to the Anthropic API
-(needs `ANTHROPIC_API_KEY`; **written, never run** in this trial).
+## Translator plug-in
+
+The step that turns Japanese lines into English is a plug-in; everything else (finding, reading, erasing, lettering,
+checking) always runs on this computer.
+
+- `--backend local` (default): a model on this computer, run as its own program. Name it with
+  `--translator "<command>"` or `INKREEL_TRANSLATE_LOCAL`. The helper starts it once per volume, writes one JSON
+  request per line to its stdin and reads one JSON reply per line from its stdout. Nothing leaves the computer.
+- `--backend manual`: writes `work/lines.json` for a person (or an assistant) to fill in while looking at `work/sheets/`.
+- `--backend service`: opt-in. Sends the numbered page picture, the lines and the series memory to the Anthropic API
+  (needs `ANTHROPIC_API_KEY`; **written, never run**).
+
+All three get the same thing in and give the same thing out, one page at a time, in reading order:
+
+    request  {"format": 1, "series": "...", "names": {"斉藤": "Saito"}, "terms": {...}, "voices": {...}, "notes": [...],
+              "sfx": {"トクン": "THUMP"}, "context": [{"ja": "...", "en": "..."}],        # up to 30 earlier lines
+              "page": 16, "lines": [{"id": 1, "kind": "bubble|caption|sfx", "ja": "..."}]}
+    reply    {"lines": {"1": "English", "2": "="}}        # "=" = leave as drawn; optional "new_names", "voices"
+
+`--send-picture` adds `"picture_jpeg_base64"` for a local model that can look at the page.
+`examples/echo_translator.py` is the smallest program that follows the contract (it does not translate).
+The lines are what the OCR read, so a translator should expect a dropped or swapped character now and then.
 
 Needs Python 3 with `onnxruntime numpy opencv-python-headless pillow`, and in `assets/` (or `$INKREEL_TRANSLATE_ASSETS`):
 `models/detector.onnx` (ogkalu/comic-text-and-bubble-detector, Apache-2.0), `models/ocr/*` (mayocream/manga-ocr-onnx,
