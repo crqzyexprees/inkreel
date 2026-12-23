@@ -156,21 +156,25 @@ def tone_fill(img, mask, T=36, ctx=20, R=150):
         n = need > 0; img[y0:y1, x0:x1][n] = src[n]; unk[y0:y1, x0:x1][n] = False
     return img
 
-def interior(img, bub, txt):
-    """The white inside of the bubble that holds text box `txt` (None if it isn't a closed white shape)."""
-    H, W = img.shape; x0, y0, x1, y1 = bub; x0, y0 = max(0, x0 - 4), max(0, y0 - 4); c = img[y0:y1 + 5, x0:x1 + 5]
+def interior(img, bub, txt, pad=14):
+    """The white inside of the bubble that holds text box `txt` (None if no white shape is there).
+    Bubbles are often cut by a panel border or the page edge, so the search runs a little past the
+    detector's bubble box (to meet the border line) and the result is clipped to that box."""
+    H, W = img.shape; bx0, by0, bx1, by1 = bub
+    x0, y0, x1, y1 = max(0, bx0 - pad), max(0, by0 - pad), min(W, bx1 + pad), min(H, by1 + pad); c = img[y0:y1, x0:x1]
     a, b, d, e = txt[0] - x0, txt[1] - y0, txt[2] - x0, txt[3] - y0
     w = (c > 190).astype(np.uint8); w[max(0, b + 4):e - 4, max(0, a + 4):d - 4] = 1
     cy, cx = min(w.shape[0] - 1, max(0, (b + e) // 2)), min(w.shape[1] - 1, max(0, (a + d) // 2))
     n, l = cv2.connectedComponents(w, connectivity=4); m = (l == l[cy, cx]).astype(np.uint8)
+    clip = np.zeros_like(m); clip[max(0, by0 - 6 - y0):by1 + 6 - y0, max(0, bx0 - 6 - x0):bx1 + 6 - x0] = 1; m &= clip
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
     cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not cs: return None
     g = np.zeros_like(m); cv2.drawContours(g, [max(cs, key=cv2.contourArea)], -1, 1, -1)
-    # leaked out of the bubble (open outline): touches the crop edge along a long stretch
-    edge = g[0].sum() + g[-1].sum() + g[:, 0].sum() + g[:, -1].sum()
-    if edge > .5 * (g.shape[0] + g.shape[1]) or g.sum() < .5 * area(txt): return None
-    M = np.zeros(img.shape, np.uint8); M[y0:y0 + g.shape[0], x0:x0 + g.shape[1]] = g; return M
+    if g.sum() < .5 * area(txt) or g.sum() > 1.2 * area(bub): return None
+    # mostly art inside (a "bubble" that is really a caption drawn over the picture): not a white shape
+    if (c[g > 0] > 190).mean() < .7: return None
+    M = np.zeros(img.shape, np.uint8); M[y0:y1, x0:x1] = g; return M
 
 def glyph_mask(orig, box, pad=10):
     H, W = orig.shape; x0, y0, x1, y1 = max(0, box[0] - pad), max(0, box[1] - pad), min(W, box[2] + pad), min(H, box[3] + pad)
@@ -362,6 +366,7 @@ def cmd_translate(a):
             p = json.load(open(pj(a.work, int(k))))
             for r in p['regions']:
                 e = lines.get(str(r['id']));
+                if isinstance(e, dict): r['kind'] = e.get('kind', r['kind'])  # the reader may correct what a place is (e.g. caption -> sfx)
                 if e is not None: r['en'] = e['en'] if isinstance(e, dict) else e
             p['memory_issues'] = memory_issues(mem, p['regions']); json.dump(p, open(pj(a.work, int(k)), 'w'), ensure_ascii=False, indent=1)
             if p['memory_issues']: print(k, 'memory:', p['memory_issues'])
