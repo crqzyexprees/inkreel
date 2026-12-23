@@ -30,8 +30,26 @@ pub async fn check() -> Result<Option<Available>, String> {
     }
     let v: Value = resp.json().await.map_err(|e| e.to_string())?;
     let tag = v["tag_name"].as_str().unwrap_or_default().trim_start_matches('v').to_owned();
-    let url = v["html_url"].as_str().unwrap_or_default().to_owned();
+    // Straight to this system's installer when the release has one; else the release page.
+    let names = v["assets"].as_array().into_iter().flatten().filter_map(|a| Some((a["name"].as_str()?, a["browser_download_url"].as_str()?)));
+    let url = installer(names, std::env::consts::OS, std::env::consts::ARCH)
+        .or(v["html_url"].as_str())
+        .unwrap_or_default()
+        .to_owned();
     Ok(newer(&tag, env!("CARGO_PKG_VERSION")).then_some(Available { version: tag, url }))
+}
+
+/// The release file a reader on this system installs: the Windows setup program, the macOS disk
+/// image for their chip, or the Linux AppImage (names as the packaging scripts write them).
+fn installer<'a>(assets: impl Iterator<Item = (&'a str, &'a str)>, os: &str, arch: &str) -> Option<&'a str> {
+    let ending = match (os, arch) {
+        ("windows", "x86_64") => "-windows-x64-setup.exe",
+        ("macos", "aarch64") => "-macos-arm64.dmg",
+        ("macos", "x86_64") => "-macos-x86_64.dmg",
+        ("linux", "x86_64") => "-x86_64.AppImage",
+        _ => return None,
+    };
+    assets.into_iter().find(|(name, url)| name.ends_with(ending) && url.starts_with("https://github.com/")).map(|(_, url)| url)
 }
 
 /// Is `a` a newer version than `b`? (Numeric dot-separated; pre-release suffixes ignored.)
@@ -61,5 +79,19 @@ mod tests {
         assert!(!super::newer("0.1.0", "0.1.0"));
         assert!(!super::newer("0.1.0-beta", "0.1.0"));
         assert!(!super::newer("", "0.1.0"));
+    }
+
+    #[test]
+    fn each_system_gets_its_own_installer() {
+        let base = "https://github.com/o/r/releases/download/v1.4.0/";
+        let names = ["Inkreel-v1.4-x86_64.AppImage", "Inkreel-1.4.0-windows-x64-setup.exe", "Inkreel-1.4.0-macos-arm64.dmg", "Inkreel-1.4.0-macos-arm64.dmg.sha256"];
+        let urls: Vec<String> = names.iter().map(|n| format!("{base}{n}")).collect();
+        let pick = |os, arch| super::installer(names.iter().copied().zip(urls.iter().map(String::as_str)), os, arch);
+        assert_eq!(pick("windows", "x86_64"), Some(urls[1].as_str()));
+        assert_eq!(pick("macos", "aarch64"), Some(urls[2].as_str()));
+        assert_eq!(pick("linux", "x86_64"), Some(urls[0].as_str()));
+        // No Intel Mac image in this release: fall back to the release page.
+        assert_eq!(pick("macos", "x86_64"), None);
+        assert_eq!(super::installer([("x-windows-x64-setup.exe", "http://elsewhere/x.exe")].into_iter(), "windows", "x86_64"), None);
     }
 }
