@@ -60,6 +60,8 @@ struct Inner {
     pending: Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, String>>>>,
     next: AtomicU64,
     tables: Mutex<Tables>,
+    root_dir: PathBuf,
+    repo: Mutex<Vec<crate::repo::RepoExtension>>,
 }
 
 #[derive(Clone)]
@@ -79,6 +81,7 @@ impl SlimRunner {
     pub async fn start(cfg: &SlimConfig) -> Result<Self> {
         std::fs::create_dir_all(&cfg.root_dir)?;
         let tmp = cfg.root_dir.join("tmp");
+        let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp)?;
         let log = std::fs::File::create(cfg.root_dir.join("engine.log"))?;
         let mut cmd = Command::new(&cfg.java);
@@ -112,6 +115,8 @@ impl SlimRunner {
             pending: Mutex::default(),
             next: AtomicU64::new(1),
             tables: Mutex::default(),
+            root_dir: cfg.root_dir.clone(),
+            repo: Mutex::default(),
         });
         let reader = inner.clone();
         tokio::spawn(async move {
@@ -373,7 +378,10 @@ impl SlimClient {
         let args: Value = serde_json::from_str(note).map_err(|e| Error::Api(e.to_string()))?;
         let op = args["op"].as_str().unwrap_or("image").to_owned();
         let v = self.call(&op, args).await?;
-        unbase64(v["b64"].as_str().unwrap_or_default()).ok_or_else(|| Error::Api("unexpected engine reply".into()))
+        let file = v["file"].as_str().ok_or_else(|| Error::Api("unexpected engine reply".into()))?;
+        let bytes = tokio::fs::read(file).await?;
+        let _ = tokio::fs::remove_file(file).await;
+        Ok(bytes)
     }
 
     pub async fn thumbnail(&self, manga_id: i64) -> Result<Vec<u8>> {
@@ -421,37 +429,141 @@ fn source_info(v: &Value) -> SourceInfo {
     }
 }
 
-fn unbase64(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for b in s.bytes() {
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            _ => return None,
-        };
-        acc = acc << 6 | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
+
+// ---- Extensions: straight from the Repo index's ready-made jars, no conversion ------------------
+
+impl SlimClient {
+    fn ext_dir(&self) -> PathBuf {
+        self.inner.root_dir.join("extensions")
     }
-    Some(out)
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    fn repos(&self) -> Vec<String> {
+        std::fs::read_to_string(self.inner.root_dir.join("repos.txt"))
+            .map(|s| s.lines().map(str::to_owned).filter(|l| !l.is_empty()).collect())
+            .unwrap_or_default()
+    }
 
-    #[test]
-    fn decodes_base64() {
-        assert_eq!(unbase64("aGVsbG8=").unwrap(), b"hello");
-        assert_eq!(unbase64("aGVsbG8h").unwrap(), b"hello!");
-        assert!(unbase64("a b").is_none());
+    pub async fn add_repo(&self, index_url: &str) -> Result<()> {
+        let mut repos = self.repos();
+        if !repos.iter().any(|r| r == index_url) {
+            repos.push(index_url.to_owned());
+            std::fs::write(self.inner.root_dir.join("repos.txt"), repos.join("\n"))?;
+        }
+        Ok(())
+    }
+
+    /// Read every Repo's index again and return every known Extension.
+    pub async fn refresh_extensions(&self) -> Result<Vec<crate::Extension>> {
+        let mut all = Vec::new();
+        for url in self.repos() {
+            // The jars are only listed in the protobuf index.
+            let url = url.replace("index.min.json", "index.pb");
+            all.extend(crate::repo::repo_extensions(&url).await?);
+        }
+        *self.inner.repo.lock().unwrap() = all;
+        self.extensions().await
+    }
+
+    fn installed_version(&self, pkg: &str) -> Option<String> {
+        if !self.ext_dir().join(format!("{pkg}.jar")).is_file() {
+            return None;
+        }
+        Some(std::fs::read_to_string(self.ext_dir().join(format!("{pkg}.version"))).unwrap_or_default().trim().to_owned())
+    }
+
+    pub async fn extensions(&self) -> Result<Vec<crate::Extension>> {
+        let repo = self.inner.repo.lock().unwrap().clone();
+        let mut out: Vec<crate::Extension> = repo
+            .iter()
+            .map(|e| {
+                let installed = self.installed_version(&e.pkg);
+                crate::Extension {
+                    pkg_name: e.pkg.clone(),
+                    name: e.name.clone(),
+                    lang: e.lang.clone(),
+                    version_name: installed.clone().filter(|v| !v.is_empty()).unwrap_or_else(|| e.version.clone()),
+                    icon_url: e.icon_url.clone(),
+                    is_installed: installed.is_some(),
+                    has_update: installed.as_ref().is_some_and(|v| !v.is_empty() && *v != e.version),
+                    is_obsolete: false,
+                    is_nsfw: e.nsfw,
+                }
+            })
+            .collect();
+        // Installed ones no Repo lists any more (or jars put there by hand).
+        if let Ok(dir) = std::fs::read_dir(self.ext_dir()) {
+            for p in dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jar")) {
+                let pkg = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                if !out.iter().any(|e| e.pkg_name == pkg) {
+                    out.push(crate::Extension {
+                        name: pkg.rsplit('.').next().unwrap_or(&pkg).to_owned(),
+                        version_name: self.installed_version(&pkg).unwrap_or_default(),
+                        pkg_name: pkg,
+                        lang: String::new(),
+                        icon_url: String::new(),
+                        is_installed: true,
+                        has_update: false,
+                        is_obsolete: !repo.is_empty(),
+                        is_nsfw: false,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn install_extension(&self, pkg: &str) -> Result<()> {
+        let e = self.inner.repo.lock().unwrap().iter().find(|e| e.pkg == pkg).cloned();
+        let e = e.ok_or_else(|| Error::Api("this Extension is not in any Repo".into()))?;
+        if e.jar_url.is_empty() {
+            return Err(Error::Api("this Repo does not publish a ready-made jar for this Extension".into()));
+        }
+        let http = reqwest::Client::builder().user_agent("Inkreel").timeout(Duration::from_secs(120)).build()?;
+        let resp = http.get(&e.jar_url).send().await?;
+        if !resp.status().is_success() {
+            return Err(Error::Api(format!("the Repo returned an error ({})", resp.status())));
+        }
+        let bytes = resp.bytes().await?;
+        if !bytes.starts_with(b"PK") {
+            return Err(Error::Api("the download is not an Extension".into()));
+        }
+        std::fs::create_dir_all(self.ext_dir())?;
+        let jar = self.ext_dir().join(format!("{pkg}.jar"));
+        let _ = self.call("unload", json!({ "jar": jar })).await;
+        let part = self.ext_dir().join(format!("{pkg}.part"));
+        std::fs::write(&part, &bytes)?;
+        std::fs::rename(&part, &jar)?;
+        std::fs::write(self.ext_dir().join(format!("{pkg}.version")), &e.version)?;
+        self.load_jar(&jar).await?;
+        Ok(())
+    }
+
+    pub async fn uninstall_extension(&self, pkg: &str) -> Result<()> {
+        let jar = self.ext_dir().join(format!("{pkg}.jar"));
+        self.call("unload", json!({ "jar": jar })).await?;
+        let _ = std::fs::remove_file(&jar);
+        let _ = std::fs::remove_file(self.ext_dir().join(format!("{pkg}.version")));
+        Ok(())
+    }
+
+    pub async fn update_extensions(&self, pkgs: &[String]) -> Result<()> {
+        for pkg in pkgs {
+            self.install_extension(pkg).await?;
+        }
+        Ok(())
+    }
+
+    /// The old engine needs manga "introduced" before it knows them; here every manga is known by
+    /// (source, url) alone.
+    pub async fn find_manga(&self, source: i64, url: &str) -> Result<Option<RunnerManga>> {
+        let t = self.inner.tables.lock().unwrap();
+        Ok(t.manga_by_key.get(&(source, url.to_owned())).map(|id| t.manga[*id as usize - 1].clone()))
+    }
+
+    pub async fn introduce(&self, manga: &[(i64, String, String)]) -> Result<()> {
+        for (source, url, title) in manga {
+            self.remember(&json!({ "sourceId": source.to_string(), "url": url, "title": title }));
+        }
+        Ok(())
     }
 }

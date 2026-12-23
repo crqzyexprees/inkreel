@@ -9,14 +9,14 @@ mod api;
 mod engine;
 mod phone_settings;
 mod process;
-mod repo;
+pub(crate) mod repo;
 mod runtime;
 mod saved_filters;
 mod slim;
 mod source_config;
 
 pub use api::*;
-pub use engine::{AnyEngine, EngineKind, SourceEngine};
+pub use engine::{AnyEngine, AnyRunner, EngineKind, SourceEngine};
 pub use slim::{SlimClient, SlimConfig, SlimRunner};
 pub use phone_settings::{changed_source_settings, saved_setting_keys, source_settings_file, write_phone_source_settings};
 pub use process::{Runner, RunnerConfig};

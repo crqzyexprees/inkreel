@@ -14,6 +14,14 @@ pub struct RepoExtension {
     pub pkg: String,
     pub name: String,
     pub source_ids: Vec<i64>,
+    /// Latest version in the Repo.
+    pub version: String,
+    /// From the file name (`tachiyomi-<lang>.<name>-v…`).
+    pub lang: String,
+    pub icon_url: String,
+    /// The ready-made JVM jar beside the APK (empty in older indexes).
+    pub jar_url: String,
+    pub nsfw: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -34,8 +42,28 @@ struct PbExtension {
     name: String,
     #[prost(string, tag = "2")]
     pkg: String,
+    #[prost(message, optional, tag = "3")]
+    files: Option<PbFiles>,
+    #[prost(string, tag = "6")]
+    version: String,
+    #[prost(uint32, tag = "7")]
+    content: u32,
     #[prost(message, repeated, tag = "8")]
     sources: Vec<PbSource>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct PbFiles {
+    #[prost(string, tag = "1")]
+    apk: String,
+    #[prost(string, tag = "2")]
+    icon: String,
+    #[prost(string, tag = "501")]
+    jar: String,
+}
+
+fn lang_of(apk: &str) -> String {
+    apk.rsplit('/').next().and_then(|f| f.strip_prefix("tachiyomi-")).and_then(|f| f.split('.').next()).unwrap_or_default().to_owned()
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -95,6 +123,11 @@ fn parse(bytes: &[u8]) -> Result<Vec<RepoExtension>> {
                         _ => None,
                     })
                     .collect(),
+                version: String::new(),
+                lang: String::new(),
+                icon_url: String::new(),
+                jar_url: String::new(),
+                nsfw: false,
             })
             .collect());
     }
@@ -104,7 +137,19 @@ fn parse(bytes: &[u8]) -> Result<Vec<RepoExtension>> {
         .map(|l| l.extensions)
         .unwrap_or_default()
         .into_iter()
-        .map(|e| RepoExtension { pkg: e.pkg, name: e.name, source_ids: e.sources.iter().map(|s| s.id as i64).collect() })
+        .map(|e| {
+            let f = e.files.unwrap_or_default();
+            RepoExtension {
+                pkg: e.pkg,
+                name: e.name,
+                source_ids: e.sources.iter().map(|s| s.id as i64).collect(),
+                version: e.version,
+                lang: lang_of(&f.apk),
+                icon_url: f.icon,
+                jar_url: f.jar,
+                nsfw: e.content >= 2,
+            }
+        })
         .collect())
 }
 

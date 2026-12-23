@@ -11,7 +11,7 @@ use iced::{
     },
 };
 use inkreel_core::{ChapterInfo, ProfileStore};
-use inkreel_runner::Client;
+use inkreel_runner::AnyEngine as Client;
 
 use crate::{
     app::{App, Message, Screen, Session},
