@@ -100,8 +100,10 @@ public class Engine {
     }
   }
 
+  // Pictures go through a file in the engine's own temp folder, not through JSON: Rust reads it and deletes it.
   static JSONObject bytes(okhttp3.Response r) throws Exception { okhttp3.ResponseBody b = r.body(); String ct = r.header("Content-Type");
-    return new JSONObject().put("contentType", n(ct)).put("b64", Base64.getEncoder().encodeToString(b.bytes())); }
+    Path f = Files.createTempFile("img", ".bin"); try (InputStream in = b.byteStream()) { Files.copy(in, f, StandardCopyOption.REPLACE_EXISTING); }
+    return new JSONObject().put("contentType", n(ct)).put("file", f.toString()); }
 
   static JSONArray load(String jar, String cls) throws Exception {
     var cl = new ChildFirst(new URL[]{ Path.of(jar).toUri().toURL() }, Engine.class.getClassLoader()); List<Object> roots = new ArrayList<>();

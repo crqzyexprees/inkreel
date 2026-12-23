@@ -8,7 +8,7 @@ use std::{
 };
 
 use iced::widget::image::Handle;
-use inkreel_runner::Client;
+use inkreel_runner::AnyEngine as Client;
 
 /// Max slice height; GPUs commonly limit textures to 8192 px, so stay well under.
 const MAX_SLICE: u32 = 4096;

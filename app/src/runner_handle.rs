@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use inkreel_runner::{Client, Runner, RunnerConfig};
+use inkreel_runner::{AnyEngine as Client, AnyRunner as Runner, EngineKind, RunnerConfig};
 
 #[derive(Clone)]
 pub struct RunnerHandle {
@@ -46,10 +46,11 @@ impl RunnerHandle {
         let mut guard = self.inner.lock().await;
         if let Some(runner) = guard.as_mut() {
             if runner.is_alive() {
-                return Ok(runner.client().clone());
+                return Ok(runner.client());
             }
         }
-        if !self.cfg.runtime.jar_present() {
+        // The small engine (INKREEL_ENGINE=slim) does not need the Suwayomi download.
+        if EngineKind::from_env() == EngineKind::Suwayomi && !self.cfg.runtime.jar_present() {
             let progress = self.download.clone();
             self.cfg
                 .runtime
@@ -61,7 +62,7 @@ impl RunnerHandle {
                 .map_err(|e| e.to_string())?;
         }
         let runner = Runner::start(&self.cfg).await.map_err(|e| e.to_string())?;
-        let client = runner.client().clone();
+        let client = runner.client();
         *guard = Some(runner);
         self.touch();
         Ok(client)
