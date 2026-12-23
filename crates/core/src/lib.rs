@@ -46,6 +46,8 @@ pub enum Error {
     BadPin,
     #[error("wrong PIN")]
     WrongPin,
+    #[error("{0}")]
+    Sync(String),
     #[error("no such Profile")]
     NoSuchProfile,
     #[error("a hidden Profile needs a PIN")]

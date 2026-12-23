@@ -5,6 +5,7 @@
 //!   create <name> [backup-path | pin=<digits>]   create a Profile (restoring a Backup, or with a PIN)
 //!   waitfor question              until "Use your phone's source settings?" shows (or the Profile opened)
 //!   phone-settings yes|no         answer it, and wait until the Profile opens
+//!   sync-folder <path> / sync-key <key>|new / sync-now   Settings → Sync
 //!   restore <backup-path>         Settings → Restore into the open Profile, and wait for it
 //!   profile <name>                open a Profile
 //!   theme dark|book               Settings → Appearance → Theme, for the open Profile
@@ -406,6 +407,25 @@ impl App {
                 }
                 ap.waiting = wait(Wait::Opened);
                 Task::done(Message::Profiles(profiles::Msg::UsePhoneSettings(matches!(arg.as_str(), "yes" | "on" | "true"))))
+            }
+            // Settings → Sync: `sync-folder <path>`, `sync-key <key>|new`, `sync-now` (waits for it).
+            "sync-folder" | "sync-key" | "sync-now" => {
+                use crate::screens::settings::Msg;
+                let msg = match (cmd, arg.as_str()) {
+                    ("sync-folder", _) => Msg::SyncFolder(arg.clone()),
+                    ("sync-key", "new") => Msg::SyncNewKey,
+                    ("sync-key", _) => Msg::SyncKey(arg.clone()),
+                    _ => {
+                        ap.waiting = wait(Wait::Restored);
+                        Msg::SyncNow
+                    }
+                };
+                let nav = if matches!(self.screen, Screen::Settings(_)) { Task::none() } else { self.navigate(Tab::Settings) };
+                let done = self.update_settings(msg);
+                if let Some(k) = self.session.as_ref().and_then(|s| s.store.setting("sync_key").ok().flatten()) {
+                    tracing::info!("autopilot: sync key is {k}");
+                }
+                Task::batch([nav, done])
             }
             // Settings → Restore a Backup into the open Profile.
             "restore" => {

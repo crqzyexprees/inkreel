@@ -51,6 +51,75 @@ pub fn bridge_chapter(ours: Place, our_stamp: Stamp, theirs: &tachibk::BackupCha
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BridgeReport {
+    /// Chapters where the phone's place was newer and was taken here.
+    pub taken: usize,
+    /// Chapters where this Profile's place was newer and was written into the file.
+    pub written: usize,
+    pub same: usize,
+    /// Manga in the file that this Profile doesn't have (left as they are).
+    pub manga_not_here: usize,
+}
+
+/// The whole file: every chapter both sides have goes through [`bridge_chapter`]. What the
+/// phone had newer is written into this Profile; what this Profile had newer is written into
+/// `theirs`, which the caller then puts back where Komikku reads it. Everything else in
+/// `theirs` that `tachibk` knows is left as it was. Fields `tachibk` doesn't know are NOT kept
+/// (prost drops them), so this must not be pointed at a real phone's file yet.
+pub fn bridge_backup(store: &crate::ProfileStore, theirs: &mut tachibk::Backup, wall_ms: u64) -> crate::Result<BridgeReport> {
+    use rusqlite::{OptionalExtension, params};
+    let (_, state) = store.sync_capture(wall_ms)?;
+    // Stamps here are in the shared time; the phone's are by its own clock.
+    let offset = store.sync_clock()?.offset;
+    let mut report = BridgeReport::default();
+    for m in &mut theirs.manga {
+        let (source, Some(murl)) = (m.source_id(), m.url.clone()) else { continue };
+        let Some(manga_id) = store.find_manga(source, &murl)? else {
+            report.manga_not_here += 1;
+            continue;
+        };
+        for c in &mut m.chapters {
+            let Some(curl) = c.url.clone() else { continue };
+            let row: Option<(bool, bool, i64)> = store
+                .db
+                .query_row(
+                    "SELECT read, bookmark, last_page_read FROM chapter WHERE manga_id = ?1 AND url = ?2",
+                    params![manga_id, curl],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((read, bookmark, last_page_read)) = row else { continue };
+            let ours = Place { read, bookmark, last_page_read };
+            let key = format!("c\u{1f}{source}\u{1f}{murl}\u{1f}{curl}");
+            let mut stamp = state.regs.get(&key).map(|r| r.stamp).unwrap_or_default();
+            stamp.time = (stamp.time as i128 - offset as i128).max(0) as u64;
+            match bridge_chapter(ours, stamp, c) {
+                Bridge::Same => report.same += 1,
+                Bridge::TakeTheirs(_) => {
+                    store.db.execute(
+                        "UPDATE chapter SET read = ?1, bookmark = ?2, last_page_read = ?3 WHERE manga_id = ?4 AND url = ?5",
+                        params![c.read, c.bookmark, c.last_page_read, manga_id, curl],
+                    )?;
+                    report.taken += 1;
+                }
+                Bridge::WriteOurs { version, last_modified_at } => {
+                    c.read = read;
+                    c.bookmark = bookmark;
+                    c.last_page_read = last_page_read;
+                    c.version = version;
+                    c.last_modified_at = last_modified_at;
+                    report.written += 1;
+                }
+            }
+        }
+    }
+    // What was taken from the phone is a change here like any other, and goes on to the
+    // other copies of Inkreel at the next sync.
+    store.sync_capture(wall_ms)?;
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

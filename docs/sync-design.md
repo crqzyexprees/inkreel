@@ -1,7 +1,7 @@
 # Sync between copies of Inkreel: design for review
 
-Status: first working version on branch `big-bets/job-08` (2026-12-23). Not in the app's
-Settings yet. Please try to break it; "What is not promised" lists what we already know.
+Status: working version on branch `big-bets/job-08` (2026-12-23), with a Settings entry
+(folder, key, Sync now). Please try to break it; "What is not promised" lists what we already know.
 
 ## What it is for
 
@@ -37,21 +37,37 @@ Per register, the larger `(time, device, value)` wins. That order is total, so m
 commutative, associative and idempotent: any devices that have seen the same files hold the
 same state, in whatever order and however many times they read them, old copies included.
 
-A change made on a device is stamped `max(the device's clock, time of the stamp it holds + 1)`.
+A change made on a device is stamped `max(shared time, time of the stamp it holds + 1)`.
 So a change always beats everything its device had seen for that register, **whatever the
 clocks say**. That is the promise "no newer change is lost": if you changed something on a
-device that already had the other change, yours stays.
+device that already had the other change, yours stays. No wall clock is involved in that.
 
-When two devices change the same register without having seen each other's change, the later
-clock time wins, on every device alike. If a clock is wrong, that may not be the change made
-last by real time (measured below). Both devices still agree.
+When two devices change the same register without having seen each other's change, there is
+no order to recover: neither knew of the other. The later **shared time** wins, on every
+device alike. Shared time (`SharedClock`) is the device's clock plus an offset that only moves
+forward:
+
+- to the newest stamp seen in any file, so after devices have synced they count from the same
+  point, whatever their own clocks say;
+- over a backwards jump of the device's own clock;
+- and while the computer stays on, the time that passed is taken from its time-since-start
+  (which nobody sets, and which counts sleep), so setting the clock while it is on changes
+  nothing. (Linux only so far: `/proc/uptime` and the boot id.)
+
+What is left: a clock that is wrong when the computer starts and before it has synced. A
+change made then can beat, or lose to, a change made on another device at about the same time
+without either having seen the other. Both devices still agree on the result.
 
 ## The files
 
-Each device writes one file into the folder, holding its whole state; it only ever writes its
-own file (to a temporary name, then renamed), so folder tools never see two writers on one
-file. To sync, a device reads every `*.inksync` file in the folder, its own included, merges,
-saves to its database in one transaction, then rewrites its file if anything changed.
+Each device writes only its own files (to a temporary name, then renamed), so folder tools
+never see two writers on one file: one file with its whole state, then a small file per sync
+holding only the registers that changed (4 KiB for a few chapters). When the small files have
+added up (24 of them, or an eighth of the state) the whole state is written again and they
+are deleted. Any file is just a set of registers, so a reader doesn't need to know which is
+which or whose: it merges every `*.inksync` file it has not merged before (it remembers each
+by name, length and the 24 random bytes every write starts with), its own included, saves to
+its database in one transaction, then writes its changes.
 
 - A half-written, damaged or foreign file fails authentication and is skipped; it is tried
   again next time. A stale or duplicated ("conflicted copy") file is harmless: merging old
@@ -119,8 +135,9 @@ byte file; an empty device takes everything in 10.3 s; a normal sync after readi
   until the others have synced with it once.
 - **Reading Time** of the same chapter read on two devices apart is one device's figure, not
   the sum.
-- **A normal sync rewrites the device's whole file** (about 1.4 MB for the 10,000-manga test
-  Library). Small change files are the next step.
+- **The number of files in the folder changes as you read** (a small file per sync that had
+  changes), so someone watching the folder can count syncs that had changes, per device file
+  set they cannot tell apart from another Profile's.
 - **Not synced yet:** Edit info, Trackers, saved searches, page bookmarks, Local Library
   places, per-manga reader settings, Source settings. A category rename is a removal plus a
   new category.
