@@ -1,0 +1,6 @@
+jpg reader decode+scale: 60 pages, median 633 ms, mean 698 ms, slowest 1139 ms
+jxl reader decode+scale: 60 pages, median 1163 ms, mean 1195 ms, slowest 1716 ms
+jpg reader decode+scale: 60 pages, median 911 ms, mean 963 ms, slowest 1821 ms
+jxl reader decode+scale: 60 pages, median 1236 ms, mean 1296 ms, slowest 2939 ms
+jpg reader decode+scale: 60 pages, median 916 ms, mean 964 ms, slowest 1454 ms
+jxl reader decode+scale: 60 pages, median 1164 ms, mean 1201 ms, slowest 1751 ms

@@ -1,0 +1,3 @@
+reader decode+scale: 209 pages, median 455 ms, mean 631 ms, slowest 1969 ms
+jxl decode only: 209 pages, median 270 ms, mean 356 ms, slowest 1066 ms
+jxl via rebuilt jpeg: 209 pages, median 207 ms, mean 275 ms, slowest 1129 ms

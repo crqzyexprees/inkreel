@@ -1,0 +1,1 @@
+Tests: all 62 of the app's tests pass (2 that need the network are skipped), including the new one that repacks a book, checks the reader lists its pages, restores it and compares every byte; the 8 local-library tests in the core pass. The autopilot run found a real fault, now fixed: the reader did not list JPEG XL pages inside a CBZ.

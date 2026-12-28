@@ -1,0 +1,3 @@
+repack: 209 files, 209 pages converted, 0 kept as they were; 354151602 -> 270023835 bytes (23.8% smaller) in 232.4s; wrote /tmp/claude-0/s/544548556366/scratchpad/big-bets/jobs/07/data/bj1.small.cbz
+restore: 209 files, 209 pages converted, 0 kept as they were; 270023835 -> 354151602 bytes (-31.2% smaller) in 77.1s; wrote /tmp/claude-0/s/544548556366/scratchpad/big-bets/jobs/07/data/bj1.back.cbz
+{'pages': 209, 'repacked': 209, 'restore_identical': 209, 'before': 354182138, 'after': 270043503, 'pack_s': 232.46765732765198, 'restore_s': 77.18686294555664, 'original_unchanged': True}
