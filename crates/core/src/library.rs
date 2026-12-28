@@ -185,13 +185,38 @@ fn chapter_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChapterInfo> {
 const CHAPTER_SELECT: &str = "SELECT id, manga_id, url, name, scanlator, read, bookmark, last_page_read, \
      date_upload, chapter_number, source_order FROM chapter";
 
+/// Runs `f` again while SQLite answers "busy", starting no new try after 5 seconds (one started
+/// just before may still wait out the connection's own busy timeout).
+///
+/// The busy timeout alone doesn't cover opening a database: switching a file to WAL takes a read
+/// lock and then wants to write, and where two connections do that at once SQLite fails one at
+/// once rather than wait, since waiting could deadlock. Which one loses is a matter of timing,
+/// so it showed up every time under Wine and now and then on Linux. Only that case has been
+/// seen; the other statements of opening are wrapped too, to be safe.
+///
+/// Only for a statement run outside a transaction: inside one, a refusal doesn't go away by
+/// trying the statement again (the whole transaction would have to start again).
+pub(crate) fn while_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match f() {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r,
+        }
+    }
+}
+
 /// Profiles made before 1.4 have no `category.hidden`.
 fn add_category_hidden(db: &Connection) -> Result<()> {
     let there = || {
-        db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('category') WHERE name = 'hidden')", [], |r| r.get::<_, bool>(0))
+        while_busy(|| db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('category') WHERE name = 'hidden')", [], |r| r.get::<_, bool>(0)))
     };
     if !there()?
-        && let Err(e) = db.execute_batch("ALTER TABLE category ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+        && let Err(e) = while_busy(|| db.execute_batch("ALTER TABLE category ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0"))
         // Another connection (Library Update, Downloads) may have added it just now.
         && !there()?
     {
@@ -208,9 +233,9 @@ impl ProfileStore {
         // Background work (Library Update, Downloads) opens its own connection; wait for a
         // writer rather than failing with SQLITE_BUSY.
         db.busy_timeout(std::time::Duration::from_secs(5))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        while_busy(|| db.pragma_update(None, "journal_mode", "WAL"))?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
-        db.execute_batch(schema::PROFILE)?;
+        while_busy(|| db.execute_batch(schema::PROFILE))?;
         add_category_hidden(&db)?;
         Ok(Self { db, dir, profile_id })
     }
@@ -937,5 +962,78 @@ mod tests {
         assert!(ProfileStore::open(&data, id).unwrap().categories().unwrap()[0].hidden);
         store.set_category_hidden(old.id, false).unwrap();
         assert!(!store.categories().unwrap()[0].hidden);
+    }
+
+    /// Opening one Profile (and the app's list of Profiles) from several places at once, as two
+    /// windows, a Library Update and Downloads may, never fails. Both are from before 1.4 (the
+    /// Profile not yet WAL, neither with its `hidden` column), where SQLite refuses at once
+    /// instead of waiting, and openers race to add the column: without `while_busy` and the
+    /// second look for the column, this failed in 5 of 5 runs.
+    #[test]
+    fn several_open_the_same_profile_at_once() {
+        let has = |db: &std::path::Path, table: &str| -> bool {
+            Connection::open(db)
+                .unwrap()
+                .query_row(&format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = 'hidden')"), [], |r| r.get(0))
+                .unwrap()
+        };
+        for _ in 0..200 {
+            let dir = tempfile::tempdir().unwrap();
+            let data = DataDir::new(dir.path());
+            std::fs::create_dir_all(data.profile_dir(1)).unwrap();
+            let (app_db, profile_db) = (dir.path().join("app.db"), data.profile_dir(1).join("profile.db"));
+            Connection::open(&profile_db).unwrap().execute_batch("CREATE TABLE category (id INTEGER PRIMARY KEY, name TEXT);").unwrap();
+            Connection::open(&app_db)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TABLE profile (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, \
+                     pin_hash TEXT, color INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);",
+                )
+                .unwrap();
+            let results: Vec<Result<()>> = std::thread::scope(|t| {
+                let opens: Vec<_> = (0..4)
+                    .map(|_| t.spawn(|| Profiles::open(data.clone()).map(|_| ()).and(ProfileStore::open(&data, 1).map(|_| ()))))
+                    .collect();
+                opens.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            for r in results {
+                r.unwrap();
+            }
+            assert!(has(&app_db, "profile") && has(&profile_db, "category"));
+        }
+    }
+
+    /// A measurement, not a check: how often does SQLite refuse at once (despite a 5 second busy
+    /// timeout) when 4 connections open the same pre-WAL database together, the way
+    /// `ProfileStore::open` did before `while_busy`? Prints the count.
+    /// `cargo test -p inkreel-core -- --ignored --nocapture busy_without_waiting`
+    #[test]
+    #[ignore = "measurement"]
+    fn busy_without_waiting() {
+        let rounds = 100;
+        let mut refused = 0;
+        for round in 0..rounds {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("p.db");
+            Connection::open(&path).unwrap().execute_batch("CREATE TABLE category (id INTEGER PRIMARY KEY, name TEXT);").unwrap();
+            let open = || -> rusqlite::Result<()> {
+                let db = Connection::open(&path)?;
+                db.busy_timeout(std::time::Duration::from_secs(5))?;
+                db.pragma_update(None, "journal_mode", "WAL")?;
+                db.execute_batch(schema::PROFILE)?;
+                db.execute_batch("ALTER TABLE category ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0").or_else(|_| {
+                    db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('category') WHERE name = 'hidden')", [], |r| r.get::<_, bool>(0)).map(|_| ())
+                })
+            };
+            let results: Vec<_> = std::thread::scope(|t| (0..4).map(|_| t.spawn(open)).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
+            let busy = results.iter().filter(|r| matches!(r, Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy)).count();
+            if busy > 0 {
+                refused += 1;
+                if refused == 1 {
+                    println!("round {round}: {busy} of 4 openers refused: {:?}", results.iter().find(|r| r.is_err()));
+                }
+            }
+        }
+        println!("refused at once in {refused} of {rounds} rounds");
     }
 }

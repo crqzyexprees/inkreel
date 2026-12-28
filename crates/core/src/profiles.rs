@@ -42,11 +42,18 @@ impl Profiles {
         std::fs::create_dir_all(data.path())?;
         let db = Connection::open(data.path().join("app.db"))?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
-        db.execute_batch(schema::APP)?;
-        let has_hidden: bool =
-            db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('profile') WHERE name = 'hidden')", [], |r| r.get(0))?;
-        if !has_hidden {
-            db.execute_batch("ALTER TABLE profile ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")?;
+        // Two windows of Inkreel may start at once: see `while_busy`.
+        use crate::library::while_busy;
+        while_busy(|| db.execute_batch(schema::APP))?;
+        let has_hidden = || -> rusqlite::Result<bool> {
+            while_busy(|| db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('profile') WHERE name = 'hidden')", [], |r| r.get(0)))
+        };
+        if !has_hidden()?
+            && let Err(e) = while_busy(|| db.execute_batch("ALTER TABLE profile ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0"))
+            // Another start of Inkreel may have added it just now.
+            && !has_hidden()?
+        {
+            return Err(e.into());
         }
         Ok(Self { data, db })
     }

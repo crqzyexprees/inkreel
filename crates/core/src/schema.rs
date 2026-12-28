@@ -4,7 +4,8 @@ CREATE TABLE IF NOT EXISTS profile (
     name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
     pin_hash    TEXT,
     color       INTEGER NOT NULL DEFAULT 0,
-    created_at  INTEGER NOT NULL
+    created_at  INTEGER NOT NULL,
+    hidden      INTEGER NOT NULL DEFAULT 0
 );
 
 -- Wrong-PIN counter for the whole app (see Profiles::verify_pin).
