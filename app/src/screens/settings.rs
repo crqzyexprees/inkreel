@@ -146,10 +146,10 @@ pub fn backup_bytes(store: &ProfileStore) -> Result<Vec<u8>, String> {
 #[derive(Clone, Debug)]
 pub struct PhoneSettingsUsed {
     profile: i64,
+    /// The session's runner, to tell the same session from the Profile opened again.
+    runner: crate::runner_handle::RunnerHandle,
     summary: String,
     written: Result<usize, String>,
-    sources: Result<Vec<inkreel_runner::SourceInfo>, String>,
-    resume_downloads: bool,
     resume_update: bool,
 }
 
@@ -189,8 +189,7 @@ impl App {
     /// it, so what it was doing steps aside and carries on afterwards.
     fn use_phone_settings(&mut self, phone: PhoneSettings, summary: String) -> Task<Message> {
         let Some(s) = &mut self.session else { return Task::none() };
-        let resume_downloads = !s.downloads.paused;
-        s.downloads.pause();
+        s.downloads.hold();
         let resume_update = s.update.interrupt();
         s.runner_state = RunnerState::Starting;
         let (runner, data, profile) = (s.runner.clone(), self.data.clone(), s.profile.id);
@@ -198,6 +197,10 @@ impl App {
             async move {
                 let written = runner
                     .while_stopped(move || {
+                        // Deleted while the runner was stopping: don't make its folder again.
+                        if !data.profile_dir(profile).join("profile.db").exists() {
+                            return Err("the Profile is gone".to_owned());
+                        }
                         let store = ProfileStore::open(&data, profile).map_err(|e| e.to_string())?;
                         let n = inkreel_runner::write_phone_source_settings(&store.runner_dir(), &phone.prefs).map_err(|e| e.to_string())?;
                         store.merge_source_prefs(&phone.prefs).map_err(|e| e.to_string())?;
@@ -205,21 +208,18 @@ impl App {
                     })
                     .await
                     .flatten();
-                let sources = match runner.client().await {
-                    Ok(c) => c.sources().await.map_err(|e| e.to_string()),
-                    Err(e) => Err(e),
-                };
-                Box::new(PhoneSettingsUsed { profile, summary, written, sources, resume_downloads, resume_update })
+                // The runner is started again by the answer, and only if this session is still open.
+                Box::new(PhoneSettingsUsed { profile, runner, summary, written, resume_update })
             },
             Message::PhoneSettingsUsed,
         )
     }
 
     pub fn phone_settings_used(&mut self, done: PhoneSettingsUsed) -> Task<Message> {
-        let Some(s) = self.session.as_mut().filter(|s| s.profile.id == done.profile) else { return Task::none() };
-        if done.resume_downloads {
-            s.downloads.paused = false;
-        }
+        let Some(s) = self.session.as_mut().filter(|s| s.profile.id == done.profile && s.runner.is(&done.runner)) else {
+            return Task::none();
+        };
+        s.downloads.held = false;
         match done.written {
             Ok(n) => {
                 let sources = if n == 1 { "1 Source".to_owned() } else { format!("{n} Sources") };
@@ -227,7 +227,7 @@ impl App {
             }
             Err(e) => self.error(format!("{}, but your phone's Source settings couldn't be used: {e}", done.summary)),
         }
-        let started = self.update(Message::RunnerStarted(done.sources));
+        let started = self.start_runner();
         let downloads = self.pump_downloads();
         let update = if done.resume_update { self.start_library_update() } else { Task::none() };
         Task::batch([started, downloads, update])

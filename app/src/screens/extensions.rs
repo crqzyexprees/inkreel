@@ -40,7 +40,8 @@ pub enum Msg {
     Uninstall(String),
     Update(String),
     UpdateAll,
-    Done(Vec<String>, Result<Vec<inkreel_runner::SourceInfo>, String>),
+    /// Installs, updates or uninstalls finished in this Profile: their packages, and the Sources now.
+    Done(i64, Vec<String>, Result<Vec<inkreel_runner::SourceInfo>, String>),
     Filter(String),
     Lang(LangChoice),
     ShowNsfw(bool),
@@ -72,7 +73,11 @@ impl App {
             return Task::none();
         }
         // Handled wherever the person is now: installs often finish after they've moved on.
-        if let Msg::Done(pkgs, result) = msg {
+        if let Msg::Done(profile, pkgs, result) = msg {
+            // Another Profile's runner answered: its Sources aren't this Profile's.
+            if profile != s.profile.id {
+                return Task::none();
+            }
             let check = match result {
                 Ok(sources) => {
                     for src in &sources {
@@ -99,7 +104,7 @@ impl App {
             return Task::batch([check, self.update_extensions(Msg::Refresh)]);
         }
         let Screen::Extensions(state) = &mut self.screen else { return Task::none() };
-        let runner = s.runner.clone();
+        let (runner, profile) = (s.runner.clone(), s.profile.id);
         match msg {
             Msg::Refresh => {
                 state.loading = true;
@@ -142,14 +147,14 @@ impl App {
                 }
             }
             Msg::Install(pkg) | Msg::Update(pkg) | Msg::Uninstall(pkg) if is_busy(state, s, &pkg) => {}
-            Msg::Install(pkg) => return change(state, runner, vec![pkg], Action::Install),
-            Msg::Uninstall(pkg) => return change(state, runner, vec![pkg], Action::Uninstall),
-            Msg::Update(pkg) => return change(state, runner, vec![pkg], Action::Update),
+            Msg::Install(pkg) => return change(state, runner, profile, vec![pkg], Action::Install),
+            Msg::Uninstall(pkg) => return change(state, runner, profile, vec![pkg], Action::Uninstall),
+            Msg::Update(pkg) => return change(state, runner, profile, vec![pkg], Action::Update),
             Msg::UpdateAll => {
                 let pkgs: Vec<String> =
                     state.extensions.iter().filter(|e| e.is_installed && e.has_update).map(|e| e.pkg_name.clone()).collect();
                 if !pkgs.is_empty() {
-                    return change(state, runner, pkgs, Action::Update);
+                    return change(state, runner, profile, pkgs, Action::Update);
                 }
             }
             Msg::Done(..) => {}
@@ -206,8 +211,7 @@ impl App {
             }
             Msg::RepoIndex(Err(_)) => {}
             Msg::InstallNeeded => {
-                let (mut need, _) = needed(&state.source_pkgs, &s.sources, &s.library, &[]);
-                need.retain(|n| !state.busy.contains(&n.pkg));
+                let (need, _) = needed(&state.source_pkgs, &s.sources, &s.library, &[]);
                 return self.install_all(need);
             }
         }
@@ -225,6 +229,7 @@ enum Action {
 fn change(
     state: &mut State,
     runner: crate::runner_handle::RunnerHandle,
+    profile: i64,
     pkgs: Vec<String>,
     action: Action,
 ) -> Task<Message> {
@@ -248,7 +253,7 @@ fn change(
             }
             c.sources().await.map_err(|e| e.to_string())
         },
-        move |r| Message::Extensions(Msg::Done(pkgs.clone(), r)),
+        move |r| Message::Extensions(Msg::Done(profile, pkgs.clone(), r)),
     )
 }
 

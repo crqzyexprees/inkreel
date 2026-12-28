@@ -234,7 +234,11 @@ impl App {
     }
 
     /// Install these one after the other. One that fails doesn't stop the rest.
-    pub fn install_all(&mut self, need: Vec<Need>) -> Task<Message> {
+    pub fn install_all(&mut self, mut need: Vec<Need>) -> Task<Message> {
+        // Not twice at once: one may be installing from the Extensions tab already.
+        if let crate::app::Screen::Extensions(state) = &self.screen {
+            need.retain(|n| !state.busy.contains(&n.pkg));
+        }
         let Some(s) = &mut self.session else { return Task::none() };
         if need.is_empty() || s.installing.is_some() {
             return Task::none();
@@ -267,7 +271,7 @@ impl App {
                 let c = runner.client().await?;
                 c.sources().await.map_err(|e| e.to_string())
             },
-            move |r| Message::Extensions(extensions::Msg::Done(done.done.clone(), r)),
+            move |r| Message::Extensions(extensions::Msg::Done(profile, done.done.clone(), r)),
         )
     }
 }

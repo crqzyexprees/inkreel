@@ -368,7 +368,7 @@ impl PrefValue {
 
 #[derive(Clone, PartialEq, Message)]
 struct RawSourcePrefs {
-    #[prost(string, tag = "1")]
+    #[prost(string, required, tag = "1")]
     source_key: String,
     #[prost(message, repeated, tag = "2")]
     prefs: Vec<RawPreference>,
@@ -376,44 +376,49 @@ struct RawSourcePrefs {
 
 #[derive(Clone, PartialEq, Message)]
 struct RawPreference {
-    #[prost(string, tag = "1")]
+    #[prost(string, required, tag = "1")]
     key: String,
     #[prost(message, optional, tag = "2")]
     value: Option<RawPrefValue>,
 }
 
 /// kotlinx-serialization's polymorphic wrapper.
+///
+/// Every value field here is `required`, so it is written even when it holds its default
+/// (`false`, `0`, `""`, an empty message): Mihon's classes have no defaults, and kotlinx turns
+/// a missing one into an error that fails the phone's whole Restore. (A plain proto3 field is
+/// left out at its default.) A set's elements stay `repeated`: Mihon writes none for an empty set.
 #[derive(Clone, PartialEq, Message)]
 struct RawPrefValue {
-    #[prost(string, tag = "1")]
+    #[prost(string, required, tag = "1")]
     type_name: String,
-    #[prost(bytes = "vec", tag = "2")]
+    #[prost(bytes = "vec", required, tag = "2")]
     value: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 struct IntValue {
-    #[prost(int32, tag = "1")]
+    #[prost(int32, required, tag = "1")]
     value: i32,
 }
 #[derive(Clone, PartialEq, Message)]
 struct LongValue {
-    #[prost(int64, tag = "1")]
+    #[prost(int64, required, tag = "1")]
     value: i64,
 }
 #[derive(Clone, PartialEq, Message)]
 struct FloatValue {
-    #[prost(float, tag = "1")]
+    #[prost(float, required, tag = "1")]
     value: f32,
 }
 #[derive(Clone, PartialEq, Message)]
 struct StringValue {
-    #[prost(string, tag = "1")]
+    #[prost(string, required, tag = "1")]
     value: String,
 }
 #[derive(Clone, PartialEq, Message)]
 struct BoolValue {
-    #[prost(bool, tag = "1")]
+    #[prost(bool, required, tag = "1")]
     value: bool,
 }
 #[derive(Clone, PartialEq, Message)]
@@ -538,34 +543,82 @@ mod tests {
         assert_eq!(occurrences, 2);
     }
 
-    /// Bytes as Mihon writes them: a BackupSourcePreferences with one pref of each kind, built
-    /// by hand from the wire format (not with this crate's encoder).
-    fn mihon_source_prefs() -> Vec<u8> {
-        fn field(tag: u32, wire: u8, body: &[u8]) -> Vec<u8> {
-            let mut out = vec![((tag << 3) as u8) | wire];
-            if wire == 2 {
-                out.push(body.len() as u8);
-            }
-            out.extend_from_slice(body);
-            out
+    /// One field in protobuf's wire format (short bodies only).
+    fn field(tag: u32, wire: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![((tag << 3) as u8) | wire];
+        if wire == 2 {
+            out.push(body.len() as u8);
         }
-        let pref = |key: &str, class: &str, inner: Vec<u8>| {
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// A BackupSourcePreferences as Mihon writes it, built by hand from the wire format (not
+    /// with this crate's encoder): (key, value class, value message) for each pref.
+    fn mihon_bytes(source_key: &str, prefs: &[(&str, &str, Vec<u8>)]) -> Vec<u8> {
+        let mut out = field(1, 2, source_key.as_bytes());
+        for (key, class, inner) in prefs {
             let name = format!("eu.kanade.tachiyomi.data.backup.models.{class}");
-            let value = [field(1, 2, name.as_bytes()), field(2, 2, &inner)].concat();
-            field(2, 2, &[field(1, 2, key.as_bytes()), field(2, 2, &value)].concat())
-        };
-        [
-            field(1, 2, b"source_2499283573021220255"),
-            pref("i", "IntPreferenceValue", field(1, 0, &[0x2a])),
-            pref("l", "LongPreferenceValue", field(1, 0, &[0x80, 0x80, 0x80, 0x80, 0x10])),
-            pref("f", "FloatPreferenceValue", field(1, 5, &1.5f32.to_le_bytes())),
-            pref("s", "StringPreferenceValue", field(1, 2, b".256.jpg")),
-            pref("e", "StringPreferenceValue", field(1, 2, b"")),
-            pref("b", "BooleanPreferenceValue", field(1, 0, &[1])),
-            pref("set", "StringSetPreferenceValue", [field(1, 2, b"ja"), field(1, 2, b"ko")].concat()),
-            pref("x", "SomethingNewPreferenceValue", field(1, 0, &[1])),
+            let value = [field(1, 2, name.as_bytes()), field(2, 2, inner)].concat();
+            out.extend(field(2, 2, &[field(1, 2, key.as_bytes()), field(2, 2, &value)].concat()));
+        }
+        out
+    }
+
+    /// One pref of each kind Mihon has.
+    fn mihon_known_prefs() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+        vec![
+            ("i", "IntPreferenceValue", field(1, 0, &[0x2a])),
+            ("l", "LongPreferenceValue", field(1, 0, &[0x80, 0x80, 0x80, 0x80, 0x10])),
+            ("f", "FloatPreferenceValue", field(1, 5, &1.5f32.to_le_bytes())),
+            ("s", "StringPreferenceValue", field(1, 2, b".256.jpg")),
+            ("e", "StringPreferenceValue", field(1, 2, b"")),
+            ("b", "BooleanPreferenceValue", field(1, 0, &[1])),
+            ("set", "StringSetPreferenceValue", [field(1, 2, b"ja"), field(1, 2, b"ko")].concat()),
         ]
-        .concat()
+    }
+
+    /// Mihon's bytes for one pref of each kind, and one of a kind this crate doesn't know.
+    fn mihon_source_prefs() -> Vec<u8> {
+        let mut prefs = mihon_known_prefs();
+        prefs.push(("x", "SomethingNewPreferenceValue", field(1, 0, &[1])));
+        mihon_bytes("source_2499283573021220255", &prefs)
+    }
+
+    /// Our encoder writes what Mihon writes, byte for byte. Mihon's value classes have no
+    /// defaults, so a `false` or `0` left out (as protobuf does by default) makes the phone
+    /// refuse the whole Backup.
+    #[test]
+    fn source_preferences_encode_as_mihon_writes_them() {
+        let read = SourcePreferences::decode_raw(&mihon_source_prefs()).unwrap();
+        assert_eq!(read.encode_raw(), mihon_bytes("source_2499283573021220255", &mihon_known_prefs()));
+
+        let pref = |key: &str, value| Preference { key: key.into(), value };
+        let defaults = SourcePreferences {
+            source_key: "source_1".into(),
+            prefs: vec![
+                pref("i", PrefValue::Int(0)),
+                pref("l", PrefValue::Long(0)),
+                pref("f", PrefValue::Float(0.0)),
+                pref("s", PrefValue::String(String::new())),
+                pref("b", PrefValue::Bool(false)),
+                pref("set", PrefValue::StringSet(Vec::new())),
+            ],
+        };
+        let mihon = mihon_bytes(
+            "source_1",
+            &[
+                ("i", "IntPreferenceValue", field(1, 0, &[0])),
+                ("l", "LongPreferenceValue", field(1, 0, &[0])),
+                ("f", "FloatPreferenceValue", field(1, 5, &0f32.to_le_bytes())),
+                ("s", "StringPreferenceValue", field(1, 2, b"")),
+                ("b", "BooleanPreferenceValue", field(1, 0, &[0])),
+                // An empty set has no elements to write, but its (empty) value is still there.
+                ("set", "StringSetPreferenceValue", Vec::new()),
+            ],
+        );
+        assert_eq!(defaults.encode_raw(), mihon);
+        assert_eq!(SourcePreferences::decode_raw(&mihon).unwrap(), defaults);
     }
 
     #[test]

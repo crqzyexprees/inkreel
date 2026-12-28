@@ -22,7 +22,19 @@ pub struct RunnerHandle {
     pub download: Arc<(AtomicU64, AtomicU64)>,
 }
 
+impl std::fmt::Debug for RunnerHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RunnerHandle")
+    }
+}
+
 impl RunnerHandle {
+    /// Whether both are the same open session's runner: a Profile closed and opened again gets
+    /// a new handle, so an answer for the old one can be told apart.
+    pub fn is(&self, other: &RunnerHandle) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub fn new(cfg: RunnerConfig) -> Self {
         Self {
             cfg,

@@ -50,6 +50,9 @@ pub struct Queue {
     pub failed: Vec<(Job, String)>,
     /// Paused by the person: nothing new starts until Resume.
     pub paused: bool,
+    /// Held while the runner is stopped to write its settings: like a pause, but not the
+    /// person's, so it isn't saved or shown, and ends by itself.
+    pub held: bool,
     /// Chapters finished since the queue last emptied (for the "done" toast).
     finished: usize,
 }
@@ -75,7 +78,7 @@ impl Queue {
 
     /// Downloads running or about to run (a paused queue isn't busy).
     pub fn is_busy(&self) -> bool {
-        self.active.is_some() || (!self.paused && !self.waiting.is_empty())
+        self.active.is_some() || (!self.paused && !self.held && !self.waiting.is_empty())
     }
 
     /// Anything for the Downloads view to show.
@@ -115,6 +118,16 @@ impl Queue {
     /// in the page cache, so it resumes where it was).
     pub fn pause(&mut self) {
         self.paused = true;
+        self.stop_active();
+    }
+
+    /// Step aside while the runner is stopped (see `held`), without touching the person's Pause.
+    pub fn hold(&mut self) {
+        self.held = true;
+        self.stop_active();
+    }
+
+    fn stop_active(&mut self) {
         if let Some(a) = self.active.take() {
             a.handle.abort();
             let _ = std::fs::remove_file(part_file(&a.job.target));
@@ -238,7 +251,7 @@ impl App {
 
     pub fn pump_downloads(&mut self) -> Task<Message> {
         let Some(s) = &mut self.session else { return Task::none() };
-        if s.downloads.active.is_some() || s.downloads.paused {
+        if s.downloads.active.is_some() || s.downloads.paused || s.downloads.held {
             return Task::none();
         }
         let Some(job) = s.downloads.waiting.pop_front() else {
@@ -647,5 +660,19 @@ mod tests {
         q.pause();
         assert!(!q.is_busy(), "the runner may sleep while Downloads are paused");
         assert!(q.has_anything());
+    }
+
+    /// Holding the queue for a settings write isn't the person's Pause: it isn't saved, and
+    /// neither undoes nor overrides a Pause pressed meanwhile.
+    #[test]
+    fn holding_the_queue_leaves_the_persons_pause_alone() {
+        let mut q = Queue::default();
+        q.waiting.push_back(job(1));
+        q.hold();
+        assert!(!q.is_busy());
+        assert!(!q.paused, "a hold must not be saved as a pause");
+        q.pause();
+        q.held = false;
+        assert!(q.paused && !q.is_busy(), "a Pause pressed during the hold stays");
     }
 }

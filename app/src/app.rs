@@ -655,8 +655,8 @@ impl App {
                     return self.check_install_offer();
                 }
                 if let Err(e) = s.store.add_extension_repo(&repo) {
-                    self.error(e.to_string());
-                    return Task::none();
+                    self.error(format!("Couldn't add the Repo: {e}"));
+                    return self.check_install_offer();
                 }
                 let runner = s.runner.clone();
                 let url = repo.index_url.clone().unwrap_or_default();
