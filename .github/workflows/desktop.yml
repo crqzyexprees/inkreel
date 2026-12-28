@@ -55,7 +55,7 @@ jobs:
           path: target/windows/downloads
           key: windows-downloads-${{ hashFiles('packaging/windows/pins.sh', 'packaging/appimage/pins.sh') }}
       - name: Tests
-        run: cargo test --workspace --locked --target x86_64-pc-windows-gnu
+        run: cargo test --workspace --locked --no-fail-fast --target x86_64-pc-windows-gnu
       - name: Build the app and its installer
         if: ${{ !cancelled() }}
         run: packaging/windows/build.sh
@@ -161,7 +161,7 @@ jobs:
           brew install dav1d libarchive pkgconf dylibbundler
           echo "PKG_CONFIG_PATH=$(brew --prefix dav1d)/lib/pkgconfig:$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Build Inkreel.app and the disk image
         if: ${{ !cancelled() }}
         env:
