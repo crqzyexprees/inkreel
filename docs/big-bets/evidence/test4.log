@@ -1,0 +1,57 @@
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.20s
+
+     Running unittests src/lib.rs (/tmp/claude-0/s/544548556366/scratchpad/big-bets/jobs/08/target2/release/deps/tachibk-232c1bdcae58198a)
+
+running 11 tests
+test tests::categories_are_unpacked ... ok
+test tests::missing_favorite_means_true ... ok
+test tests::decodes_source_preferences ... ok
+test tests::non_favorite_survives_roundtrip ... ok
+test tests::real_backup_source_preferences_decode ... ok
+test tests::saved_searches_are_field_600 ... ok
+test tests::source_id_only_from_source_keys ... ok
+test tests::patching_a_chapter_keeps_unknown_fields_byte_for_byte ... ok
+test tests::real_backup_roundtrip ... ok
+test tests::sync_fields_survive_a_round_trip ... ok
+--
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Doc-tests inkreel_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests tachibk
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+TESTDONE
+EXDONE
+error: could not compile `thiserror-impl` (lib)
+
+Caused by:
+  No space left on device (os error 28)
+
+Caused by:
+  failed to parse process output: `/root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc --crate-name thiserror_impl --edition=2021 /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-impl-2.0.21/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type proc-macro --emit=dep-info,link -C prefer-dynamic -C opt-level=2 -C embed-bitcode=no -C debuginfo=2 -C debug-assertions=on --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=fbe31e9f1ce96422 -C extra-filename=-7ffc456afc54ca07 --out-dir /tmp/claude-0/s/544548556366/scratchpad/big-bets/jobs/08/target2/debug/deps -L dependency=/tmp/claude-0/s/544548556366/scratchpad/big-bets/jobs/08/target2/debug/deps --extern proc_macro2=/tmp/claude-0/s/544548556366/scratchpad/big-bets/jobs/08/target2/debug/deps/libproc_macro2-4e4dbc789a005fdc.rlib --extern quote=/tmp/claude-0/s/544548556366/scratchpad/big-bets/jobs/08/target2/debug/deps/libquote-95d8351039f822ec.rlib --extern syn=/tmp/claude-0/s/544548556366/scratchpad/big-bets/jobs/08/target2/debug/deps/libsyn-e968d5b99c0f44b7.rlib --extern proc_macro --cap-lints allow` (exit status: 101)
+warning: build failed, waiting for other jobs to finish...
+warning: libsqlite3-sys@0.35.0: sqlite3/sqlite3.c:262856:1: fatal error: error writing to /tmp/cc0sl25k.s: No space left on device
+warning: libsqlite3-sys@0.35.0: 262856 | SQLITE_API const char *sqlite3_sourceid(void){ return SQLITE_SOURCE_ID; }
+warning: libsqlite3-sys@0.35.0:        | ^~~~~~~~~~
+warning: libsqlite3-sys@0.35.0: compilation terminated.
+error: failed to run custom build command for `libsqlite3-sys v0.35.0`
+
+Caused by:
+  process didn't exit successfully: `/tmp/claude-0/s/544548556366/scratchpad/big-bets/jobs/08/target2/debug/build/libsqlite3-sys-195b3ce10d69a39e/build-script-build` (exit status: 1)
+  --- stdout
+  cargo:rerun-if-env-changed=LIBSQLITE3_SYS_USE_PKG_CONFIG
+  cargo:include=/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.35.0/sqlite3
+  cargo:rerun-if-changed=sqlite3/sqlite3.c
+  cargo:rerun-if-changed=sqlite3/wasm32-wasi-vfs.c
+  cargo:rerun-if-env-changed=SQLITE_MAX_VARIABLE_NUMBER
+  cargo:rerun-if-env-changed=SQLITE_MAX_EXPR_DEPTH
+WINDONE
+APPTESTDONE

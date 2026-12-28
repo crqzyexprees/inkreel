@@ -1,0 +1,21 @@
+== both read chapter 2 of manga 1 while apart: phone to page 5, then Inkreel to page 12
+== Inkreel syncs: GET, bridge, PUT If-Match
+bridge: BridgeReport { taken: 0, written: 1, same: 14, manga_not_here: 0 }
+PUT -> 201
+== phone syncs with Komikku's rule (it had the same chapter at version 1: the tie)
+PUT -> 201
+phone/local: page 5 version 1
+Inkreel: page 12
+== second round: Inkreel sees the phone's older place at version 1 and writes version 2; the phone syncs
+bridge: BridgeReport { taken: 0, written: 1, same: 14, manga_not_here: 0 }
+PUT -> 201
+PUT -> 201
+phone/local: page 12 version 2
+Inkreel: page 12
+== the phone reads on to page 20; phone syncs; Inkreel syncs
+PUT -> 201
+bridge: BridgeReport { taken: 1, written: 0, same: 14, manga_not_here: 0 }
+PUT -> 201
+phone/local: page 20 version 3
+Inkreel: page 20
+== a stale upload is refused: PUT with an old ETag -> 412

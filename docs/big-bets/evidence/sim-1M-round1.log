@@ -1,0 +1,8 @@
+Inkreel rule, faults + wrong clocks: 1000000 schedules (seeds 0..1000000), 18750466 changes, 21201843 syncs, 2168805 crashes, 27509978 bad or other-Profile files skipped, 2398678 restores of an old copy, 1840 s
+  devices that ended different: 0   a change lost to one its author had seen: 0   damaged file accepted: 0   final value not the last by true time: 397132 (39.713%)   first failing seed: None
+Inkreel rule, faults, right clocks: 100000 schedules (seeds 0..100000), 1876916 changes, 2120043 syncs, 216799 crashes, 2748110 bad or other-Profile files skipped, 239257 restores of an old copy, 226 s
+  devices that ended different: 0   a change lost to one its author had seen: 0   damaged file accepted: 0   final value not the last by true time: 0 (0.000%)   first failing seed: None
+Inkreel rule, no faults, right clocks: 100000 schedules (seeds 0..100000), 1886310 changes, 2120426 syncs, 0 crashes, 2120426 bad or other-Profile files skipped, 0 restores of an old copy, 215 s
+  devices that ended different: 0   a change lost to one its author had seen: 0   damaged file accepted: 0   final value not the last by true time: 0 (0.000%)   first failing seed: None
+Komikku tie rule, no faults (comparison): 100000 schedules (seeds 0..100000), 2000980 changes, 2120426 syncs, 0 crashes, 2120426 bad or other-Profile files skipped, 0 restores of an old copy, 217 s
+  devices that ended different: 53662   a change lost to one its author had seen: 0   damaged file accepted: 0   final value not the last by true time: 72558 (72.558%)   first failing seed: Some(0)

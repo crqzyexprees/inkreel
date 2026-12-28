@@ -1,0 +1,1 @@
+60 passed, 0 failed, 2 ignored (<code>cargo test --release -p inkreel</code>).

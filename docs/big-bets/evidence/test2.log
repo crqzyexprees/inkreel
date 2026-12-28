@@ -1,0 +1,28 @@
+test sync::store::tests::two_profiles_carry_on_where_the_other_stopped ... FAILED
+test sync::tests::a_local_change_beats_what_the_device_held_even_with_a_clock_far_behind ... ok
+test sync::tests::files_round_trip_and_reject_damage_and_other_keys ... ok
+test sync::tests::merge_is_a_join ... ok
+test sync::tests::padded_sizes ... ok
+test sync::tests::shared_clock_follows_the_fastest_and_never_goes_back ... ok
+test sync::sim::tests::the_simulator_can_see_a_bad_rule ... ok
+test sync::store::tests::random_use_of_three_real_profiles_ends_the_same ... ok
+test sync::sim::tests::inkreel_rule_survives_faults_and_wrong_clocks ... ok
+
+failures:
+
+---- sync::store::tests::two_profiles_carry_on_where_the_other_stopped stdout ----
+--
+thread 'sync::store::tests::two_profiles_carry_on_where_the_other_stopped' (6820) panicked at crates/core/src/sync/store.rs:713:9:
+one change is one small file: SyncReport { files_merged: 1, files_skipped: 0, local_changes: 3, pulled: 0, files_known: 1, wrote_bytes: Some(4136), wrote_whole: false, registers: 7 }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sync::store::tests::two_profiles_carry_on_where_the_other_stopped
+
+test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 46 filtered out; finished in 15.22s
+
+error: test failed, to rerun pass `-p inkreel-core --lib`
+TESTDONE
+    Finished `release` profile [optimized] target(s) in 2m 09s
+EXDONE

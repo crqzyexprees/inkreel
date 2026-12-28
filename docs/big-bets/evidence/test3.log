@@ -1,0 +1,31 @@
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.77s
+
+     Running unittests src/lib.rs (/tmp/claude-0/s/544548556366/scratchpad/big-bets/jobs/08/target2/release/deps/tachibk-232c1bdcae58198a)
+
+running 10 tests
+test tests::categories_are_unpacked ... ok
+test tests::decodes_source_preferences ... ok
+test tests::missing_favorite_means_true ... ok
+test tests::non_favorite_survives_roundtrip ... ok
+test tests::real_backup_roundtrip ... ok
+test tests::real_backup_source_preferences_decode ... ok
+test tests::source_preferences_stay_raw_in_a_roundtrip ... ok
+test tests::sync_fields_survive_a_round_trip ... ok
+--
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Doc-tests inkreel_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests tachibk
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+TESTDONE
+    Finished `release` profile [optimized] target(s) in 0.41s
+EXDONE

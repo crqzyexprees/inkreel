@@ -1,0 +1,18 @@
+making the Library on device A: 29.11 s
+device A, first sync (note every change, write its file): 4.28 s
+  SyncReport { files_merged: 0, files_skipped: 0, local_changes: 120008, pulled: 0, wrote_bytes: Some(1441832), registers: 120008 }
+device B, first sync (empty Profile takes everything): 10.25 s
+  SyncReport { files_merged: 1, files_skipped: 0, local_changes: 0, pulled: 120008, wrote_bytes: Some(1441832), registers: 120008 }
+device B, normal sync after reading to page 15 of one chapter: 2.49 s
+  SyncReport { files_merged: 2, files_skipped: 0, local_changes: 1, pulled: 0, wrote_bytes: Some(1441832), registers: 120008 }
+device A, normal sync (takes that one change): 2.53 s
+  SyncReport { files_merged: 2, files_skipped: 0, local_changes: 0, pulled: 1, wrote_bytes: Some(1441832), registers: 120008 }
+device A, sync with nothing new anywhere: 2.13 s
+  SyncReport { files_merged: 2, files_skipped: 0, local_changes: 0, pulled: 0, wrote_bytes: None, registers: 120008 }
+device B, sync with nothing new on B (A's file changed): 1.86 s
+  SyncReport { files_merged: 2, files_skipped: 0, local_changes: 0, pulled: 0, wrote_bytes: None, registers: 120008 }
+both devices hold the same state: yes; device A carries on at page 15: yes
+  in the folder: 2d5e7d639b9fc99f669e9aa18ed777c2.inksync (1441832 bytes)
+  in the folder: fc55a1584cc129b105dd84f0dcab28ed.inksync (1441832 bytes)
+  profile.db on device a: 102457344 bytes
+  profile.db on device b: 60047360 bytes
