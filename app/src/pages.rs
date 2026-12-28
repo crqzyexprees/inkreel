@@ -53,7 +53,7 @@ pub async fn fetch(client: Option<Client>, path: String, cache: PathBuf) -> Resu
 pub async fn cached(cache: &Path) -> Option<Vec<u8>> {
     let bytes = tokio::fs::read(cache).await.ok()?;
     // Refresh mtime so the cache trims least-recently-read pages first.
-    let _ = std::fs::File::open(cache).and_then(|f| f.set_modified(SystemTime::now()));
+    let _ = std::fs::OpenOptions::new().write(true).open(cache).and_then(|f| f.set_modified(SystemTime::now()));
     Some(bytes)
 }
 
@@ -186,7 +186,7 @@ mod tests {
             let p = dir.path().join(name);
             std::fs::write(&p, vec![0u8; 100]).unwrap();
             let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + i as u64 * 10);
-            std::fs::File::open(&p).unwrap().set_modified(t).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_modified(t).unwrap();
         }
         trim_cache(dir.path(), 250);
         assert_eq!(files(dir.path()), vec!["mid", "new"]);

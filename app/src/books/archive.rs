@@ -88,7 +88,7 @@ fn unpacked(path: &Path) -> Result<PathBuf, String> {
     let index = dir.join(INDEX);
     if index.is_file() {
         // Mark as recently used for the cache trim.
-        let _ = std::fs::File::open(&index).and_then(|f| f.set_modified(SystemTime::now()));
+        let _ = std::fs::OpenOptions::new().write(true).open(&index).and_then(|f| f.set_modified(SystemTime::now()));
         return Ok(dir);
     }
     let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
@@ -234,7 +234,7 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("00000.jpg"), vec![0u8; 100]).unwrap();
             std::fs::write(d.join(INDEX), "00000.jpg").unwrap();
-            let f = std::fs::File::open(d.join(INDEX)).unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(d.join(INDEX)).unwrap();
             f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1000 * (i as u64 + 1))).unwrap();
         }
         // "a" is oldest but in use; "b" goes instead.
