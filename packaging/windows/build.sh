@@ -169,7 +169,14 @@ if [[ $on_windows == 1 ]]; then
 else
     w() { echo "$1"; }
 fi
-(cd "$here" && makensis -V2 -DVERSION="$version" -DSTAGE="$(w "$stage")" -DOUT="$(w "$out")" \
+makensis=makensis
+if ! command -v makensis >/dev/null 2>&1; then
+    # MSYS2's MINGW64 no longer packages NSIS; use the ordinary Windows install of it.
+    for d in "/c/Program Files (x86)/NSIS" "/c/Program Files/NSIS"; do
+        [[ -x "$d/makensis.exe" ]] && makensis="$d/makensis.exe"
+    done
+fi
+(cd "$here" && MSYS2_ARG_CONV_EXCL='*' "$makensis" -V2 -DVERSION="$version" -DSTAGE="$(w "$stage")" -DOUT="$(w "$out")" \
     -DICON="$(w "$src/assets/icons/inkreel.ico")" -DSIZE_KB="$size_kb" inkreel.nsi)
 (cd "$src/dist" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
 echo "== $out ($(du -m "$out" | cut -f1) MB)"

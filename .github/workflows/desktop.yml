@@ -39,10 +39,11 @@ jobs:
           update: true
           install: >-
             mingw-w64-x86_64-gcc mingw-w64-x86_64-dav1d mingw-w64-x86_64-libarchive
-            mingw-w64-x86_64-pkgconf mingw-w64-x86_64-nsis unzip
-      - name: Rust for the MinGW toolchain
+            mingw-w64-x86_64-pkgconf unzip
+      - name: Rust for the MinGW toolchain, and NSIS
         shell: pwsh
         run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
           rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --no-self-update
           rustup default stable-x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
