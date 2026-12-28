@@ -218,7 +218,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libdav1d-dev libarchive-dev \
-            libwebkit2gtk-4.1-dev pkg-config xvfb openjdk-21-jre-headless
+            libwebkit2gtk-4.1-dev pkg-config xvfb libxkbcommon-x11-0 openjdk-21-jre-headless
       - run: cargo build --release --locked -p inkreel -p inkreel-novel
       - name: Drive the app
         run: |
