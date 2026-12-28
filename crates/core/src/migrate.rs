@@ -43,10 +43,10 @@ impl ProfileStore {
     /// Carry `from`'s progress over to `to` (already in the store with its chapters synced) and
     /// put `to` in the Library.
     pub fn migrate_manga(&self, from: i64, to: i64, opts: MigrateOptions) -> Result<MigrateReport> {
+        let tx = self.write_tx()?;
         let old = self.chapters(from)?;
         let new = self.chapters(to)?;
         let mut report = MigrateReport::default();
-        let tx = self.write_tx()?;
 
         if opts.chapters {
             let by_number: HashMap<i64, &crate::library::ChapterInfo> =

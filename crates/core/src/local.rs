@@ -409,9 +409,9 @@ impl ProfileStore {
 
     /// Save reading progress and add Reading Time (kept by fingerprint, so it outlives the item).
     pub fn record_local_progress(&self, id: i64, page: i64, finished: bool, spent_ms: i64) -> Result<()> {
+        let tx = self.write_tx()?;
         let Some(item) = self.local_item(id)? else { return Ok(()) };
         let now = now_millis();
-        let tx = self.write_tx()?;
         tx.execute(
             "UPDATE local_item SET last_page = ?2, finished = MAX(finished, ?3), last_read = ?4 WHERE id = ?1",
             params![id, page, finished, now],

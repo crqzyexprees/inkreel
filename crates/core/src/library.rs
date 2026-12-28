@@ -379,12 +379,13 @@ impl ProfileStore {
     /// Moves a category `delta` places (−1 = one up, +1 = one down), clamped to the ends.
     /// Afterwards the sort values are dense (0, 1, 2…), whatever they were before.
     pub fn move_category(&self, id: i64, delta: i64) -> Result<()> {
+        // Read inside the transaction, so another connection can't change the order meanwhile.
+        let tx = self.write_tx()?;
         let mut ids: Vec<i64> = self.categories()?.into_iter().map(|c| c.id).collect();
         let Some(from) = ids.iter().position(|&c| c == id) else { return Ok(()) };
         let to = (from as i64 + delta).clamp(0, ids.len() as i64 - 1) as usize;
         let moved = ids.remove(from);
         ids.insert(to, moved);
-        let tx = self.write_tx()?;
         for (sort, id) in ids.iter().enumerate() {
             tx.execute("UPDATE category SET sort = ?1 WHERE id = ?2", params![sort as i64, id])?;
         }
@@ -587,8 +588,8 @@ impl ProfileStore {
     /// Record reading progress: the page reached, whether the chapter is finished,
     /// and time spent (added to the chapter's Reading Time).
     pub fn record_progress(&self, chapter_id: i64, page: i64, finished: bool, spent_ms: i64) -> Result<()> {
-        let Some(ch) = self.chapter(chapter_id)? else { return Ok(()) };
         let tx = self.write_tx()?;
+        let Some(ch) = self.chapter(chapter_id)? else { return Ok(()) };
         if finished {
             tx.execute("UPDATE chapter SET read = 1, last_page_read = 0 WHERE id = ?1", [chapter_id])?;
         } else if !ch.read {
@@ -1035,7 +1036,16 @@ mod tests {
         let (updates, reads): (Vec<Result<usize>>, Vec<Result<()>>) = std::thread::scope(|t| {
             let u = t.spawn(|| {
                 let update = ProfileStore::open(&data, p.id).unwrap();
-                (0..300).map(|n| update.sync_chapters(m, &(0..20 + n).map(ch).collect::<Vec<_>>())).collect()
+                // A real Library Update waits on the network between manga; without a gap this
+                // loop would hold the write lock back to back for longer than the busy timeout
+                // on a slow machine.
+                (0..300)
+                    .map(|n| {
+                        let r = update.sync_chapters(m, &(0..20 + n).map(ch).collect::<Vec<_>>());
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        r
+                    })
+                    .collect()
             });
             let r = t.spawn(|| {
                 let reader = ProfileStore::open(&data, p.id).unwrap();

@@ -24,6 +24,10 @@ impl ProfileStore {
 
     /// Put these settings over the ones kept, one by one; settings not named here stay.
     pub fn merge_source_prefs(&self, prefs: &[SourcePreferences]) -> Result<()> {
+        // Usually nothing changed (each Create Backup asks): then don't wait for the write lock.
+        if prefs.iter().all(|p| p.prefs.is_empty()) {
+            return Ok(());
+        }
         let tx = self.write_tx()?;
         for new in prefs.iter().filter(|p| !p.prefs.is_empty()) {
             let kept: Option<Vec<u8>> = tx
