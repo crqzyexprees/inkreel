@@ -1,0 +1,93 @@
+{
+ "headline": "Inkreel reads a manga page aloud panel by panel and speaks its own screens on the way to a book; checked by independent markers on 8 new pages, the local helper read every line in the right order but named the speaker correctly on only 3 of 44 lines, and a listener answered 11 of 24 questions.",
+ "lede": "<b>N</b> reads the page, <b>.</b> and <b>,</b> step a panel, <b>F8</b> makes the app speak its screens. The words and their order are sound. What the picture shows and who is speaking, worked out on the reader's computer, are not: the listener got all 8 questions about the words, 2 of 8 about the picture and 1 of 8 about who was speaking.",
+ "bigs": [
+  [
+   "8 / 8",
+   "new pages with every line read in the right order (133 of 133 line pairs)"
+  ],
+  [
+   "3 / 44",
+   "lines with the right speaker; 8 were named, 5 of them wrongly"
+  ],
+  [
+   "11 / 24",
+   "listener questions right: words 8 of 8, picture 2 of 8, speaker 1 of 8"
+  ],
+  [
+   "47 vs 40",
+   "panels found against the marker's count: it now cuts too much; right count on 3 of 8 pages"
+  ],
+  [
+   "90 s",
+   "per page to describe pictures locally (15 s a panel)"
+  ]
+ ],
+ "setup": "Eight pages of <i>Give My Regards to Black Jack</i> volume 2 (job 1's held-out set, indexes 2, 3, 5, 8, 10, 14, 17, 19) were named before any was looked at and before the helper was run on them; the helper was built on seven pages of volume 1. The answer key (47 panels, 54 spoken lines with speaker, reading order) was written by Claude from the pictures after the helper was frozen and before its output was seen. The English words of each line are job 1's and are the same in both columns.",
+ "table": [
+  [
+   "Pages with every line in the right order",
+   "<b>6 of 8</b>",
+   "key itself"
+  ],
+  [
+   "Line pairs in the right order",
+   "180 of 184 (97.8%)",
+   "key itself"
+  ],
+  [
+   "Next line is the right one",
+   "39 of 46 (85%)",
+   "key itself"
+  ],
+  [
+   "Panels found",
+   "41 where the key has 47; right count on 2 of 8 pages (it merges neighbours that share a border)",
+   "47"
+  ],
+  [
+   "Speaker named / right",
+   "<b>0 of 54</b>: every line is spoken as \"Someone says\"",
+   "54 of 54 named; nobody else checked them"
+  ],
+  [
+   "Picture descriptions",
+   "15 right, 16 thin or partly right, <b>10 of 41 say something that is not there</b>; no spoilers seen",
+   "47 written; not checked by anyone else"
+  ],
+  [
+   "Listener questions (24, three a page)",
+   "<b>11 right</b>, 8 half right, 5 not answerable",
+   "<b>24 right</b>"
+  ],
+  [
+   "Share of lines spoken with the right words",
+   "54 of 54 lines present; words are job 1's hand-checked English (0 serious errors in 121 by its own count). With job 1's local translation model instead it would be about 19 serious errors per 100 lines; that chain was not run here.",
+   "same lines"
+  ],
+  [
+   "Seconds per page",
+   "panels and order 0.08 s; describing 111 s wall, 70 s CPU, 3.3 GB peak (2 threads, machine load about 16); plus job 1's reading step, 19 to 93 s a page by its numbers",
+   "not timed: Claude read each page by eye in this session"
+  ]
+ ],
+ "blind": "What was blind and what was not: the listener for each column was a fresh Claude session that got only the spoken text and the questions. The questions, the answer key, the grading of the listener's answers and the right/wrong marks on descriptions were all by the same Claude that wrote the ceiling narration, so the 24 of 24 is flattered: the questions and the ceiling's descriptions came from the same eyes. The questions also contain the characters' names. Two order calls in the key are arguable (pages 8 and 17). Eight pages of one title is a small sample. The brief's benchmarks (CoMix, Manga109) were not run.",
+ "desc_note": "SmolVLM-500M-Instruct (Apache-2.0, 500 million parameters, about 1 GB) saw each panel once at 512 pixels and was asked for one sentence. Marks are by Claude against the picture: right = true and says what is going on; partly = true but thin, or half right; wrong = says something that is not in the picture.",
+ "app": "Run by the scripted driver in the real app (release build of this branch): read page, step forward through seven panels, cross to the next page, step back across the page turn, stop. The twelve things the app sent to be spoken are in <code>big-bets/jobs/06/drive/spoken.log</code> and match the narration file in order. In that run a recording program stood in for the voice (<code>INKREEL_SPEAK</code>); the real path through <code>spd-say</code> was not heard here because this machine has no sound. <b>Orca:</b> Inkreel's interface toolkit (iced 0.14) gives a screen reader nothing at all, so today a blind reader cannot get as far as opening a book without help; only the reader keys speak.",
+ "run": "git switch big-bets/job-06        # never pushed; last commit in STATUS.md\n# 1. the app (reader keys N . ,)\ncargo build --release -p inkreel\n# 2. read a book's pages (job 1's helper), then make its spoken edition\npython tools/inkreel-translate/inkreel_translate.py read BOOK.cbz --work W\npython tools/inkreel-translate/inkreel_translate.py translate BOOK.cbz --work W   # English lines\npython tools/inkreel-narrate/inkreel_narrate.py W PAGES_FOLDER \\\n    --describe SmolVLM-500M-Instruct \\\n    --out ~/.local/share/inkreel/profiles/1/narrations/<book fingerprint>/narration.json\n# 3. open the book from Local in Inkreel, press N. Speech needs speech-dispatcher (spd-say) installed,\n# 4. keyboard only: F8 (spoken screens), Ctrl+3 (Local), Down, Enter, then N . ,\n#    or INKREEL_SPEAK=/path/to/program (gets the text on stdin).\n# the measurement:  python big-bets/jobs/06/score.py big-bets/jobs/06/heldout/local/narration.json",
+ "licences": "Checked at the upstream source this round. <b>Speech Dispatcher</b> (github.com/brailcom/speechd, README \"Licensing\"): the server is GPLv2, the <code>spd-say</code> tool GPLv2-or-later, the C client library LGPL-2.1-or-later, and the README states that the socket protocol between an application and the server is there so that the GPL does not carry over. Inkreel only starts <code>spd-say</code> as a separate program that the reader's system provides; it ships and links none of it. Talking to the server's socket directly, with no GPL program started at all, is a small next step. <b>eSpeak NG</b> (github.com/espeak-ng/espeak-ng, README and COPYING): GPL version 3 or later. It is the voice the system happened to use here, not something Inkreel ships. <b>SmolVLM-500M-Instruct</b> (huggingface.co/HuggingFaceTB, model card): Apache-2.0; trained on The Cauldron and Docmatix, whose own terms were not read. <b>YuNet face detector</b> (github.com/opencv/opencv_zoo, LICENSE in its folder): MIT. Copies of these files are in <code>big-bets/jobs/06/lic/</code>. No voice is bundled. Test pages: Give My Regards to Black Jack \u00a9 Shuho Sato (densho810.com/free).",
+ "notdone": [
+  "Who is speaking: right on 3 of 44 lines by the independent key, and 5 of the 8 names it gave were wrong. Needs a face and body finder made for drawings, balloon tails, and a way to handle speakers who are off-panel.",
+  "Panels are now over-split (47 found where the marker counts 40): the round-2 cutting fixed merges on the pages it was tuned on and cuts too much on new ones.",
+  "Spoken screens cover only tabs, the Local list and the reader. Profiles, Library, Browse, Settings, dialogs and text boxes are silent. No real screen reader was used.",
+  "Describing pictures is as slow and as wrong as in round 1 (10 of 41 wrong then; not re-judged on new pages).",
+  "CoMix and Manga109-s scores, the 1,000 scene searches, the publisher export: not started.",
+  "The real system voice was not heard (no sound device here)."
+ ],
+ "needs": [
+  "A decision: should picture descriptions wait for a local model that is good enough, or ship with an opt-in service first?",
+  "A blind or low-vision reader to try a build, and a Linux desktop with sound and Orca for half an hour.",
+  "Whether a round may be spent on training a face and speaker finder on Manga109-s (needs the dataset request in the owner's name, and probably a rented graphics card for a few hours)."
+ ],
+ "extra": "<h2>Independent check (8 new pages)</h2>\n<p>Run by the coordinator after round 2 with two fresh agents on pages nobody on this job had looked at. One marked reading order and speakers from the pictures and wrote 24 questions (it flagged 9 lines as unsure); the other heard only the helper's spoken text and answered. The coordinator graded the answers against the marker's key. These numbers replace this job's own, non-blind ones wherever they overlap.</p>\n<table><tr><th>Measure</th><th>Local helper, independent key</th><th>This job's own earlier number (not blind)</th></tr>\n<tr><td>Pages with every line in the right order</td><td><b>8 of 8</b>; line pairs 133 of 133</td><td>6 of 8; 180 of 184</td></tr>\n<tr><td>Speaker</td><td>named 8 of 44, <b>right 3 of 44</b></td><td>named 3 of 22, right 3 (three pages the method was adjusted on)</td></tr>\n<tr><td>Panels</td><td><b>47 found, key 40</b>: over-split since the round-2 cutting change; count right on 3 of 8 pages</td><td>46 found, key 47; right on 4 of 8 (pages it was tuned on)</td></tr>\n<tr><td>Listener questions</td><td><b>11 of 24 right</b>: words 8 of 8, picture 2 of 8, who is speaking 1 of 8. 9 were \"can't tell\", 4 wrong (a bus stop described as a sidewalk, a bow described as head in hands, two wrong speakers)</td><td>11 right, 8 half, 5 none of 24</td></tr></table><h2>Round 2: this job's own measurements</h2>\n<table><tr><th>What</th><th>Result</th><th>How it was measured</th></tr>\n<tr><td>The app's own screens speak</td><td><b>Works for the path to a book.</b> F8 turns it on; Ctrl+1 to 7 changes tab; Up and Down move through the books on the Local screen and each is spoken; Enter opens; in the reader N . , read the page. Pop-up messages are sent to speech as well, but the next announcement can cut them off (one was logged in a first run and lost in the second).</td><td>Scripted run of the release build with a recording program in place of the voice: 14 utterances, shown below, in the right order. Not covered: the Profiles screen (says only its name, so a reader with more than one Profile still needs help), Library, Browse, Settings and every dialog. No test with a real screen reader or a blind reader.</td></tr>\n<tr><td>Panel cutting when neighbours share a border</td><td>Right panel count on <b>4 of 8</b> pages (46 found, key 47), was 2 of 8 (41). Lines grouped into panels as in the key: 210 of 216 pairs, was 205. Order unchanged: 6 of 8 pages.</td><td>On the 8 round-1 pages, which were used to tune it, so this is a development number. The held-out number comes from the blind pack.</td></tr>\n<tr><td>Who is speaking</td><td><b>3 of 22 lines named, all 3 right.</b> The other 19 stay \"Someone says\". The face finder (YuNet, MIT, made for photographs) finds a face in too few panels, and often the speaker is not drawn in the panel at all.</td><td>Pages 14, 17, 19 against round 1's key; cast sheet of 12 named faces from pages 2, 3, 5, 8, 10. Not held out: the method was changed once after a first try on these three pages (3 named, 1 right). On the 8 new pages it named 8 of 45 speech lines; whether those are right is for the blind pack to say. Balloon tails are not used yet.</td></tr>\n<tr><td>Independent check</td><td><b>Run by the coordinator; results above.</b> Pack: <code>big-bets/jobs/06/blind/</code> (8 new pages with numbered balloons, the lines, instructions for a marker and for a listener, the spoken text); <code>blind_key/</code> holds the helper's output and the scoring command.</td><td>The 8 pages (indexes 1, 4, 6, 7, 9, 11, 15, 18) were named before the helper ran on them and have not been viewed by anyone on this job.</td></tr>\n<tr><td>Seconds per page</td><td><b>Not really cut.</b> 90 s a page (753 s for 8 pages, 47 panels), against 111 s; CPU per panel is the same (14 s). Where it goes, measured on one panel: 7 CPU-seconds to take in the picture and the question, then about 0.5 s per word written (12 words); finding panels 0.2 s, faces 2 s a page. Capping the sentence length changed nothing because sentences were already short.</td><td>Same machine, 2 threads, load 8 to 16. Peak memory was 5.3 GB in that run because the picture model was loaded twice; fixed afterwards (3.3 GB, checked on one page).</td></tr>\n</table>"
+}
