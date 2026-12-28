@@ -64,7 +64,10 @@ impl Runner {
         // Windows: Java gets a console of its own with no window. Nothing flashes up, and the
         // console is how it is later asked to stop (see `platform::ask_to_stop`).
         #[cfg(windows)]
-        cmd.creation_flags(platform::CREATE_NO_WINDOW);
+        {
+            cmd.creation_flags(platform::CREATE_NO_WINDOW);
+            platform::let_ctrl_c_reach_children();
+        }
         // If Inkreel exits without a clean stop (crash, or closed while the runner was still
         // starting), the kernel ends Java too, so it never lingers holding memory and a port.
         // The signal follows the spawning thread; this runs on a long-lived runtime worker.
@@ -364,6 +367,16 @@ mod platform {
         SWALLOW.load(Ordering::SeqCst) as BOOL
     }
 
+    /// A program can be started with Ctrl+C switched off, and its children inherit that (services,
+    /// build machines and some launchers do it). Java started that way would never hear
+    /// `ask_to_stop`. Switch it back on for us, so the child we start next hears it.
+    pub fn let_ctrl_c_reach_children() {
+        // SAFETY: a Win32 call that only changes this process's "ignore Ctrl+C" flag.
+        unsafe {
+            SetConsoleCtrlHandler(None, 0);
+        }
+    }
+
     /// Windows has no SIGTERM. What makes Java run its shutdown hooks (so the database closes) is
     /// a Ctrl+C in its console, so: join the runner's hidden console for a moment, press Ctrl+C
     /// there, and leave. Returns whether the key press was delivered.
@@ -547,6 +560,7 @@ public class Hook {
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(super::platform::CREATE_NO_WINDOW);
+            super::platform::let_ctrl_c_reach_children();
         }
         let mut child = cmd.spawn().unwrap();
         wait_for("java to start", 60, || dir.join("started").is_file());
@@ -573,6 +587,7 @@ public class Hook {
     #[cfg(windows)]
     fn long_running() -> std::process::Child {
         use std::os::windows::process::CommandExt;
+        super::platform::let_ctrl_c_reach_children();
         std::process::Command::new("ping")
             .args(["-n", "60", "127.0.0.1"])
             .stdin(std::process::Stdio::null())
