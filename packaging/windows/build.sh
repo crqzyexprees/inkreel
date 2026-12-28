@@ -105,7 +105,8 @@ done
 # in). The webview2-com-sys crate carries it and copies it into its build folder.
 imports="$("$objdump" -p "$stage/inkreel-novel.exe")"
 if grep -qi 'DLL Name: WebView2Loader.dll' <<<"$imports"; then
-    loader="$(ls -t "$bin"/build/webview2-com-sys-*/out/x64/WebView2Loader.dll 2>/dev/null | head -n1 || true)"
+    # (cargo has laid this folder out as build/<crate>-<hash>/out and as build/<crate>/<hash>/out)
+    loader="$(find "$bin/build" -path '*webview2-com-sys*' -path '*x64*' -name WebView2Loader.dll 2>/dev/null | head -n1 || true)"
     [[ -n "$loader" ]] || loader="${WEBVIEW2_LOADER:-}"
     if [[ ! -f "$loader" ]]; then
         echo "inkreel-novel.exe needs WebView2Loader.dll and it isn't under $bin/build: set WEBVIEW2_LOADER to it" >&2
