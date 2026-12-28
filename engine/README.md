@@ -15,8 +15,13 @@ by our own small class. `Replay.java` is for tests: it answers every request fro
 
 Requests: `load`, `unload`, `sources`, `filters`, `browse` (popular, latest, search with filter
 changes), `details`, `chapters`, `pages`, `image`, `fetch` (covers), `prefs`, `setPref`, `mem`, `ping`.
-Replies: `{"id":n,"ok":...}` or `{"id":n,"err":"..."}`. Images travel as base64 for now.
+Replies: `{"id":n,"ok":...}` or `{"id":n,"err":"..."}`. Images and covers cross as files in the
+engine's temp folder.
 
-Not done: installing from the repo index, Cloudflare and web-view pages, cookies kept between
-starts, the app itself still talks to the old engine (`INKREEL_ENGINE=slim` is read by
-`EngineKind::from_env` but nothing in `app/` uses it yet).
+The app runs on it with `INKREEL_ENGINE=slim`; the jar is `INKREEL_ENGINE_JAR`, else
+`inkreel-engine.jar` beside the Suwayomi jar. Suwayomi stays the default. Extensions install,
+update and uninstall from the Repo index (`slim.rs`).
+
+Not tried on it yet: downloads, Library Update, the Extensions screen, Restore. Not built:
+Cloudflare and web-view pages, cookies kept between starts, scrambled-image Sources. Where it
+stands and what was measured: `docs/big-bets/job-03/STATUS.md`.
