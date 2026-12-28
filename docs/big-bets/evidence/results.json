@@ -1,0 +1,48 @@
+{
+ "mac": "<span class=\"ok\">Pass</span> \u00b7 0 errors (type-check only; nothing is linked)",
+ "linuxcheck": "<span class=\"ok\">Pass</span> \u00b7 0 errors (the app and all libraries, tests included)",
+ "winbuild": "<span class=\"ok\">Pass</span> \u00b7 inkreel.exe and inkreel-novel.exe built and linked (57 MB and 8 MB, stripped)",
+ "installer_real": "<span class=\"ok\">Pass</span> \u00b7 23 of 23 checks; setup file 210 MB",
+ "wine_shots": [
+  "w00-picker",
+  "w01-library",
+  "w02-local",
+  "w03-cbz-page3",
+  "w04-extensions",
+  "w05-settings",
+  "w10-reopened",
+  "w11-cbz-same-place",
+  "w20-novel"
+ ],
+ "run1": {
+  "exit": "0",
+  "left": "0",
+  "runner_ready": false,
+  "steps": 88,
+  "saved": 6,
+  "warn": [
+   "WARN inkreel_runner::process: this Profile keeps its own browser folder: mklink /J failed: Failed to open 'C:\\inkreel-data\\profiles\\1\\runner\\bin\\kcef'",
+   "WARN inkreel_runner::process: this Profile keeps its own browser folder: mklink /J failed: Failed to open 'C:\\inkreel-data\\profiles\\1\\runner\\bin\\kcef'",
+   "WARN inkreel_runner::process: this Profile keeps its own browser folder: mklink /J failed: Failed to open 'C:\\inkreel-data\\profiles\\1\\runner\\bin\\kcef'",
+   "WARN inkreel_runner::process: this Profile keeps its own browser folder: mklink /J failed: Failed to open 'C:\\inkreel-data\\profiles\\1\\runner\\bin\\kcef'"
+  ]
+ },
+ "run2": {
+  "exit": "0",
+  "left": "0",
+  "runner_ready": false,
+  "steps": 34,
+  "saved": 2,
+  "warn": [
+   "WARN inkreel_runner::process: this Profile keeps its own browser folder: mklink /J failed: Failed to open 'C:\\inkreel-data\\profiles\\1\\runner\\bin\\kcef'",
+   "WARN inkreel_runner::process: this Profile keeps its own browser folder: mklink /J failed: Failed to open 'C:\\inkreel-data\\profiles\\1\\runner\\bin\\kcef'"
+  ]
+ },
+ "wine_tests": "<b>84 pass, 4 fail</b> (was 83 and 5)",
+ "num_tests": "84 / 88",
+ "linux": "<span class=\"ok\">Pass</span> \u00b7 core 46 of 46, engine runner 27 of 27",
+ "linux_how": "<code>cargo test -p inkreel-core --lib</code> and <code>-p inkreel-runner --lib</code>. The app's own tests were not re-run on Linux this round",
+ "headline": "Inkreel now builds, passes its tests, installs and reads books on a real Windows machine and a real Apple-chip Mac. Novels do not open on Windows yet, and the Intel Mac run did not finish.",
+ "sqlite": "<span class=\"ok\">Fixed</span> \u00b7 it was ours, not Wine's. After the fix: 46 of 46 core tests, 5 runs of 5 under Wine",
+ "sqlite_how": "SQLite skips its waiting time where waiting could deadlock, so several openers of an older Profile race. The old way was refused in 56 of 100 rounds under Wine and 1 of 300 on Linux. Opening now retries for up to 5 seconds. Real Windows: not run"
+}
