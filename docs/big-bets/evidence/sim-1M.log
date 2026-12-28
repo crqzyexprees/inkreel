@@ -1,0 +1,12 @@
+Inkreel, shared clock, faults + wrong clocks (half set while off, half while on): 1000000 schedules (seeds 0..1000000), 18752147 changes, 21197574 syncs, 2166403 crashes, 27498636 bad or other-Profile files skipped, 2401147 restores of an old copy, 1766 s
+  devices that ended different: 0   a change lost to one its author had seen: 0   damaged file accepted: 0   final value not the last by true time: 243952 (24.395%)   first failing seed: None
+Inkreel, shared clock, faults + wrong clocks, all set while the computer is off: 50000 schedules (seeds 0..50000), 937879 changes, 1060381 syncs, 107760 crashes, 1375276 bad or other-Profile files skipped, 119785 restores of an old copy, 66 s
+  devices that ended different: 0   a change lost to one its author had seen: 0   damaged file accepted: 0   final value not the last by true time: 17048 (34.096%)   first failing seed: None
+Inkreel, shared clock, faults + wrong clocks, all set while the computer is on: 50000 schedules (seeds 0..50000), 937604 changes, 1060216 syncs, 107961 crashes, 1376090 bad or other-Profile files skipped, 119926 restores of an old copy, 61 s
+  devices that ended different: 0   a change lost to one its author had seen: 0   damaged file accepted: 0   final value not the last by true time: 4006 (8.012%)   first failing seed: None
+Inkreel, raw device clocks (round 1), faults + wrong clocks: 50000 schedules (seeds 0..50000), 937958 changes, 1059974 syncs, 107941 crashes, 1374383 bad or other-Profile files skipped, 119991 restores of an old copy, 41 s
+  devices that ended different: 0   a change lost to one its author had seen: 0   damaged file accepted: 0   final value not the last by true time: 19739 (39.478%)   first failing seed: None
+Inkreel, shared clock, faults, right clocks: 50000 schedules (seeds 0..50000), 938262 changes, 1060261 syncs, 108525 crashes, 1374600 bad or other-Profile files skipped, 119854 restores of an old copy, 44 s
+  devices that ended different: 0   a change lost to one its author had seen: 0   damaged file accepted: 0   final value not the last by true time: 0 (0.000%)   first failing seed: None
+Komikku tie rule, no faults (comparison): 50000 schedules (seeds 0..50000), 1000734 changes, 1060199 syncs, 0 crashes, 1060199 bad or other-Profile files skipped, 0 restores of an old copy, 53 s
+  devices that ended different: 26648   a change lost to one its author had seen: 0   damaged file accepted: 0   final value not the last by true time: 36139 (72.278%)   first failing seed: Some(0)
