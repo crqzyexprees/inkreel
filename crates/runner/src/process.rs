@@ -64,10 +64,7 @@ impl Runner {
         // Windows: Java gets a console of its own with no window. Nothing flashes up, and the
         // console is how it is later asked to stop (see `platform::ask_to_stop`).
         #[cfg(windows)]
-        {
-            cmd.creation_flags(platform::CREATE_NO_WINDOW);
-            platform::let_ctrl_c_reach_children();
-        }
+        cmd.creation_flags(platform::CREATE_NO_WINDOW);
         // If Inkreel exits without a clean stop (crash, or closed while the runner was still
         // starting), the kernel ends Java too, so it never lingers holding memory and a port.
         // The signal follows the spawning thread; this runs on a long-lived runtime worker.
@@ -82,7 +79,11 @@ impl Runner {
             });
         }
 
-        let mut child = cmd.spawn().map_err(|e| Error::StartFailed(e.to_string()))?;
+        let mut child = {
+            #[cfg(windows)]
+            let _ctrl_c = platform::let_ctrl_c_reach_children();
+            cmd.spawn().map_err(|e| Error::StartFailed(e.to_string()))?
+        };
         #[cfg(windows)]
         let job = child.raw_handle().and_then(|h| match platform::Job::ending_with_us(h) {
             Ok(job) => Some(job),
@@ -367,25 +368,35 @@ mod platform {
         SWALLOW.load(Ordering::SeqCst) as BOOL
     }
 
-    /// A program can be started with Ctrl+C switched off, and its children inherit that (services,
-    /// build machines and some launchers do it). Java started that way would never hear
-    /// `ask_to_stop`. Switch it back on for us, so the child we start next hears it.
-    pub fn let_ctrl_c_reach_children() {
+    /// Starting a child and pressing Ctrl+C for another must not overlap (see below).
+    static CTRL_C: Mutex<()> = Mutex::new(());
+
+    /// A process can have Ctrl+C switched off, and its children inherit that. Services and build
+    /// machines start programs that way, and `ask_to_stop` switches it off for Inkreel itself.
+    /// Java started like that would never hear `ask_to_stop`. So switch it on, and hold the
+    /// returned guard until the child is started.
+    pub fn let_ctrl_c_reach_children() -> std::sync::MutexGuard<'static, ()> {
+        let guard = CTRL_C.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: a Win32 call that only changes this process's "ignore Ctrl+C" flag.
         unsafe {
             SetConsoleCtrlHandler(None, 0);
         }
+        guard
     }
 
     /// Windows has no SIGTERM. What makes Java run its shutdown hooks (so the database closes) is
     /// a Ctrl+C in its console, so: join the runner's hidden console for a moment, press Ctrl+C
     /// there, and leave. Returns whether the key press was delivered.
     pub fn ask_to_stop(pid: u32) -> bool {
-        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
         static HANDLER: Once = Once::new();
-        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = CTRL_C.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: plain Win32 console calls. `on_ctrl` only reads an atomic.
         unsafe {
+            // The key press also reaches us while we sit in that console, and on real Windows
+            // our own handler alone did not stop it ending us (0xC000013A on the test machine).
+            // So Inkreel ignores Ctrl+C from here on; it is switched back on only while a child
+            // is being started (`let_ctrl_c_reach_children`).
+            SetConsoleCtrlHandler(None, 1);
             HANDLER.call_once(|| {
                 SetConsoleCtrlHandler(Some(on_ctrl), 1);
             });
@@ -560,9 +571,12 @@ public class Hook {
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(super::platform::CREATE_NO_WINDOW);
-            super::platform::let_ctrl_c_reach_children();
         }
+        #[cfg(windows)]
+        let _ctrl_c = super::platform::let_ctrl_c_reach_children();
         let mut child = cmd.spawn().unwrap();
+        #[cfg(windows)]
+        drop(_ctrl_c);
         wait_for("java to start", 60, || dir.join("started").is_file());
         assert!(super::platform::ask_to_stop(child.id()), "the request to stop wasn't delivered");
         wait_for("java to exit", 20, || child.try_wait().unwrap().is_some());
@@ -587,7 +601,7 @@ public class Hook {
     #[cfg(windows)]
     fn long_running() -> std::process::Child {
         use std::os::windows::process::CommandExt;
-        super::platform::let_ctrl_c_reach_children();
+        let _ctrl_c = super::platform::let_ctrl_c_reach_children();
         std::process::Command::new("ping")
             .args(["-n", "60", "127.0.0.1"])
             .stdin(std::process::Stdio::null())
