@@ -22,6 +22,21 @@ The app runs on it with `INKREEL_ENGINE=slim`; the jar is `INKREEL_ENGINE_JAR`, 
 `inkreel-engine.jar` beside the Suwayomi jar. Suwayomi stays the default. Extensions install,
 update and uninstall from the Repo index (`slim.rs`).
 
-Not tried on it yet: downloads, Library Update, the Extensions screen, Restore. Not built:
+Its Extensions live in the runner directory's own `extensions-slim/`, apart from the jars
+Suwayomi converted into `extensions/`, so switching engines can't break the default one.
+
+Known problems (from the review when it was merged, 2026-12-28), to fix before it is used on a
+real Profile:
+- Manga ids are per run, so a Browse cover cached under `{source}-{id}` can belong to another
+  manga after a restart. Stable ids (a hash of source and url) would fix it.
+- `fetch_manga` without chapters returns none (Suwayomi returns the stored list), so the reader
+  and Downloads ask the Source for the chapter list again each time.
+- A setting changed just before the engine stops can be lost: the settings file is saved in
+  the background and the engine is killed at once. `setPref` should save at once.
+- Details whose url differs from the one asked for (absolute, trailing slash) get a new id.
+- The cookie jar keeps only the latest `Set-Cookie` per host.
+- `INKREEL_ENGINE` is read on every call rather than once when the Profile opens.
+
+Not tried on it yet: downloads, Library Update, Restore. Not built:
 Cloudflare and web-view pages, cookies kept between starts, scrambled-image Sources. Where it
 stands and what was measured: `docs/big-bets/job-03/STATUS.md`.

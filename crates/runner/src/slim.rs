@@ -33,7 +33,7 @@ pub struct SlimConfig {
     pub java: PathBuf,
     /// `inkreel-engine.jar` (built by `engine/build.sh`).
     pub jar: PathBuf,
-    /// The open Profile's runner directory: `extensions/*.jar` and `settings/source_<id>.xml`.
+    /// The open Profile's runner directory: `extensions-slim/*.jar` and `settings/source_<id>.xml`.
     pub root_dir: PathBuf,
     pub heap_mb: u32,
     /// Extra JVM arguments (tests use `-Dinkreel.replay=<file>`).
@@ -133,8 +133,8 @@ impl SlimRunner {
             reader.pending.lock().unwrap().clear();
         });
         let client = SlimClient { inner };
-        // Every extension jar in the Profile's runner directory.
-        if let Ok(dir) = std::fs::read_dir(cfg.root_dir.join("extensions")) {
+        // Every extension jar this engine installed for the Profile.
+        if let Ok(dir) = std::fs::read_dir(ext_dir(&cfg.root_dir)) {
             let mut jars: Vec<PathBuf> =
                 dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jar")).collect();
             jars.sort();
@@ -432,9 +432,23 @@ fn source_info(v: &Value) -> SourceInfo {
 
 // ---- Extensions: straight from the Repo index's ready-made jars, no conversion ------------------
 
+/// This engine's own Extensions folder. Suwayomi's `extensions/` holds jars it converted and
+/// records in its database; sharing it would let an Uninstall here break the default engine.
+fn ext_dir(root: &Path) -> PathBuf {
+    root.join("extensions-slim")
+}
+
+/// A package name from a Repo index, safe to use as a file name (no folders, no `..`).
+fn check_pkg(pkg: &str) -> Result<()> {
+    let ok = !pkg.is_empty()
+        && !pkg.contains("..")
+        && pkg.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
+    if ok { Ok(()) } else { Err(Error::Api(format!("not a valid Extension name: {pkg}"))) }
+}
+
 impl SlimClient {
     fn ext_dir(&self) -> PathBuf {
-        self.inner.root_dir.join("extensions")
+        ext_dir(&self.inner.root_dir)
     }
 
     fn repos(&self) -> Vec<String> {
@@ -454,18 +468,28 @@ impl SlimClient {
 
     /// Read every Repo's index again and return every known Extension.
     pub async fn refresh_extensions(&self) -> Result<Vec<crate::Extension>> {
-        let mut all = Vec::new();
+        let (mut all, mut failed) = (Vec::new(), None);
         for url in self.repos() {
             // The jars are only listed in the protobuf index.
             let url = url.replace("index.min.json", "index.pb");
-            all.extend(crate::repo::repo_extensions(&url).await?);
+            // One Repo that can't be read doesn't hide the others.
+            match crate::repo::repo_extensions(&url).await {
+                Ok(list) => all.extend(list),
+                Err(e) => {
+                    tracing::warn!(%url, error = %e, "couldn't read a Repo index");
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        if let (true, Some(e)) = (all.is_empty(), failed) {
+            return Err(e);
         }
         *self.inner.repo.lock().unwrap() = all;
         self.extensions().await
     }
 
     fn installed_version(&self, pkg: &str) -> Option<String> {
-        if !self.ext_dir().join(format!("{pkg}.jar")).is_file() {
+        if check_pkg(pkg).is_err() || !self.ext_dir().join(format!("{pkg}.jar")).is_file() {
             return None;
         }
         Some(std::fs::read_to_string(self.ext_dir().join(format!("{pkg}.version"))).unwrap_or_default().trim().to_owned())
@@ -513,10 +537,22 @@ impl SlimClient {
     }
 
     pub async fn install_extension(&self, pkg: &str) -> Result<()> {
-        let e = self.inner.repo.lock().unwrap().iter().find(|e| e.pkg == pkg).cloned();
+        check_pkg(pkg)?;
+        let find = || self.inner.repo.lock().unwrap().iter().find(|e| e.pkg == pkg).cloned();
+        // The Repo list lives in memory: after a restart it is read again on first need.
+        let e = match find() {
+            Some(e) => Some(e),
+            None => {
+                self.refresh_extensions().await?;
+                find()
+            }
+        };
         let e = e.ok_or_else(|| Error::Api("this Extension is not in any Repo".into()))?;
         if e.jar_url.is_empty() {
             return Err(Error::Api("this Repo does not publish a ready-made jar for this Extension".into()));
+        }
+        if !e.jar_url.starts_with("https://") {
+            return Err(Error::Api("this Repo offers the Extension over an insecure connection".into()));
         }
         let http = reqwest::Client::builder().user_agent("Inkreel").timeout(Duration::from_secs(120)).build()?;
         let resp = http.get(&e.jar_url).send().await?;
@@ -539,6 +575,7 @@ impl SlimClient {
     }
 
     pub async fn uninstall_extension(&self, pkg: &str) -> Result<()> {
+        check_pkg(pkg)?;
         let jar = self.ext_dir().join(format!("{pkg}.jar"));
         self.call("unload", json!({ "jar": jar })).await?;
         let _ = std::fs::remove_file(&jar);
@@ -565,5 +602,20 @@ impl SlimClient {
             self.remember(&json!({ "sourceId": source.to_string(), "url": url, "title": title }));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Repo index names the files written and deleted: nothing outside this engine's folder.
+    #[test]
+    fn only_plain_package_names_become_file_names() {
+        assert!(check_pkg("eu.kanade.tachiyomi.extension.all.mangadex").is_ok());
+        for bad in ["", "../x", "a/b", "/etc/x", "a\\b", "..", "a..b", "x y"] {
+            assert!(check_pkg(bad).is_err(), "{bad:?} should be refused");
+        }
+        assert_eq!(ext_dir(Path::new("/r")), Path::new("/r/extensions-slim"));
     }
 }

@@ -4,5 +4,5 @@
 set -euo pipefail
 cd "$(dirname "$0")"; SUWA=$1
 rm -rf out dist; mkdir -p out dist
-javac -nowarn -cp "$SUWA" -d out src/Engine.java src/Replay.java src/eu/kanade/tachiyomi/network/NetworkHelper.java
+javac --release 21 -nowarn -cp "$SUWA" -d out src/Engine.java src/Replay.java src/eu/kanade/tachiyomi/network/NetworkHelper.java
 python3 trim.py "$SUWA" dist/inkreel-engine.jar out
