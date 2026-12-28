@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::{Error, Result};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct RepoExtension {
     pub pkg: String,
     pub name: String,

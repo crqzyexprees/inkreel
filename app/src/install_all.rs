@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn what_a_restored_library_needs() {
-        let ext = |name: &str, ids: &[i64]| RepoExtension { pkg: format!("pkg.{name}"), name: name.into(), source_ids: ids.to_vec() };
+        let ext = |name: &str, ids: &[i64]| RepoExtension { pkg: format!("pkg.{name}"), name: name.into(), source_ids: ids.to_vec(), ..Default::default() };
         let pkgs = source_pkgs(vec![ext("Dex", &[1, 2]), ext("Bato", &[3]), ext("Komga", &[4]), ext("Unused", &[5])]);
         let manga = |source| LibraryEntry { source, ..Default::default() };
         let library = [3, 1, 2, 1, 99].map(manga);
