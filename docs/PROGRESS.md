@@ -188,7 +188,7 @@ Order (one design each, approved before code):
 1. ~~Small cleanups~~ **done 2026-12-22** on branch `cleanups-1.4`: Repo box hint names `index.pb`; Book theme leftovers (folder placeholder and "Failing to update" corners, the reader's bar via a new `Look::reader_bar`, Dark's value unchanged; three buttons that weren't in Literata; iced themes built once); README (Literata's licence, themes, saved searches, no version numbers in the install commands). Checked in the virtual display in both themes.
 2. ~~Edit manga info~~ **done 2026-12-22** merged to `main` (see "Edit info" above; spec `docs/superpowers/specs/2026-12-22-edit-manga-info-design.md`)
 3. ~~Library search operators + hidden categories~~ **done 2026-12-22** merged to `main` (see "Library search and hidden categories" above; spec `docs/superpowers/specs/2026-12-22-library-search-hidden-categories-design.md`)
-4. ~~Source settings both ways, Repo question, Install all after a Restore~~ **done 2026-12-22** on branch `source-settings-both-ways` (see above; spec `docs/superpowers/specs/2026-12-22-source-settings-repos-install-all-design.md`)
+4. ~~Source settings both ways, Repo question, Install all after a Restore~~ **done 2026-12-22** merged to `main` 2026-12-28 (see above; spec `docs/superpowers/specs/2026-12-22-source-settings-repos-install-all-design.md`)
 5. Reader: automatic webtoon detection, page-matched background, manga two-page spreads
 6. Feed tab
 7. Suggestions
