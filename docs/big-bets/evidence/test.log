@@ -1,0 +1,72 @@
+   Compiling inkreel v1.3.0 (/home/user/repo/.claude/worktrees/agent-a54799707405d03f4/app)
+    Finished `release` profile [optimized] target(s) in 13m 50s
+     Running unittests src/main.rs (/tmp/claude-0/s/544548556366/scratchpad/big-bets/jobs/01/target/release/deps/inkreel-b220d16584382048)
+
+running 63 tests
+test app::tests::only_the_latest_cover_request_counts ... ok
+test app_update::tests::version_order ... ok
+test app::tests::a_search_results_cover_is_reused_only_once_loaded ... ok
+test appearance::tests::picker_uses_the_last_visible_profiles_theme ... ok
+test appearance::tests::each_profile_keeps_its_theme ... ok
+test books::archive::tests::cbt_unpacks_in_natural_order_and_skips_junk ... ok
+test books::archive::tests::real_archives ... ignored
+test books::archive::tests::trim_removes_oldest_but_keeps_current ... ok
+test books::epub::tests::comic_pages_in_spine_order ... ok
+test books::pdf::tests::pdf_download_and_render ... ignored, network
+test appearance::tests::unreadable_theme_is_dark ... ok
+test covers::tests::gate_limits_and_serves_newest_first ... ok
+test covers::tests::gate_skips_waiters_that_gave_up ... ok
+test covers::tests::custom_cover_falls_back_to_the_source ... ok
+test downloads::tests::a_missing_page_leaves_no_cbz_behind ... ok
+test downloads::tests::a_paused_queue_is_not_busy ... ok
+test downloads::tests::an_edited_title_shows_in_the_queue_but_not_on_disk ... ok
+test appearance::tests::hiding_a_profile_takes_its_theme_off_the_picker ... ok
+test downloads::tests::natural_order ... ok
+test downloads::tests::cbz_roundtrip ... ok
+test downloads::tests::retry_moves_failed_chapters_back_to_the_queue ... ok
+test downloads::tests::saved_queue_puts_the_running_chapter_first_and_keeps_failures ... ok
+test library_search::tests::a_title_that_looks_like_a_search_is_found ... ok
+test library_search::tests::title_matches_are_told_apart ... ok
+test library_search::tests::words_phrases_exclusions_and_fields ... ok
+test mode::tests::keeps_other_bits ... ok
+test novel::tests::missing_webkit_is_recognised ... ok
+test pages::tests::a_cached_page_that_does_not_decode_is_deleted ... ok
+test library_search::tests::half_typed_searches_dont_empty_the_library ... ok
+test pages::tests::a_good_cached_page_loads_offline ... ok
+test pages::tests::translation_is_found_by_fingerprint_and_stays_in_its_folder ... ok
+test pages::tests::trim_keeps_the_newest_files_under_the_cap ... ok
+test pages::tests::atomic_write_leaves_only_the_final_file ... ok
+test covers::tests::not_a_picture_is_an_error ... ok
+test appearance::tests::hidden_profile_never_reaches_the_picker ... ok
+test screens::edit_info::tests::tags_by_comma_without_repeats ... ok
+test screens::edit_info::tests::only_the_last_picture_asked_for_counts ... ok
+test screens::edit_info::tests::the_form_is_found_under_the_download_queue ... ok
+test screens::edit_info::tests::unknown_status_only_when_the_source_says_so ... ok
+test screens::history::tests::resume_picks_the_unfinished_or_next_chapter ... ok
+test screens::edit_info::tests::typing_and_resetting ... ok
+test screens::edit_info::tests::untouched_fields_are_never_edits ... ok
+test screens::library::tests::hidden_categories_leave_the_library_until_shown ... ok
+test screens::library::tests::title_matches_come_first_in_the_chosen_order ... ok
+test screens::local::tests::view_mode_round_trips ... ok
+test screens::profiles::tests::question_names_sources ... ok
+test screens::profiles::tests::restore_summary_counts_saved_searches ... ok
+test screens::reader::tests::page_under_a_scroll_position_counts_gaps ... ok
+test screens::reader::tests::redecodes_only_when_it_helps ... ok
+test screens::profiles::tests::no_question_without_settings ... ok
+test screens::history::tests::days_are_labelled_relative_to_now ... ok
+test ui::tests::book_uses_literata_and_dark_the_system_font ... ok
+test screens::reader::tests::zoom_slider_track_shows_in_every_theme ... ok
+test ui::tests::iced_theme_follows_the_look ... ok
+test ui::tests::dark_is_todays_look ... ok
+test ui::tests::text_is_readable_in_every_theme ... ok
+test ui::tests::the_readers_bar_matches_the_app_bar_in_book_and_is_unchanged_in_dark ... ok
+test ui::tests::theme_keys_round_trip_and_unknown_is_dark ... ok
+test update::tests::groups_by_source_keeping_order ... ok
+test update::tests::summary_mentions_failures ... ok
+test ui::tests::iced_themes_are_built_once_and_differ ... ok
+test update::tests::the_sources_status_decides_whether_its_checked ... ok
+test update::tests::runs_sources_in_parallel_but_each_source_in_order ... ok
+
+test result: ok. 61 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.03s
+
+exit 0

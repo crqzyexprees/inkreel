@@ -1,0 +1,4 @@
+{"_note":"names and terms copied from jobs/01/memory/black-jack.json (built on vol. 1). 'titles' is new here: how each person is addressed in English (Miyamura is a man, Akagi a woman, Saito a doctor); a series memory needs this field.",
+ "names":{"斉藤":"Saito","永禄大学":"Eiroku University","永大":"Eidai","宮村":"Miyamura","赤城":"Akagi","北三郎":"Kita Saburo"},
+ "titles":{"Miyamura":"Mr.","Akagi":"Ms.","Saito":"Dr."},
+ "terms":{"研修医":"intern"}}

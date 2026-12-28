@@ -1,0 +1,8 @@
+03 {"page": "03", "version": "A", "japanese": "失礼します……", "english": "Yes, sir.", "wrong": "It is what he says as he opens the patient's door ('Excuse me...'), not a reply of obedience to the senior doctor; reads as a different speech {'A': 'official', 'B': 'ours'}
+08 {"page": "08", "version": "A", "japanese": "君の役目は今日で終わりだ", "english": "Your work here today is done.", "wrong": "Means 'your role ends as of today' (he is being taken off the patient); the English reads as 'you're finished for the {'A': 'official', 'B': 'ours'}
+09 {"page": "09", "version": "B", "japanese": "僕は何も出来ないくせに宮村さんをただ不安に陥れた……", "english": "I riled up Mr. Miyamura-- and for what? I'm power-", "wrong": "Text is truncated mid-word, and 'riled up' is wrong: he only made the patient anxi {'A': 'ours', 'B': 'official'}
+09 {"page": "09", "version": "B", "japanese": "最低だ……", "english": "This sucks...", "wrong": "Self-condemnation ('I'm the worst') turned into a complaint about the situation."} {'A': 'ours', 'B': 'official'}
+09 {"page": "09", "version": "B", "japanese": "君の役目は今日で終わりだ", "english": "Your work here today is done.", "wrong": "Should be 'your role ends today'; reads as end of the day's work."} {'A': 'ours', 'B': 'official'}
+19 {"page": "19", "version": "B", "japanese": "ここで断ったら私が悪者じゃな——い!!", "english": "Just quit giving me that look!", "wrong": "Invented content; the line means 'If I say no now, I'm the bad guy!'"} {'A': 'ours', 'B': 'official'}
+{('ours', 'lines'): 110, ('ours', 'serious'): 0, ('ours', 'left'): 6, ('ours', 'sfx_left'): 13, ('official', 'lines'): 110, ('official', 'serious'): 6, ('official', 'left'): 0, ('official', 'sfx_left'): 6}
+{'official': 2, 'ours': 12, 'tie': 4}
