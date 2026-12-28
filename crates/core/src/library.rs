@@ -240,6 +240,14 @@ impl ProfileStore {
         Ok(Self { db, dir, profile_id })
     }
 
+    /// A transaction for writing, holding the write lock from the start. One begun the default
+    /// way takes it at its first write; if another connection (a Library Update, Downloads)
+    /// wrote after this one's first read, SQLite then refuses at once, whatever the busy
+    /// timeout. Taken at the start, the busy timeout waits for the other writer instead.
+    pub(crate) fn write_tx(&self) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+        rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)
+    }
+
     pub fn profile_id(&self) -> i64 {
         self.profile_id
     }
@@ -376,7 +384,7 @@ impl ProfileStore {
         let to = (from as i64 + delta).clamp(0, ids.len() as i64 - 1) as usize;
         let moved = ids.remove(from);
         ids.insert(to, moved);
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         for (sort, id) in ids.iter().enumerate() {
             tx.execute("UPDATE category SET sort = ?1 WHERE id = ?2", params![sort as i64, id])?;
         }
@@ -385,7 +393,7 @@ impl ProfileStore {
     }
 
     pub fn set_manga_categories(&self, manga_id: i64, categories: &[i64]) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute("DELETE FROM manga_category WHERE manga_id = ?1", [manga_id])?;
         for c in categories {
             tx.execute(
@@ -533,7 +541,7 @@ impl ProfileStore {
     /// Merge a Source's chapter list into the stored one. Returns how many chapters are new.
     /// Chapters the Source no longer lists are kept (with their progress).
     pub fn sync_chapters(&self, manga_id: i64, chapters: &[SourceChapter]) -> Result<usize> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let now = now_millis();
         let mut new = 0;
         for c in chapters {
@@ -560,7 +568,7 @@ impl ProfileStore {
     }
 
     pub fn set_chapters_read(&self, chapter_ids: &[i64], read: bool) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         for id in chapter_ids {
             tx.execute(
                 "UPDATE chapter SET read = ?1, last_page_read = CASE WHEN ?1 THEN 0 ELSE last_page_read END WHERE id = ?2",
@@ -580,7 +588,7 @@ impl ProfileStore {
     /// and time spent (added to the chapter's Reading Time).
     pub fn record_progress(&self, chapter_id: i64, page: i64, finished: bool, spent_ms: i64) -> Result<()> {
         let Some(ch) = self.chapter(chapter_id)? else { return Ok(()) };
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         if finished {
             tx.execute("UPDATE chapter SET read = 1, last_page_read = 0 WHERE id = ?1", [chapter_id])?;
         } else if !ch.read {
@@ -1001,6 +1009,42 @@ mod tests {
             }
             assert!(has(&app_db, "profile") && has(&profile_db, "category"));
         }
+    }
+
+    /// A Library Update (its own connection) and the reader write to one Profile at once. A
+    /// transaction that reads before it writes (merging a chapter list) is refused at once,
+    /// whatever the busy timeout, if the other connection wrote after its read, unless it takes
+    /// the write lock from the start.
+    #[test]
+    fn a_library_update_and_the_reader_write_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let p = Profiles::open(data.clone()).unwrap().create("A", None).unwrap();
+        let update = ProfileStore::open(&data, p.id).unwrap();
+        let m = update.upsert_manga(&MangaDetails { source: 1, url: "/m".into(), title: "M".into(), ..Default::default() }).unwrap();
+        let ch = |i: usize| SourceChapter {
+            url: format!("/c{i}"),
+            name: format!("Chapter {i}"),
+            scanlator: None,
+            date_upload: 0,
+            chapter_number: i as f64,
+            source_order: i as i64,
+        };
+        update.sync_chapters(m, &(0..20).map(ch).collect::<Vec<_>>()).unwrap();
+        let first = update.chapters(m).unwrap()[0].id;
+        let (updates, reads): (Vec<Result<usize>>, Vec<Result<()>>) = std::thread::scope(|t| {
+            let u = t.spawn(|| {
+                let update = ProfileStore::open(&data, p.id).unwrap();
+                (0..300).map(|n| update.sync_chapters(m, &(0..20 + n).map(ch).collect::<Vec<_>>())).collect()
+            });
+            let r = t.spawn(|| {
+                let reader = ProfileStore::open(&data, p.id).unwrap();
+                (0..3000).map(|n| reader.record_progress(first, n % 30, false, 10)).collect()
+            });
+            (u.join().unwrap(), r.join().unwrap())
+        });
+        let failed: Vec<String> = updates.iter().filter_map(|r| r.as_ref().err()).chain(reads.iter().filter_map(|r| r.as_ref().err())).map(|e| e.to_string()).collect();
+        assert!(failed.is_empty(), "{} of {} writes failed, first: {}", failed.len(), updates.len() + reads.len(), failed[0]);
     }
 
     /// A measurement, not a check: how often does SQLite refuse at once (despite a 5 second busy

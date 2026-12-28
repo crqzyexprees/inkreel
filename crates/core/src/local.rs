@@ -305,7 +305,7 @@ impl ProfileStore {
     /// Bring one added root's items in line with what's on disk now (`found` = [`scan`] of it).
     pub fn sync_local_root(&self, root: &Path, found: &[Found]) -> Result<ScanReport> {
         let root_s = root.to_string_lossy().into_owned();
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let mut report = ScanReport::default();
         let existing: HashMap<String, (i64, String)> = {
             let mut stmt = tx.prepare("SELECT path, id, fingerprint FROM local_item WHERE root = ?1")?;
@@ -411,7 +411,7 @@ impl ProfileStore {
     pub fn record_local_progress(&self, id: i64, page: i64, finished: bool, spent_ms: i64) -> Result<()> {
         let Some(item) = self.local_item(id)? else { return Ok(()) };
         let now = now_millis();
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute(
             "UPDATE local_item SET last_page = ?2, finished = MAX(finished, ?3), last_read = ?4 WHERE id = ?1",
             params![id, page, finished, now],

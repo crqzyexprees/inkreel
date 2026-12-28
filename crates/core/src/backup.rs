@@ -24,7 +24,7 @@ impl ProfileStore {
 
     /// Put these settings over the ones kept, one by one; settings not named here stay.
     pub fn merge_source_prefs(&self, prefs: &[SourcePreferences]) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         for new in prefs.iter().filter(|p| !p.prefs.is_empty()) {
             let kept: Option<Vec<u8>> = tx
                 .query_row("SELECT raw FROM mihon_pref WHERE kind = 'source' AND key = ?1", [&new.source_key], |r| r.get(0))
@@ -71,8 +71,7 @@ struct PrefKey {
 }
 
 pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
-    let db = &store.db;
-    let tx = db.unchecked_transaction()?;
+    let tx = store.write_tx()?;
     let mut report = RestoreReport::default();
 
     // Categories: Backup manga refer to categories by `order`. Like Mihon, a later category

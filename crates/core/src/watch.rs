@@ -86,7 +86,7 @@ impl ProfileStore {
 
     /// Replace the saved Download queue with this one (in order).
     pub fn save_download_queue(&self, items: &[(i64, Option<&str>)]) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute("DELETE FROM download_queue", [])?;
         {
             let mut stmt = tx.prepare(

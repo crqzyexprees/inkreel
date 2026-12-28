@@ -46,7 +46,7 @@ impl ProfileStore {
         let old = self.chapters(from)?;
         let new = self.chapters(to)?;
         let mut report = MigrateReport::default();
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
 
         if opts.chapters {
             let by_number: HashMap<i64, &crate::library::ChapterInfo> =
