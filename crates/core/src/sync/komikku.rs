@@ -107,8 +107,11 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
         for name in &has {
             put(member_key(source, url, name), fav_at, Some(member_value()), had.contains(name));
         }
-        // Taken out of a category on the phone since its last file.
-        for name in had.difference(&has) {
+        // Taken out of a category on the phone since its last file; not when this copy is behind
+        // that file (Komikku uploads its own copy unmerged after a server's 304, and a phone
+        // that didn't restore at its first sync lacks what the server had).
+        let behind = was.is_some_and(|b| fav_s < b.favorite_modified_at.unwrap_or(0) || m.version < b.version);
+        for name in had.difference(&has).filter(|_| !behind) {
             put(member_key(source, url, name), if fav_changed { fav_at } else { now_stamp }, None, false);
         }
     }
@@ -120,12 +123,8 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
         let v = ours.unwrap_or_else(|| category_value(c.order, c.flags, c.hidden));
         put(key, at(c.last_modified_at.saturating_mul(1000)), Some(v), base_has(name));
     }
-    // A category gone from the phone since its last file.
-    for name in base_names.values() {
-        if !file_names.values().any(|n| n == name) {
-            put(category_key(name), now_stamp, None, false);
-        }
-    }
+    // A category gone from the phone's file isn't a deletion: Komikku's merge never drops one,
+    // so it's a copy uploaded unmerged.
     st
 }
 
@@ -412,12 +411,27 @@ mod phone_state_tests {
         assert_eq!(st.regs[&category_key("Later")].value.as_deref(), Some(&category_value(2, 0, false)[..]));
     }
 
+    /// Komikku's merge never drops a category, so one missing from the phone's file is a copy
+    /// it uploaded unmerged (after a server's 304), not a deletion.
     #[test]
-    fn category_deleted_on_the_phone_is_a_removal() {
+    fn category_gone_from_the_phones_file_is_not_a_removal() {
         let base = Backup { categories: vec![category("Later", 1)], ..Default::default() };
         let st = state(&Backup::default(), Some(&base), &State::default());
-        let r = &st.regs[&category_key("Later")];
-        assert_eq!((r.value.is_none(), r.stamp.time), (true, NOW));
+        assert!(!st.regs.contains_key(&category_key("Later")));
+    }
+
+    /// A manga behind the last file (an unmerged copy: its library time or version went down)
+    /// isn't taken out of the categories it lacks.
+    #[test]
+    fn a_copy_behind_the_last_file_takes_out_of_no_category() {
+        let base = one_manga();
+        let file = after(&base, |f| {
+            f.manga[0].categories = vec![];
+            f.manga[0].favorite_modified_at = Some(1_000);
+            f.manga[0].version = 1;
+        });
+        let st = state(&file, Some(&base), &noted(&base));
+        assert!(!st.regs.contains_key(&member_key(42, "/m/1", "Reading")), "{:?}", st.regs.keys().collect::<Vec<_>>());
     }
 
     #[test]

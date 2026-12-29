@@ -46,12 +46,24 @@ impl ProfileStore {
         self.dir.join("komikku").join("backup.proto")
     }
 
-    fn phone_kept(&self) -> Result<Option<Vec<u8>>> {
+    /// The phone's last file, as kept.
+    pub fn phone_kept(&self) -> Result<Option<Vec<u8>>> {
         match std::fs::read(self.phone_path()) {
             Ok(b) => Ok(Some(b)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Starts afresh with the phone: its last file and the server's tag for it are dropped, so
+    /// the next exchange is a first one (another server or folder holds another file).
+    pub fn phone_forget(&self) -> Result<()> {
+        match std::fs::remove_file(self.phone_path()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        self.set_setting("phone_dav_etag", "")
     }
 
     /// Keeps the phone's upload as its last file (written whole, then put in place).
@@ -234,6 +246,19 @@ mod tests {
         let new = store.phone_new_password().unwrap();
         assert_ne!(new, pass);
         assert_eq!(store.phone_login().unwrap(), (user, new));
+    }
+
+    /// Another server or folder: its file is another, so the next exchange is a first one.
+    #[test]
+    fn forget_starts_the_phone_afresh() {
+        let (_d, profiles, id) = profile();
+        let store = profiles.open_store(id).unwrap();
+        store.phone_take(Some(&upload(3, 1)), wall()).unwrap();
+        store.set_setting("phone_dav_etag", "\"v1\"").unwrap();
+        store.phone_forget().unwrap();
+        assert_eq!(store.phone_kept().unwrap(), None);
+        assert_eq!(store.setting("phone_dav_etag").unwrap().unwrap_or_default(), "");
+        store.phone_forget().unwrap();
     }
 
     /// Typed by hand on a phone: nothing that looks like something else.

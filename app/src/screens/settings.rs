@@ -54,7 +54,12 @@ pub struct State {
     pub phone_last: String,
     /// What Komikku is given as the address, when this computer is on a network.
     pub phone_address: Option<String>,
+    /// My own server: its address, login and folder (`phone_dav_*`).
+    pub phone_dav: [String; 4],
 }
+
+/// The fields of "My own server", as stored.
+const DAV_KEYS: [&str; 4] = ["phone_dav_url", "phone_dav_user", "phone_dav_pass", "phone_dav_folder"];
 
 /// Phone sync for this Profile (setting `phone_mode`: absent, `serve` or `dav`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +131,10 @@ impl State {
             phone_pass: store.setting("phone_pass").ok().flatten().unwrap_or_default(),
             phone_last: store.setting("phone_last").ok().flatten().unwrap_or_default(),
             phone_address: if PhoneMode::of(store) == PhoneMode::Serve { phone_address() } else { None },
+            phone_dav: DAV_KEYS.map(|k| match store.setting(k).ok().flatten() {
+                None if k == "phone_dav_folder" => crate::phone_client::DEFAULT_FOLDER.to_owned(),
+                v => v.unwrap_or_default(),
+            }),
         }
     }
 }
@@ -161,6 +170,8 @@ pub enum Msg {
     Synced(i64, Result<(usize, usize), String>),
     PhoneMode(PhoneMode),
     PhoneNewPassword,
+    /// A field of "My own server" (address, username, password, folder) changed.
+    PhoneDav(usize, String),
     NewPin(String),
     SetPin,
     RemovePin,
@@ -220,12 +231,12 @@ impl App {
         if let Screen::Settings(state) = &mut self.screen {
             state.busy = None;
             state.sync_last = s.store.setting("sync_last").ok().flatten().unwrap_or_default();
+            state.phone_last = s.store.setting("phone_last").ok().flatten().unwrap_or_default();
         }
+        // The folder may have taken changes even when the phone's server failed, or the other way.
+        s.reload_library();
         match result {
-            Ok((taken, sent)) => {
-                s.reload_library();
-                self.toast(format!("Synced: {taken} changes taken, {sent} sent"));
-            }
+            Ok((taken, sent)) => self.toast(format!("Synced: {taken} changes taken, {sent} sent")),
             Err(e) => self.error(format!("Couldn't sync: {e}")),
         }
         Task::none()
@@ -321,7 +332,20 @@ impl App {
         // The phone server's logins changed.
         let mut refresh_phone = false;
         match msg {
+            Msg::PhoneDav(i, v) => {
+                let Some(key) = DAV_KEYS.get(i) else { return Task::none() };
+                let _ = s.store.set_setting(key, &v);
+                // Another server or folder holds another file.
+                if matches!(*key, "phone_dav_url" | "phone_dav_folder") {
+                    let _ = s.store.phone_forget();
+                }
+                state.phone_dav[i] = v;
+            }
             Msg::PhoneMode(m) => {
+                if m != state.phone_mode {
+                    // The phone's file is another one now.
+                    let _ = s.store.phone_forget();
+                }
                 let _ = s.store.set_setting("phone_mode", m.key());
                 if m == PhoneMode::Serve {
                     if let Ok((user, pass)) = s.store.phone_login() {
@@ -510,7 +534,7 @@ impl App {
                     async move {
                         tokio::task::spawn_blocking(move || {
                             let store = ProfileStore::open(&data, profile).map_err(|e| e.to_string())?;
-                            store.sync_now().map(|r| (r.pulled, r.local_changes)).map_err(|e| e.to_string())
+                            sync_now_all(&store)
                         })
                         .await
                         .map_err(|e| e.to_string())?
@@ -977,6 +1001,25 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     .into()
 }
 
+/// Sync now: through the folder, then with the phone's own server, each if set up (the folder
+/// when neither is, to say what's missing). Changes taken and sent by both; the errors of any.
+pub(crate) fn sync_now_all(store: &ProfileStore) -> Result<(usize, usize), String> {
+    let folder_set = store.setting("sync_folder").ok().flatten().is_some_and(|f| !f.trim().is_empty());
+    let phone_on = crate::phone_client::is_on(store);
+    let mut outcomes = Vec::new();
+    if folder_set || !phone_on {
+        outcomes.push(store.sync_now().map(|r| (r.pulled, r.local_changes)).map_err(|e| e.to_string()));
+    }
+    if phone_on {
+        outcomes.push(crate::phone_client::sync_with_server(store, inkreel_core::now_millis() as u64).map_err(|e| format!("phone: {e}")));
+    }
+    let errors: Vec<String> = outcomes.iter().filter_map(|o| o.as_ref().err().cloned()).collect();
+    if !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    Ok(outcomes.into_iter().flatten().fold((0, 0), |(a, b), (t, s)| (a + t, b + s)))
+}
+
 /// Settings → Sync → Phone (Komikku).
 fn phone_view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> Element<'a, Message> {
     let choice = |label: &'static str, m: PhoneMode| button(ui::text(label)).on_press(Message::Settings(Msg::PhoneMode(m))).style(ui::chip(state.phone_mode == m));
@@ -1014,6 +1057,36 @@ fn phone_view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) ->
         if s.profile.hidden {
             col = col.push(ui::muted("This Profile is hidden: while this is on, Inkreel answers phones on the network even when no other Profile has it on."));
         }
+    }
+    if state.phone_mode == PhoneMode::Dav {
+        let field = |i: usize, name: &'static str, hint: &'static str| {
+            let input = ui::text_input(hint, &state.phone_dav[i]).secure(i == 2).on_input(move |v| Message::Settings(Msg::PhoneDav(i, v)));
+            row![ui::muted(name).width(100), input].spacing(10).align_y(Alignment::Center)
+        };
+        let busy = state.busy.is_some();
+        col = col
+            .push(ui::muted("Enter the same in Komikku's sync settings (WebDAV):"))
+            .push(
+                column![
+                    field(0, "Address", "https://dav.example.com/remote.php/dav/files/you"),
+                    field(1, "Username", "Username"),
+                    field(2, "Password", "Password"),
+                    field(3, "Folder", "komikku"),
+                ]
+                .spacing(6),
+            )
+            .push(
+                row![
+                    button(ui::text("Sync now")).on_press_maybe((!busy).then_some(Message::Settings(Msg::SyncNow))).style(ui::secondary),
+                    ui::muted(phone_status(&state.phone_last)),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .push(ui::muted(
+                "The phone's sync file isn't encrypted: whoever runs that server can read your Library and anything else Komikku puts in it. \
+                 Inkreel syncs with it when you open or leave this Profile, when you close Inkreel, and with Sync now.",
+            ));
     }
     col.into()
 }

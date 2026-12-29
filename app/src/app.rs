@@ -611,7 +611,7 @@ impl App {
             async move {
                 tokio::task::spawn_blocking(move || {
                     let store = inkreel_core::ProfileStore::open(&data, id).map_err(|e| e.to_string())?;
-                    store.sync_auto().map(|r| r.map(|r| r.pulled)).map_err(|e| e.to_string())
+                    sync_auto_all(&store)
                 })
                 .await
                 .map_err(|e| e.to_string())?
@@ -1589,6 +1589,32 @@ fn reuse_cover(covers: &mut HashMap<CoverKey, CoverState>, result: i64, manga: i
 
 /// Sync a Profile on its own thread and connection (leaving a Profile, closing the app). The
 /// receiver hears when it is over; a failure is only logged and kept for Settings → Sync.
+/// Sync through the folder, then with the phone's own server, each if set up: changes taken
+/// (`None`: neither is). Each records its outcome for Settings → Sync; an error here only when
+/// everything set up failed.
+pub fn sync_auto_all(store: &ProfileStore) -> Result<Option<usize>, String> {
+    let (mut taken, mut errors) = (None, Vec::new());
+    match store.sync_auto() {
+        Ok(r) => taken = r.map(|r| r.pulled),
+        Err(e) => errors.push(e.to_string()),
+    }
+    match crate::phone_client::sync_auto(store) {
+        Some(Ok((t, _))) => taken = Some(taken.unwrap_or(0) + t),
+        Some(Err(e)) => errors.push(format!("phone: {e}")),
+        None => {}
+    }
+    match taken {
+        Some(t) => {
+            for e in errors {
+                tracing::warn!("sync: {e}");
+            }
+            Ok(Some(t))
+        }
+        None if errors.is_empty() => Ok(None),
+        None => Err(errors.join("; ")),
+    }
+}
+
 fn sync_in_background(data: inkreel_core::DataDir, profile: i64) -> std::sync::mpsc::Receiver<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1597,7 +1623,7 @@ fn sync_in_background(data: inkreel_core::DataDir, profile: i64) -> std::sync::m
             let _ = tx.send(());
             return;
         }
-        match inkreel_core::ProfileStore::open(&data, profile).and_then(|s| s.sync_auto()) {
+        match inkreel_core::ProfileStore::open(&data, profile).map_err(|e| e.to_string()).and_then(|s| sync_auto_all(&s)) {
             Ok(_) => {}
             Err(e) => tracing::warn!("sync on leaving the Profile failed: {e}"),
         }
