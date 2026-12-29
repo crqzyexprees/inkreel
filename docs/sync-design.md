@@ -191,28 +191,51 @@ both); the second opened the manga at the page the first had reached.
   that counts as a change.
 - **Direct connection** between two devices (no folder) is not built.
 
-## The bridge to Komikku
+## Phone (Komikku)
 
-Komikku's sync file (`backup.proto`) is **not encrypted**, and its merge keeps the phone's copy
-when the version counters tie; neither can be changed from here. `crates/tachibk` now reads and
-writes the fields its merge uses (manga 106 and 109, chapter 11 and 12, category 601–603), and
-`crates/core/src/sync/komikku.rs` has the rule for one chapter: if the phone's change is newer
-Inkreel takes it; if Inkreel's is newer it writes the chapter with a version one above the
-phone's, so the phone takes it.
+Settings → Sync → **Phone (Komikku)**, per Profile: *Off*, *Inkreel is the server* or *My own
+server*. Komikku (v1.14.3) keeps its WebDAV sync as it is: it downloads `backup.proto`, merges
+it with its own Library, restores what changed and uploads the merged file with `If-Match`. Its
+file is **not encrypted**, and Settings says so beside each choice.
 
-Plainly:
+- **Inkreel is the server** (`app/src/phone_server.rs`): while any Profile has it on, Inkreel
+  answers WebDAV on port 47821 with that Profile's own username and password (made on first
+  use, look-alike characters left out). Settings shows the address, folder `komikku`,
+  username, password (New password) and the phone's last sync. Every wrong login is answered
+  alike and slowed; a hidden Profile's login works the same and its outcome shows only inside
+  it. The file stays on this computer. Inkreel must be open for the phone to sync.
+- **My own server** (`app/src/phone_client.rs`): Inkreel syncs with the same file on the
+  person's WebDAV server when the Profile is opened or left, when Inkreel closes, and with Sync
+  now (after the folder). It downloads with `If-None-Match`, takes what the phone changed,
+  uploads with `If-Match`, and starts again once if the phone uploaded in between (412). A
+  change of address, folder or mode starts afresh with that file.
 
-- With **one** Komikku phone both sides end the same with the newer place, but a tie costs a
-  second round: the phone first keeps its own older place, Inkreel then sees it and writes a
-  higher version, and the phone takes that at its next sync (run against a stand-in phone with
-  Komikku's rule through a local WebDAV server, not the app).
-- With **two or more** Komikku devices, they can still tie against each other and never agree;
-  Inkreel only sees the file, which is whichever phone uploaded last.
-- Anyone who can read the folder can read the phone's Library. The app must say so where the
-  bridge is switched on.
-- The whole-file bridge (`bridge_file`) changes only the read, bookmark, page, version and
-  last-modified fields of the chapters it has to, directly in the file's bytes; every other
-  byte, including fields this app doesn't know, stays as it was (tested on a file with unknown
-  fields at every level; no real Komikku file was available). It is not in Settings, and a
-  run against a real Komikku build is not done. The category field numbers come from SyncYomi's `backup.proto` as noted in
-  `docs/PROGRESS.md`; they were not checked against Komikku's source again.
+How it works (`crates/core/src/sync/komikku.rs`): the phone's file is read into the same
+registers as folder sync, against the file the phone uploaded last. Only what the phone changed
+since that file is news (a chapter or manga whose `version` went up, newer history, a newer
+Library time); the rest is what Komikku restored from Inkreel and is not taken back. What this
+Profile knows that the phone's file lacks is written into the phone's own file
+(`tachibk::raw::edit`), with `version` and `favoriteModifiedAt` (seconds) set so Komikku's
+merge takes it; every other byte, including fields Inkreel doesn't know, stays as the phone
+wrote it. What the phone took reaches the other computers through the folder at the next sync.
+Checked in the real app with a stand-in phone that follows Komikku's code (read from its
+source), both ways and through a second computer (`docs/superpowers/plans/2026-12-28-komikku-phone-sync.md`);
+not yet with a real phone.
+
+What is not promised:
+
+- **One phone per Profile.** Two Komikku devices on one file can tie against each other and
+  never agree; Inkreel sees only whichever uploaded last.
+- **Komikku's tie can cost a sync.** When versions tie Komikku keeps its own copy; Inkreel then
+  writes a higher version and the phone takes it at its next sync.
+- **Removed here, kept on the phone:** a bookmark removed, history cleared, a manga taken out of
+  all its categories, or a category deleted here stays so on the phone (Komikku's restore ORs
+  bookmarks, keeps the longer history and never removes categories). Inkreel keeps its own
+  change.
+- **Categories deleted on the phone** aren't deleted here: Komikku's merge never drops a
+  category, so a missing one is an unmerged copy, not a deletion.
+- **Chapters nobody touched** aren't sent: the phone gets them from the Source.
+- **After a server's 304** Komikku uploads its own copy unmerged; Inkreel reads it as such and
+  takes nothing away for what that copy lacks.
+- **Inkreel as the server needs Inkreel open**, and another program on port 47821 stops it
+  (Settings says so).

@@ -32,6 +32,11 @@ pub fn source_pkgs(list: Vec<RepoExtension>) -> SourcePkgs {
     list.into_iter().flat_map(|e| e.source_ids.into_iter().map(move |id| (id, (e.pkg.clone(), e.name.clone())))).collect()
 }
 
+/// Library manga whose Source isn't installed here.
+pub fn uninstalled(library: &[LibraryEntry], installed: &HashSet<i64>) -> usize {
+    library.iter().filter(|m| m.favorite && !installed.contains(&m.source)).count()
+}
+
 /// Extensions not installed yet that the Library's manga need, most manga first, then those of
 /// the `phone`'s other Sources; and how many Library manga use Sources none of the Repos have.
 pub fn needed(pkgs: &SourcePkgs, sources: &[SourceInfo], library: &[LibraryEntry], phone: &[i64]) -> (Vec<Need>, usize) {
@@ -148,6 +153,22 @@ pub enum Msg {
 }
 
 impl App {
+    /// A sync took changes into the open Profile: the Library and Home show them, and manga
+    /// from Sources not installed here bring the offer, as after a Restore.
+    pub fn sync_took_changes(&mut self) -> Task<Message> {
+        let Some(s) = &mut self.session else { return Task::none() };
+        let installed: HashSet<i64> = s.sources.iter().map(|x| x.id).collect();
+        let before = uninstalled(&s.library, &installed);
+        s.reload_library();
+        if uninstalled(&s.library, &installed) > before && s.install_offer.is_none() {
+            s.install_offer = Some(Offer::new(vec![]));
+        }
+        if let crate::app::Screen::Home(_) = self.screen {
+            self.screen = crate::app::Screen::Home(crate::screens::home::State::load(&s.store, &s.library));
+        }
+        self.check_install_offer()
+    }
+
     /// Work out what a restored Library needs, once its Repos are answered and the runner is up.
     pub fn check_install_offer(&mut self) -> Task<Message> {
         let Some(s) = &mut self.session else { return Task::none() };
@@ -324,6 +345,15 @@ mod tests {
 
     fn need(name: &str, manga: usize) -> Need {
         Need { pkg: format!("pkg.{name}"), name: name.into(), manga }
+    }
+
+    /// A sync that brings manga from Sources not installed here brings the Install offer.
+    #[test]
+    fn library_manga_whose_source_isnt_installed() {
+        let manga = |source, favorite| LibraryEntry { source, favorite, ..Default::default() };
+        let library = [manga(1, true), manga(2, true), manga(2, true), manga(3, false)];
+        assert_eq!(uninstalled(&library, &HashSet::from([2])), 1);
+        assert_eq!(uninstalled(&library, &HashSet::new()), 3);
     }
 
     #[test]

@@ -397,19 +397,8 @@ impl App {
             if taken == 0 {
                 continue;
             }
-            // Manga from the phone whose Source isn't installed here: offered as after a Restore.
-            let installed: std::collections::HashSet<i64> = s.sources.iter().map(|x| x.id).collect();
-            let missing = |s: &Session| s.library.iter().filter(|m| m.favorite && !installed.contains(&m.source)).count();
-            let before = missing(s);
-            s.reload_library();
-            if s.sources_loaded && missing(s) > before && s.install_offer.is_none() {
-                s.install_offer = Some(crate::install_all::Offer::new(vec![]));
-            }
-            if let Screen::Home(_) = self.screen {
-                self.screen = Screen::Home(home::State::load(&s.store, &s.library));
-            }
             self.toast(format!("Phone synced: {taken} changes taken"));
-            tasks.push(self.check_install_offer());
+            tasks.push(self.sync_took_changes());
         }
         Task::batch(tasks)
     }
@@ -696,13 +685,8 @@ impl App {
             Message::AutoSynced(_, r) => {
                 match r {
                     Ok(Some(taken)) if taken > 0 => {
-                        if let Some(s) = &mut self.session {
-                            s.reload_library();
-                            if let Screen::Home(_) = self.screen {
-                                self.screen = Screen::Home(home::State::load(&s.store, &s.library));
-                            }
-                        }
                         self.toast(format!("Synced: {taken} changes from your other devices"));
+                        return self.sync_took_changes();
                     }
                     Ok(_) => {}
                     // Settings → Sync shows why; nothing here gets in the way of reading.

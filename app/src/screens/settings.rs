@@ -233,13 +233,12 @@ impl App {
             state.sync_last = s.store.setting("sync_last").ok().flatten().unwrap_or_default();
             state.phone_last = s.store.setting("phone_last").ok().flatten().unwrap_or_default();
         }
-        // The folder may have taken changes even when the phone's server failed, or the other way.
-        s.reload_library();
         match result {
             Ok((taken, sent)) => self.toast(format!("Synced: {taken} changes taken, {sent} sent")),
             Err(e) => self.error(format!("Couldn't sync: {e}")),
         }
-        Task::none()
+        // The folder may have taken changes even when the phone's server failed, or the other way.
+        self.sync_took_changes()
     }
 
     /// A Restore into the open Profile is done; the person may be on another screen by now.
@@ -1051,7 +1050,7 @@ fn phone_view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) ->
                 ]
                 .spacing(6),
             )
-            .push(ui::muted(phone_status(&state.phone_last)))
+            .push(ui::muted(phone_status(&state.phone_last, PhoneMode::Serve)))
             .push(ui::muted("Komikku's sync file isn't encrypted. This way it stays on this computer. Inkreel must be open for the phone to sync."));
         // Shown only inside the hidden Profile itself.
         if s.profile.hidden {
@@ -1078,7 +1077,7 @@ fn phone_view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) ->
             .push(
                 row![
                     button(ui::text("Sync now")).on_press_maybe((!busy).then_some(Message::Settings(Msg::SyncNow))).style(ui::secondary),
-                    ui::muted(phone_status(&state.phone_last)),
+                    ui::muted(phone_status(&state.phone_last, PhoneMode::Dav)),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -1102,16 +1101,24 @@ fn ago(at: i64) -> String {
     }
 }
 
-/// The phone's last sync, from the `phone_last` setting.
-fn phone_status(last: &str) -> String {
+/// The phone's last sync, from the `phone_last` setting: the phone's own (Inkreel is the
+/// server) or Inkreel's with the server (my own server).
+fn phone_status(last: &str, mode: PhoneMode) -> String {
     let mut it = last.splitn(3, '|');
     let (kind, at, rest) = (it.next().unwrap_or(""), it.next().and_then(|t| t.parse::<i64>().ok()), it.next().unwrap_or(""));
-    let Some(at) = at else { return "The phone hasn't synced yet".into() };
+    let dav = mode == PhoneMode::Dav;
+    let Some(at) = at else { return if dav { "Not synced with the server yet" } else { "The phone hasn't synced yet" }.into() };
     match kind {
         "ok" => {
-            let taken = rest.split('|').next().unwrap_or("0");
-            format!("The phone last synced {}: {taken} changes taken", ago(at))
+            let mut n = rest.split('|');
+            let (taken, sent) = (n.next().unwrap_or("0"), n.next().unwrap_or("0"));
+            if dav {
+                format!("Last synced with the server {}: {taken} changes taken, {sent} sent", ago(at))
+            } else {
+                format!("The phone last synced {}: {taken} changes taken", ago(at))
+            }
         }
+        _ if dav => format!("The last sync with the server failed {}: {rest}", ago(at)),
         _ => format!("The phone's last sync failed {}: {rest}", ago(at)),
     }
 }
@@ -1128,5 +1135,21 @@ fn sync_status(last: &str) -> String {
             format!("Last sync {ago}: {taken} changes taken, {sent} sent")
         }
         _ => format!("Last sync failed {ago}: {rest}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "My own server": it's Inkreel that synced with the server, not the phone.
+    #[test]
+    fn phone_status_says_who_synced() {
+        let now = inkreel_core::now_millis();
+        assert_eq!(phone_status(&format!("ok|{now}|3|1"), PhoneMode::Serve), "The phone last synced just now: 3 changes taken");
+        assert_eq!(phone_status(&format!("ok|{now}|3|1"), PhoneMode::Dav), "Last synced with the server just now: 3 changes taken, 1 sent");
+        assert_eq!(phone_status(&format!("err|{now}|no route"), PhoneMode::Dav), "The last sync with the server failed just now: no route");
+        assert_eq!(phone_status("", PhoneMode::Dav), "Not synced with the server yet");
+        assert_eq!(phone_status("", PhoneMode::Serve), "The phone hasn't synced yet");
     }
 }
