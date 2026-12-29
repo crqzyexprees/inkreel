@@ -20,7 +20,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use rand_core::{OsRng, RngCore};
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{Reg, SharedClock, Stamp, State, SyncKey, decode_file, encode_file};
@@ -129,7 +129,7 @@ impl ProfileStore {
     /// Notes every change made to the Library since the last call, stamped `now_ms` (or the
     /// time the Library itself recorded for it). Returns how many, and the state.
     pub fn sync_capture(&self, wall_ms: u64) -> Result<(usize, State)> {
-        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        let tx = self.write_tx()?;
         let mut clock = self.sync_clock()?;
         let now = clock.now(wall_ms);
         let out = self.capture_in(now, clock.offset)?;
@@ -466,7 +466,7 @@ impl ProfileStore {
     /// One transaction: a crash leaves either all of it or none. `boot` is which start of the
     /// computer this is and the time since (see [`SharedClock::now_since_boot`]).
     pub fn sync_merge(&self, remote: &[State], wall_ms: u64, boot: Option<(u64, u64)>) -> Result<(usize, usize, State)> {
-        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        let tx = self.write_tx()?;
         let mut clock = self.sync_clock()?;
         let now = match boot {
             Some((id, ms)) => clock.now_since_boot(wall_ms, id, ms),
