@@ -24,7 +24,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{Reg, SharedClock, Stamp, State, SyncKey, decode_file, encode_file};
-use crate::{ProfileStore, Result, now_millis};
+use crate::{Error, ProfileStore, Result, now_millis};
 
 const SEP: char = '\u{1f}';
 /// Sync files end with this; anything else in the folder is left alone.
@@ -95,6 +95,10 @@ impl ProfileStore {
         if let Some(n) = self.setting("sync_file")? {
             return Ok(n);
         }
+        self.new_sync_file_name()
+    }
+
+    fn new_sync_file_name(&self) -> Result<String> {
         let mut b = [0u8; 16];
         OsRng.fill_bytes(&mut b);
         let n = format!("{}{FILE_END}", hex::encode(b));
@@ -143,6 +147,12 @@ impl ProfileStore {
         let shared = |t: i64| (t as i128 + offset as i128).clamp(0, i64::MAX as i128) as u64;
         let dev = self.sync_device()?;
         let mut state = self.sync_state()?;
+        // A device's first look at its Library: what is already there is old news, not a change
+        // made now. Stamped as early as can be (or at the Library's own time, when it has one),
+        // it can't undo what other devices changed since; what only this device has still spreads.
+        let first = state.regs.is_empty() && self.setting("sync_captured")?.is_none();
+        let real_now = now_ms;
+        let now_ms = if first { 1 } else { now_ms };
         let mut changed: Vec<String> = Vec::new();
         let mut present: HashSet<String> = HashSet::new();
 
@@ -200,7 +210,7 @@ impl ProfileStore {
                     .and_then(|c| serde_json::from_slice::<Value>(c).ok())
                     .and_then(|v| v.get(3).and_then(Value::as_i64))
                     .unwrap_or(0);
-                let at = if last > held_last && shared(last) <= now_ms { shared(last) } else { now_ms };
+                let at = if last > held_last && shared(last) <= real_now { shared(last) } else { now_ms };
                 let ride = json!([
                     r.get::<_, String>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, f64>(9)?,
                     r.get::<_, i64>(10)?, r.get::<_, i64>(11)?
@@ -222,7 +232,7 @@ impl ProfileStore {
             if held.and_then(|h| h.value.as_deref()).map(|v| split(v).0) == Some(cmp.as_bytes()) {
                 continue;
             }
-            let at = m.fav_at.filter(|&t| t > 0).map(shared).filter(|&t| t <= now_ms).unwrap_or(now_ms);
+            let at = m.fav_at.filter(|&t| t > 0).map(shared).filter(|&t| t <= real_now).unwrap_or(now_ms);
             if state.set_local(&key, Some(format!("{cmp}\n{}", m.ride).into_bytes()), at, dev) {
                 changed.push(key);
             }
@@ -274,7 +284,8 @@ impl ProfileStore {
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
                 let name: String = r.get(1)?;
-                let key = format!("s{SEP}{}{SEP}{}", r.get::<_, i64>(0)?, name.to_lowercase());
+                // ASCII only, as the table's COLLATE NOCASE: "Éxito" and "éxito" are two searches.
+                let key = format!("s{SEP}{}{SEP}{}", r.get::<_, i64>(0)?, name.to_ascii_lowercase());
                 let cmp = json!([name, r.get::<_, String>(2)?, r.get::<_, String>(3)?]);
                 if state.set_local(&key, Some(value(&cmp, &json!([]))), now_ms, dev) {
                     changed.push(key.clone());
@@ -295,6 +306,9 @@ impl ProfileStore {
         }
 
         self.save_regs(&state, changed.iter())?;
+        if first {
+            self.set_setting("sync_captured", "1")?;
+        }
         Ok((changed.len(), state))
     }
 
@@ -502,8 +516,27 @@ impl ProfileStore {
         // One sync at a time in this app (opening a Profile and Sync now can overlap).
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        std::fs::create_dir_all(folder)?;
+        // Never made here: a drive that isn't mounted would get a folder of its own on this disk.
+        if !folder.is_absolute() {
+            return Err(Error::Sync("Use the folder's full path".into()));
+        }
+        if !folder.is_dir() {
+            return Err(Error::Sync("The folder isn't there. Is the drive connected?".into()));
+        }
         self.sync_schema()?;
+        // A new key: everything is written again under it, and this device's files under the
+        // old one go (they hold nothing the new key can read).
+        let key_id = key.fingerprint();
+        if self.setting("sync_key_id")?.is_some_and(|old| old != key_id) {
+            let small: Vec<String> =
+                self.setting("sync_small")?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            for name in small.iter().chain(self.setting("sync_file")?.iter()) {
+                let _ = std::fs::remove_file(folder.join(name));
+            }
+            self.set_setting("sync_small", "[]")?;
+            self.new_sync_file_name()?;
+        }
+        self.set_setting("sync_key_id", &key_id)?;
         let mut report = SyncReport::default();
         // Files merged before, by name, length and the 24 random bytes each write starts with.
         let known: HashSet<String> =
@@ -521,6 +554,11 @@ impl ProfileStore {
             };
             let mut head = [0u8; 24];
             let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+            // No Library comes near this; a file this big is not ours, and isn't read into memory.
+            if len > 256 << 20 {
+                report.files_skipped += 1;
+                continue;
+            }
             if f.read_exact(&mut head).is_err() {
                 report.files_skipped += 1;
                 continue;
@@ -638,7 +676,7 @@ fn boot_time() -> Option<(u64, u64)> {
 
 /// Windows: `GetTickCount64` counts from the start and through sleep; the start is told apart
 /// by the boot counter Windows keeps in the registry (not there if prefetching is off: then
-/// `None`). Compiles; not yet run on a real Windows.
+/// `None`). Not compiled or run yet (no Windows target here).
 #[cfg(windows)]
 fn boot_time() -> Option<(u64, u64)> {
     #[link(name = "kernel32")]
@@ -834,6 +872,92 @@ mod tests {
         let a2 = device();
         a2.store.sync_with_folder(folder.path(), &key).unwrap();
         assert_eq!(picture(&a2.store), before);
+    }
+
+    /// The setup mistake: each computer pressed New key, then one took the other's key.
+    #[test]
+    fn a_changed_key_is_used_for_everything_from_the_next_sync() {
+        let folder = tempfile::tempdir().unwrap();
+        let (k1, k2) = (SyncKey::generate(), SyncKey::generate());
+        let (a, b) = (device(), device());
+        let m = add(&a.store, 1, 3);
+        a.store.set_favorite(m, true).unwrap();
+        a.store.sync_with_folder(folder.path(), &k1).unwrap();
+        let r = a.store.sync_with_folder(folder.path(), &k2).unwrap();
+        assert!(r.wrote_whole, "everything again under the new key: {r:?}");
+        b.store.sync_with_folder(folder.path(), &k2).unwrap();
+        assert!(!picture(&b.store).is_empty(), "B got A's Library");
+        assert_eq!(picture(&a.store), picture(&b.store));
+        let names: Vec<_> = std::fs::read_dir(folder.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names.len(), 2, "A's files under the old key are gone: {names:?}");
+    }
+
+    /// Both computers start with the same Library (say, the same phone Backup restored on
+    /// each). What one changed after syncing is not undone by the other's first sync, and what
+    /// only the other has still arrives.
+    #[test]
+    fn a_computers_first_sync_does_not_undo_changes_made_elsewhere() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = SyncKey::generate();
+        let (a, b) = (device(), device());
+        for d in [&a, &b] {
+            let m = add(&d.store, 1, 3);
+            d.store.set_favorite(m, true).unwrap();
+            let reading = d.store.create_category("Reading").unwrap();
+            d.store.create_category("Later").unwrap();
+            d.store.set_manga_categories(m, &[reading]).unwrap();
+            let ch = d.store.chapters(m).unwrap();
+            d.store.set_chapters_read(&[ch[2].id], true).unwrap();
+        }
+        b.store.create_category("Only on B").unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        let m = a.store.find_manga(42, "/manga/1").unwrap().unwrap();
+        let later = a.store.categories().unwrap().into_iter().find(|c| c.name == "Later").unwrap().id;
+        a.store.delete_category(later).unwrap();
+        a.store.set_manga_categories(m, &[]).unwrap();
+        let ch = a.store.chapters(m).unwrap();
+        a.store.set_chapters_read(&[ch[2].id], false).unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(picture(&a.store), picture(&b.store));
+        let mut names: Vec<_> = a.store.categories().unwrap().into_iter().map(|c| c.name).collect();
+        names.sort();
+        assert_eq!(names, ["Only on B", "Reading"], "Later stays deleted; B's own category arrived");
+        assert!(!a.store.chapters(m).unwrap()[2].read, "chapter 2 stays unread");
+        assert!(picture(&a.store).iter().all(|l| !l.starts_with("\"g\"")), "the manga stays out of Reading");
+    }
+
+    /// SQLite matches names without regard to case only for A–Z, so the key must too.
+    #[test]
+    fn deleting_a_saved_search_with_a_non_english_name_sticks() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = SyncKey::generate();
+        let (a, b) = (device(), device());
+        a.store.save_search(42, "Романтика", "love", "[]").unwrap();
+        a.store.save_search(42, "Éxito", "", "[]").unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(b.store.saved_searches(42).unwrap().len(), 2);
+        for s in b.store.saved_searches(42).unwrap() {
+            b.store.delete_saved_search(s.id).unwrap();
+        }
+        for _ in 0..2 {
+            b.store.sync_with_folder(folder.path(), &key).unwrap();
+            a.store.sync_with_folder(folder.path(), &key).unwrap();
+        }
+        assert!(a.store.saved_searches(42).unwrap().is_empty(), "the deletion carried over");
+        assert!(b.store.saved_searches(42).unwrap().is_empty(), "and didn't come back");
+    }
+
+    /// A drive that isn't mounted, or a folder half typed: say so, don't make a folder.
+    #[test]
+    fn a_folder_that_is_not_there_is_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let a = device();
+        let missing = root.path().join("nas").join("inkreel");
+        assert!(a.store.sync_with_folder(&missing, &SyncKey::generate()).is_err());
+        assert!(!root.path().join("nas").exists(), "no folder made");
     }
 
     /// Random use of three real Profile databases through the app's own functions, syncing

@@ -1,6 +1,6 @@
 # Sync between copies of Inkreel: design for review
 
-Status: working version on branch `big-bets/job-08` (2026-12-23), with a Settings entry
+Status: on `main` since 2026-12-28 (built on branch `big-bets/job-08`), with a Settings entry
 (folder, key, Sync now). A Profile with a folder and key also syncs when it is opened and
 when it is left or the app closes; a failure there never gets in the way (it is logged and
 shown in Settings → Sync). Please try to break it; "What is not promised" lists what we already know.
@@ -35,6 +35,12 @@ Nothing that writes the Library had to change, so no present or future write pat
 record a change. The stamp's time is the time the Library itself recorded (last read, added to
 Library) when there is one, otherwise the time the difference was noted.
 
+A device's **first** look at its Library is different: what is already there is old news, not
+a change made now (two computers that each restored the same phone Backup both have it). It is
+stamped with the Library's own time where there is one, otherwise as early as can be. So it
+can't undo what another device changed after syncing (a category deleted there stays deleted),
+and what only this device has still spreads, since nothing competes with it.
+
 ## The merge
 
 Per register, the larger `(time, device, value)` wins. That order is total, so merging is
@@ -57,7 +63,7 @@ forward:
 - and while the computer stays on, the time that passed is taken from its time-since-start
   (which nobody sets, and which counts sleep), so setting the clock while it is on changes
   nothing. (Linux: `/proc/uptime` and the boot id, run. Windows: `GetTickCount64` and the
-  registry's boot counter, compile-checked only. macOS: `mach_continuous_time` and
+  registry's boot counter, written but not compiled or run yet. macOS: `mach_continuous_time` and
   `kern.bootsessionuuid`, written but not compiled here.)
 
 What is left: a clock that is wrong when the computer starts and before it has synced. A
@@ -82,6 +88,11 @@ its database in one transaction, then writes its changes.
   is rewritten at the next sync.
 - A device restored from an old copy of itself gets back everything it had synced, from its
   own file and the others'.
+- A new key: the device writes its whole state again under it, and deletes its own files
+  under the old one, which nothing with the new key could read.
+- The folder must already be there, and its full path given: a sync never makes it, so a
+  network drive that isn't mounted fails the sync ("The folder isn't there") instead of
+  filling a folder of the same name on the local disk. A file over 256 MiB is skipped unread.
 
 ## Encryption
 
@@ -102,9 +113,16 @@ body  = the registers, DEFLATE-compressed when over 1 KiB
 
 **What someone holding every file can still see:** how many files there are (devices ×
 Profiles that sync there, not which is which), each file's rough size (so roughly how big a
-Library is), and when each was last written. They cannot tell a hidden Profile's file from a
-second device's. They can delete files or put old ones back; that loses nothing the devices
-still hold, and old files change nothing.
+Library is), and when each was last written. The files don't say which belong to a hidden
+Profile, but someone who knows how many computers you have can count one set of files too
+many, and when you switch Profiles the one left and the one opened both write within seconds,
+which ties them to one computer. So a hidden Profile's own Sync card (shown only inside it)
+asks for a folder of its own. They can delete files or put old ones back; that loses nothing
+the devices still hold, and old files change nothing.
+
+In the app, a sync's outcome (a message, an error, the Library reloaded) only ever reaches the
+Profile it was for: one that ends after its Profile was left is dropped, so a hidden Profile's
+sync never shows on the picker or in another Profile.
 
 **Not protected:** the key is kept in the Profile's own database on each device, which is not
 encrypted (Profile encryption is parked). Someone who can read your disk can read your Library
@@ -141,6 +159,16 @@ both); the second opened the manga at the page the first had reached.
 
 ## What is not promised
 
+- **Closing the app waits up to 4 s for its sync** while another sync is still running (one
+  at a time across all Profiles), and the window doesn't redraw meanwhile. Normally a sync
+  takes well under a second; a network drive that stopped answering is the slow case.
+- **The write lock is held for the whole sync** (noting changes, merging, saving): 0.6–1.6 s
+  at 10,000 manga when nothing changed, about 7 s for an empty device taking everything. A
+  page turn saved meanwhile waits for it (up to 5 s). Noting changes outside the lock and
+  taking it only to save is left for later.
+- **Something deleted before its device first synced** comes back from a device that still
+  has it: the deleting device never recorded the deletion. Deleted after a first sync, it
+  stays deleted.
 - **Wrong clocks and changes made apart.** If two devices change the same chapter without
   syncing in between, the later clock wins. A device whose clock is far ahead wins such races
   until the others have synced with it once.

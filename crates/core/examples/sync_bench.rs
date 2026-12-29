@@ -26,6 +26,7 @@ fn main() {
     let (n, per, read) = (args.next().unwrap_or(10_000), args.next().unwrap_or(30), args.next().unwrap_or(10));
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().join("shared");
+    std::fs::create_dir_all(&folder).unwrap();
     let key = SyncKey::generate();
     let (a, b) = (device(root.path(), "a"), device(root.path(), "b"));
 

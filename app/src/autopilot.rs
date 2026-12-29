@@ -428,9 +428,6 @@ impl App {
                 };
                 let nav = if matches!(self.screen, Screen::Settings(_)) { Task::none() } else { self.navigate(Tab::Settings) };
                 let done = self.update_settings(msg);
-                if let Some(k) = self.session.as_ref().and_then(|s| s.store.setting("sync_key").ok().flatten()) {
-                    tracing::info!("autopilot: sync key is {k}");
-                }
                 Task::batch([nav, done])
             }
             // Settings → Restore a Backup into the open Profile.

@@ -113,8 +113,8 @@ pub enum Msg {
     SyncKey(String),
     SyncNewKey,
     SyncNow,
-    /// Changes taken from other devices, changes sent.
-    Synced(Result<(usize, usize), String>),
+    /// The Profile it was for, then changes taken from other devices and changes sent.
+    Synced(i64, Result<(usize, usize), String>),
     NewPin(String),
     SetPin,
     RemovePin,
@@ -167,6 +167,24 @@ pub struct PhoneSettingsUsed {
 }
 
 impl App {
+    /// Sync now is done; the person may be on another screen, or in another Profile, by now.
+    /// Shown only in the Profile it was for: never a hidden Profile's outcome in another one.
+    fn synced(&mut self, profile: i64, result: Result<(usize, usize), String>) -> Task<Message> {
+        let Some(s) = self.session.as_mut().filter(|s| s.profile.id == profile) else { return Task::none() };
+        if let Screen::Settings(state) = &mut self.screen {
+            state.busy = None;
+            state.sync_last = s.store.setting("sync_last").ok().flatten().unwrap_or_default();
+        }
+        match result {
+            Ok((taken, sent)) => {
+                s.reload_library();
+                self.toast(format!("Synced: {taken} changes taken, {sent} sent"));
+            }
+            Err(e) => self.error(format!("Couldn't sync: {e}")),
+        }
+        Task::none()
+    }
+
     /// A Restore into the open Profile is done; the person may be on another screen by now.
     fn restored(&mut self, profile: i64, result: Result<(RestoreReport, PhoneSettings), String>) -> Task<Message> {
         let Some(s) = self.session.as_mut().filter(|s| s.profile.id == profile) else { return Task::none() };
@@ -249,6 +267,9 @@ impl App {
     pub fn update_settings(&mut self, msg: Msg) -> Task<Message> {
         if let Msg::Restored(profile, result) = msg {
             return self.restored(profile, result);
+        }
+        if let Msg::Synced(profile, result) = msg {
+            return self.synced(profile, result);
         }
         let (Screen::Settings(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
         match msg {
@@ -403,7 +424,7 @@ impl App {
                 );
             }
             Msg::RestorePicked(None) => {}
-            Msg::Restored(..) => {}
+            Msg::Restored(..) | Msg::Synced(..) => {}
             Msg::SyncFolder(v) => {
                 let _ = s.store.set_setting("sync_folder", &v);
                 state.sync_folder = v;
@@ -429,19 +450,8 @@ impl App {
                         .await
                         .map_err(|e| e.to_string())?
                     },
-                    |r| Message::Settings(Msg::Synced(r)),
+                    move |r| Message::Settings(Msg::Synced(profile, r)),
                 );
-            }
-            Msg::Synced(r) => {
-                state.busy = None;
-                state.sync_last = s.store.setting("sync_last").ok().flatten().unwrap_or_default();
-                match r {
-                    Ok((taken, sent)) => {
-                        s.reload_library();
-                        self.toast(format!("Synced: {taken} changes taken, {sent} sent"));
-                    }
-                    Err(e) => self.error(format!("Couldn't sync: {e}")),
-                }
             }
             Msg::NewPin(v) => state.new_pin = v.chars().filter(char::is_ascii_digit).take(6).collect(),
             Msg::SetPin => match self.profiles.set_pin(s.profile.id, Some(&state.new_pin)) {
@@ -719,12 +729,22 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
         .spacing(10),
     );
 
+    let mut sync = column![
+        ui::text("Sync").size(16),
+        ui::muted(
+            "Keeps this Profile in step with Inkreel on your other computers through a folder they share (Syncthing, a network drive, a USB stick). No account and no server. The files are encrypted: only someone with this key can read them, so put the same key on the other computer. Each Profile needs a key of its own."
+        ),
+    ]
+    .spacing(10);
+    // Shown only inside the hidden Profile itself.
+    if s.profile.hidden {
+        sync = sync.push(ui::muted(
+            "This Profile is hidden: give it a folder of its own. Next to your other Profiles' files, its files would show that one more Profile syncs there.",
+        ));
+    }
     let sync = ui::card(
-        column![
-            ui::text("Sync").size(16),
-            ui::muted(
-                "Keeps this Profile in step with Inkreel on your other computers through a folder they share (Syncthing, a network drive, a USB stick). No account and no server. The files are encrypted: only someone with this key can read them, so put the same key on the other computer."
-            ),
+        sync.push(column![
+
             ui::text_input("Folder, for example /home/you/Sync/inkreel", &state.sync_folder).on_input(|v| Message::Settings(Msg::SyncFolder(v))),
             row![
                 ui::text_input("Key", &state.sync_key).on_input(|v| Message::Settings(Msg::SyncKey(v))),
@@ -738,7 +758,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             .spacing(10)
             .align_y(Alignment::Center),
         ]
-        .spacing(10),
+        .spacing(10)),
     );
 
     let pin_row = if s.profile.has_pin {

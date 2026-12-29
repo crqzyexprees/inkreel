@@ -208,7 +208,8 @@ pub enum Message {
     Event(iced::Event, window::Id),
     CloseRequested(window::Id),
     /// The sync on opening a Profile finished: changes taken from other devices, or why not.
-    AutoSynced(Result<Option<usize>, String>),
+    /// The Profile it was for, then changes taken (`None`: no sync set up there).
+    AutoSynced(i64, Result<Option<usize>, String>),
     DismissToast,
     Nav(Tab),
     SwitchProfile,
@@ -258,7 +259,7 @@ impl Message {
             Message::Tick => "Tick",
             Message::Event(..) => "Event",
             Message::CloseRequested(_) => "CloseRequested",
-            Message::AutoSynced(_) => "AutoSynced",
+            Message::AutoSynced(..) => "AutoSynced",
             Message::DismissToast => "DismissToast",
             Message::Nav(_) => "Nav",
             Message::SwitchProfile => "SwitchProfile",
@@ -526,7 +527,7 @@ impl App {
                 .await
                 .map_err(|e| e.to_string())?
             },
-            Message::AutoSynced,
+            move |r| Message::AutoSynced(id, r),
         );
         Task::batch([self.start_runner(), update, self.resume_saved_downloads(), sync])
     }
@@ -597,7 +598,12 @@ impl App {
                 Task::none()
             }
             Message::Nav(tab) => self.leave_for(tab),
-            Message::AutoSynced(r) => {
+            // Only into the Profile it was for: a hidden Profile's sync that ends after it was
+            // left must not show on the picker or in another Profile.
+            Message::AutoSynced(profile, _) if self.session.as_ref().is_none_or(|s| s.profile.id != profile) => {
+                Task::none()
+            }
+            Message::AutoSynced(_, r) => {
                 match r {
                     Ok(Some(taken)) if taken > 0 => {
                         if let Some(s) = &mut self.session {
@@ -1488,6 +1494,25 @@ fn reuse_cover(covers: &mut HashMap<CoverKey, CoverState>, result: i64, manga: i
     }
 }
 
+/// Sync a Profile on its own thread and connection (leaving a Profile, closing the app). The
+/// receiver hears when it is over; a failure is only logged and kept for Settings → Sync.
+fn sync_in_background(data: inkreel_core::DataDir, profile: i64) -> std::sync::mpsc::Receiver<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Opening makes the Profile's folder: not for one deleted meanwhile.
+        if !data.profile_dir(profile).join("profile.db").exists() {
+            let _ = tx.send(());
+            return;
+        }
+        match inkreel_core::ProfileStore::open(&data, profile).and_then(|s| s.sync_auto()) {
+            Ok(_) => {}
+            Err(e) => tracing::warn!("sync on leaving the Profile failed: {e}"),
+        }
+        let _ = tx.send(());
+    });
+    rx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1548,18 +1573,4 @@ mod tests {
         reuse_cover(&mut covers, 5, 1);
         assert_eq!(shown(&covers, manga), Some(h));
     }
-}
-
-/// Sync a Profile on its own thread and connection (leaving a Profile, closing the app). The
-/// receiver hears when it is over; a failure is only logged and kept for Settings → Sync.
-fn sync_in_background(data: inkreel_core::DataDir, profile: i64) -> std::sync::mpsc::Receiver<()> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        match inkreel_core::ProfileStore::open(&data, profile).and_then(|s| s.sync_auto()) {
-            Ok(_) => {}
-            Err(e) => tracing::warn!("sync on leaving the Profile failed: {e}"),
-        }
-        let _ = tx.send(());
-    });
-    rx
 }
