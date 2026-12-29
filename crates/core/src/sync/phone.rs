@@ -37,8 +37,9 @@ fn random_text(n: usize, alphabet: &[u8]) -> String {
     out
 }
 
-const LOWER_DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-const LETTERS_DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+// Typed by hand on a phone: no 0/O/o, 1/l/I.
+const LOWER_DIGITS: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
+const LETTERS_DIGITS: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 impl ProfileStore {
     fn phone_path(&self) -> PathBuf {
@@ -233,6 +234,19 @@ mod tests {
         let new = store.phone_new_password().unwrap();
         assert_ne!(new, pass);
         assert_eq!(store.phone_login().unwrap(), (user, new));
+    }
+
+    /// Typed by hand on a phone: nothing that looks like something else.
+    #[test]
+    fn logins_have_no_look_alike_characters() {
+        let (_d, profiles, id) = profile();
+        let store = profiles.open_store(id).unwrap();
+        let (user, _) = store.phone_login().unwrap();
+        let mut seen = user;
+        for _ in 0..50 {
+            seen.push_str(&store.phone_new_password().unwrap());
+        }
+        assert!(!seen.contains(['0', 'O', 'o', '1', 'l', 'I']), "{seen}");
     }
 
     #[test]

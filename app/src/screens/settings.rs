@@ -47,6 +47,45 @@ pub struct State {
     pub sync_key: String,
     /// The `sync_last` setting: how the last sync went.
     pub sync_last: String,
+    pub phone_mode: PhoneMode,
+    pub phone_user: String,
+    pub phone_pass: String,
+    /// The `phone_last` setting: how the phone's last sync went.
+    pub phone_last: String,
+    /// What Komikku is given as the address, when this computer is on a network.
+    pub phone_address: Option<String>,
+}
+
+/// Phone sync for this Profile (setting `phone_mode`: absent, `serve` or `dav`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoneMode {
+    Off,
+    /// Inkreel is the server: Komikku syncs with this computer.
+    Serve,
+    /// My own server: Inkreel and Komikku both sync with a WebDAV server.
+    Dav,
+}
+
+impl PhoneMode {
+    pub fn of(store: &ProfileStore) -> Self {
+        match store.setting("phone_mode").ok().flatten().as_deref() {
+            Some("serve") => Self::Serve,
+            Some("dav") => Self::Dav,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Off => "",
+            Self::Serve => "serve",
+            Self::Dav => "dav",
+        }
+    }
+}
+
+fn phone_address() -> Option<String> {
+    crate::phone_server::home_address().map(|ip| format!("http://{ip}:{}", crate::phone_server::PHONE_PORT))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +121,11 @@ impl State {
             sync_folder: store.setting("sync_folder").ok().flatten().unwrap_or_default(),
             sync_key: store.setting("sync_key").ok().flatten().unwrap_or_default(),
             sync_last: store.setting("sync_last").ok().flatten().unwrap_or_default(),
+            phone_mode: PhoneMode::of(store),
+            phone_user: store.setting("phone_user").ok().flatten().unwrap_or_default(),
+            phone_pass: store.setting("phone_pass").ok().flatten().unwrap_or_default(),
+            phone_last: store.setting("phone_last").ok().flatten().unwrap_or_default(),
+            phone_address: if PhoneMode::of(store) == PhoneMode::Serve { phone_address() } else { None },
         }
     }
 }
@@ -115,6 +159,8 @@ pub enum Msg {
     SyncNow,
     /// The Profile it was for, then changes taken from other devices and changes sent.
     Synced(i64, Result<(usize, usize), String>),
+    PhoneMode(PhoneMode),
+    PhoneNewPassword,
     NewPin(String),
     SetPin,
     RemovePin,
@@ -272,7 +318,26 @@ impl App {
             return self.synced(profile, result);
         }
         let (Screen::Settings(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
+        // The phone server's logins changed.
+        let mut refresh_phone = false;
         match msg {
+            Msg::PhoneMode(m) => {
+                let _ = s.store.set_setting("phone_mode", m.key());
+                if m == PhoneMode::Serve {
+                    if let Ok((user, pass)) = s.store.phone_login() {
+                        (state.phone_user, state.phone_pass) = (user, pass);
+                    }
+                    state.phone_address = phone_address();
+                }
+                state.phone_mode = m;
+                refresh_phone = true;
+            }
+            Msg::PhoneNewPassword => {
+                if let Ok(p) = s.store.phone_new_password() {
+                    state.phone_pass = p;
+                }
+                refresh_phone = true;
+            }
             Msg::Mode(m) => {
                 state.mode = m;
                 let _ = s.store.set_setting(DEFAULT_MODE_KEY, m.key());
@@ -563,6 +628,9 @@ impl App {
                 );
             }
         }
+        if refresh_phone {
+            self.refresh_phone_server();
+        }
         Task::none()
     }
 }
@@ -758,7 +826,8 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             .spacing(10)
             .align_y(Alignment::Center),
         ]
-        .spacing(10)),
+        .spacing(10))
+        .push(phone_view(state, s, app)),
     );
 
     let pin_row = if s.profile.has_pin {
@@ -908,19 +977,78 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
     .into()
 }
 
-/// The line beside "Sync now", from the `sync_last` setting.
-fn sync_status(last: &str) -> String {
-    let mut it = last.splitn(3, '|');
-    let (kind, at, rest) = (it.next().unwrap_or(""), it.next().and_then(|t| t.parse::<i64>().ok()), it.next().unwrap_or(""));
-    let Some(at) = at else { return "Not synced yet".into() };
-    let mins = (inkreel_core::now_millis() - at).max(0) / 60_000;
-    let ago = match mins {
+/// Settings → Sync → Phone (Komikku).
+fn phone_view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> Element<'a, Message> {
+    let choice = |label: &'static str, m: PhoneMode| button(ui::text(label)).on_press(Message::Settings(Msg::PhoneMode(m))).style(ui::chip(state.phone_mode == m));
+    let mut col = column![
+        ui::text("Phone (Komikku)").size(15),
+        ui::muted("Komikku's own sync, with WebDAV: your Library, reading progress, history and categories, both ways."),
+        row![choice("Off", PhoneMode::Off), choice("Inkreel is the server", PhoneMode::Serve), choice("My own server", PhoneMode::Dav)].spacing(6),
+    ]
+    .spacing(10);
+    if state.phone_mode == PhoneMode::Serve {
+        if let Some(e) = &app.phone_server_error {
+            col = col.push(ui::text(e).size(13).color(ui::look().danger));
+        }
+        let field = |name: &'static str, value: String| row![ui::muted(name).width(100), ui::text(value)].spacing(10).align_y(Alignment::Center);
+        let address = state.phone_address.clone().unwrap_or_else(|| "This computer isn't on a network".into());
+        col = col
+            .push(ui::muted("In Komikku's sync settings choose WebDAV and enter:"))
+            .push(
+                column![
+                    field("Address", address),
+                    field("Folder", "komikku".into()),
+                    field("Username", state.phone_user.clone()),
+                    row![
+                        field("Password", state.phone_pass.clone()),
+                        button(ui::text("New password")).on_press(Message::Settings(Msg::PhoneNewPassword)).style(ui::secondary),
+                    ]
+                    .spacing(16)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(6),
+            )
+            .push(ui::muted(phone_status(&state.phone_last)))
+            .push(ui::muted("Komikku's sync file isn't encrypted. This way it stays on this computer. Inkreel must be open for the phone to sync."));
+        // Shown only inside the hidden Profile itself.
+        if s.profile.hidden {
+            col = col.push(ui::muted("This Profile is hidden: while this is on, Inkreel answers phones on the network even when no other Profile has it on."));
+        }
+    }
+    col.into()
+}
+
+/// "just now", "5 minutes ago", …
+fn ago(at: i64) -> String {
+    match (inkreel_core::now_millis() - at).max(0) / 60_000 {
         0 => "just now".to_string(),
         1 => "a minute ago".to_string(),
         m if m < 120 => format!("{m} minutes ago"),
         m if m < 2880 => format!("{} hours ago", m / 60),
         m => format!("{} days ago", m / 1440),
-    };
+    }
+}
+
+/// The phone's last sync, from the `phone_last` setting.
+fn phone_status(last: &str) -> String {
+    let mut it = last.splitn(3, '|');
+    let (kind, at, rest) = (it.next().unwrap_or(""), it.next().and_then(|t| t.parse::<i64>().ok()), it.next().unwrap_or(""));
+    let Some(at) = at else { return "The phone hasn't synced yet".into() };
+    match kind {
+        "ok" => {
+            let taken = rest.split('|').next().unwrap_or("0");
+            format!("The phone last synced {}: {taken} changes taken", ago(at))
+        }
+        _ => format!("The phone's last sync failed {}: {rest}", ago(at)),
+    }
+}
+
+/// The line beside "Sync now", from the `sync_last` setting.
+fn sync_status(last: &str) -> String {
+    let mut it = last.splitn(3, '|');
+    let (kind, at, rest) = (it.next().unwrap_or(""), it.next().and_then(|t| t.parse::<i64>().ok()), it.next().unwrap_or(""));
+    let Some(at) = at else { return "Not synced yet".into() };
+    let ago = ago(at);
     match kind {
         "ok" => {
             let (taken, sent) = rest.split_once('|').unwrap_or(("0", "0"));

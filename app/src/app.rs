@@ -53,6 +53,10 @@ pub struct App {
     pub profiles_return: Option<Box<Screen>>,
     /// Profile pictures, by Profile id.
     pub avatars: HashMap<i64, Handle>,
+    /// Answering Komikku, while some Profile has "Inkreel is the server" on.
+    pub phone_server: Option<crate::phone_server::PhoneServer>,
+    /// Why it couldn't start, for Settings → Sync.
+    pub phone_server_error: Option<String>,
 }
 
 pub struct Toast {
@@ -210,6 +214,8 @@ pub enum Message {
     /// The sync on opening a Profile finished: changes taken from other devices, or why not.
     /// The Profile it was for, then changes taken (`None`: no sync set up there).
     AutoSynced(i64, Result<Option<usize>, String>),
+    /// Time to look at what phones uploaded.
+    PhoneEvents,
     DismissToast,
     Nav(Tab),
     SwitchProfile,
@@ -260,6 +266,7 @@ impl Message {
             Message::Event(..) => "Event",
             Message::CloseRequested(_) => "CloseRequested",
             Message::AutoSynced(..) => "AutoSynced",
+            Message::PhoneEvents => "PhoneEvents",
             Message::DismissToast => "DismissToast",
             Message::Nav(_) => "Nav",
             Message::SwitchProfile => "SwitchProfile",
@@ -322,10 +329,89 @@ impl App {
             fx: Fx::default(),
             profiles_return: None,
             avatars: HashMap::new(),
+            phone_server: None,
+            phone_server_error: None,
         };
         let mut app = app;
         app.refresh_avatars();
+        app.refresh_phone_server();
         (app, Task::none())
+    }
+
+    /// Starts, updates or stops the phone server: on while a Profile has "Inkreel is the
+    /// server" on, with those Profiles' logins (hidden ones too: nothing it answers tells them
+    /// apart).
+    pub fn refresh_phone_server(&mut self) {
+        use crate::phone_server::{Account, PHONE_PORT, PhoneServer};
+        let accounts: Vec<Account> = self
+            .profiles
+            .list()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| {
+                let store = ProfileStore::open(&self.data, p.id).ok()?;
+                if store.setting("phone_mode").ok().flatten().as_deref() != Some("serve") {
+                    return None;
+                }
+                let (user, pass) = store.phone_login().ok()?;
+                Some(Account { profile: p.id, user, pass })
+            })
+            .collect();
+        if accounts.is_empty() {
+            if let Some(server) = self.phone_server.take() {
+                server.stop();
+            }
+            self.phone_server_error = None;
+            return;
+        }
+        match &self.phone_server {
+            Some(server) => server.set_accounts(accounts),
+            None => match PhoneServer::start(self.data.clone(), accounts) {
+                Ok(server) => {
+                    self.phone_server = Some(server);
+                    self.phone_server_error = None;
+                }
+                Err(e) => {
+                    tracing::warn!("phone server: {e}");
+                    self.phone_server_error = Some(if e.kind() == std::io::ErrorKind::AddrInUse {
+                        format!("Another program is using port {PHONE_PORT}")
+                    } else {
+                        format!("Inkreel couldn't answer phones: {e}")
+                    });
+                }
+            },
+        }
+    }
+
+    /// What phones uploaded since the last look. Shown only in the Profile it was for: never
+    /// a hidden Profile's in another one or on the picker.
+    fn phone_events(&mut self) -> Task<Message> {
+        let events = self.phone_server.as_ref().map(|s| s.take_events()).unwrap_or_default();
+        let mut tasks = Vec::new();
+        for ev in events {
+            let Some(s) = self.session.as_mut().filter(|s| s.profile.id == ev.profile) else { continue };
+            if let Screen::Settings(state) = &mut self.screen {
+                state.phone_last = s.store.setting("phone_last").ok().flatten().unwrap_or_default();
+            }
+            let Ok((taken, _)) = ev.outcome else { continue };
+            if taken == 0 {
+                continue;
+            }
+            // Manga from the phone whose Source isn't installed here: offered as after a Restore.
+            let installed: std::collections::HashSet<i64> = s.sources.iter().map(|x| x.id).collect();
+            let missing = |s: &Session| s.library.iter().filter(|m| m.favorite && !installed.contains(&m.source)).count();
+            let before = missing(s);
+            s.reload_library();
+            if s.sources_loaded && missing(s) > before && s.install_offer.is_none() {
+                s.install_offer = Some(crate::install_all::Offer::new(vec![]));
+            }
+            if let Screen::Home(_) = self.screen {
+                self.screen = Screen::Home(home::State::load(&s.store, &s.library));
+            }
+            self.toast(format!("Phone synced: {taken} changes taken"));
+            tasks.push(self.check_install_offer());
+        }
+        Task::batch(tasks)
     }
 
     /// Reload every Profile's picture from disk.
@@ -374,6 +460,9 @@ impl App {
         ];
         if self.session.is_some() {
             subs.push(iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::Tick));
+        }
+        if self.phone_server.is_some() {
+            subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::PhoneEvents));
         }
         // Full-screen reader: redraw so its controls hide again once the mouse rests.
         if self.fullscreen && matches!(self.screen, Screen::Reader(_)) && self.controls_shown() {
@@ -603,6 +692,7 @@ impl App {
             Message::AutoSynced(profile, _) if self.session.as_ref().is_none_or(|s| s.profile.id != profile) => {
                 Task::none()
             }
+            Message::PhoneEvents => self.phone_events(),
             Message::AutoSynced(_, r) => {
                 match r {
                     Ok(Some(taken)) if taken > 0 => {
@@ -743,6 +833,7 @@ impl App {
                 match self.profiles.delete(id) {
                     Ok(()) => {
                         self.refresh_avatars();
+                        self.refresh_phone_server();
                         self.toast("Profile deleted")
                     }
                     Err(e) => self.error(format!("Couldn't delete the Profile: {e}")),

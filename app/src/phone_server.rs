@@ -2,7 +2,7 @@
 //! is the server" on has its own login, and the phone's file is that Profile's.
 
 use std::io::Read;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -137,7 +137,9 @@ impl PhoneServer {
     }
 
     pub fn start_on(data: DataDir, accounts: Vec<Account>, addr: impl ToSocketAddrs) -> std::io::Result<Self> {
-        let server = Arc::new(tiny_http::Server::http(addr).map_err(|e| std::io::Error::other(e.to_string()))?);
+        // Bound here, so a port in use is an `AddrInUse` the caller can name.
+        let listener = std::net::TcpListener::bind(addr)?;
+        let server = Arc::new(tiny_http::Server::from_listener(listener, None).map_err(|e| std::io::Error::other(e.to_string()))?);
         let accounts = Arc::new(Mutex::new(accounts));
         let events = Arc::new(Mutex::new(Vec::new()));
         let workers = (0..WORKERS)
@@ -153,7 +155,8 @@ impl PhoneServer {
         Ok(Self { server, workers, accounts, events })
     }
 
-    pub fn address(&self) -> SocketAddr {
+    #[cfg(test)]
+    pub fn address(&self) -> std::net::SocketAddr {
         self.server.server_addr().to_ip().expect("an IP address")
     }
 
