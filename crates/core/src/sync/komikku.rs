@@ -7,9 +7,13 @@
 //! choose what it writes: when Inkreel's copy is the newer one it writes `version` one above
 //! the phone's, so the phone takes it; when the phone's is newer Inkreel takes the phone's.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::store::{MangaRide, category_key, category_value, chapter_key, chapter_value, manga_key, manga_value, member_key, member_value};
+use serde_json::Value;
+
+use super::store::{
+    MangaRide, SEP, category_key, category_value, chapter_key, chapter_value, cmp_of, manga_key, manga_value, member_key, member_value, parts,
+};
 use super::{Reg, Stamp, State};
 
 /// Komikku's file read as sync registers, stamped with the phone's own times (shared time =
@@ -101,6 +105,186 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
         }
     }
     st
+}
+
+/// The registers under `prefix`, with the rest of each key.
+fn under<'a>(st: &'a State, prefix: String) -> impl Iterator<Item = (&'a str, &'a Reg)> + 'a {
+    st.regs.range(prefix.clone()..).map_while(move |(k, r)| Some((k.strip_prefix(prefix.as_str())?, r)))
+}
+
+fn num(v: &Value, i: usize) -> i64 {
+    v.get(i).and_then(Value::as_i64).unwrap_or(0)
+}
+
+/// A chapter only this Profile has, for Komikku's file (`at`: the phone's ms).
+fn chapter_from(url: &str, cmp: &Value, ride: &Value, at: i64) -> tachibk::BackupChapter {
+    tachibk::BackupChapter {
+        url: Some(url.to_owned()),
+        name: Some(ride.get(0).and_then(Value::as_str).unwrap_or(url).to_owned()),
+        scanlator: ride.get(1).and_then(Value::as_str).map(str::to_owned),
+        read: num(cmp, 0) != 0,
+        bookmark: num(cmp, 1) != 0,
+        last_page_read: num(cmp, 2),
+        chapter_number: ride.get(2).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+        date_upload: num(ride, 3),
+        source_order: num(ride, 4),
+        date_fetch: at,
+        last_modified_at: at / 1000,
+        version: 1,
+        ..Default::default()
+    }
+}
+
+fn history_entry(url: &str, last: i64, dur: i64) -> tachibk::BackupHistory {
+    tachibk::BackupHistory { url: Some(url.to_owned()), last_read: Some(last), read_duration: dur }
+}
+
+/// What `file` must be told so that Komikku's merge ends at `merged` (this Profile's state once
+/// it has taken the phone's changes), as edits to the phone's own file. Only what differs is
+/// edited, with Komikku's `version` and `favoriteModifiedAt` set so its merge takes it. A
+/// category removed here isn't sent: Komikku's sync never removes one.
+pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachibk::raw::FileEdits {
+    use tachibk::raw::{ChapterPatch, FileEdits, MangaPatch};
+    let phone_ms = |t: u64| (t as i128 - offset as i128).clamp(0, i64::MAX as i128) as i64;
+    let mut e = FileEdits::default();
+
+    // Category orders: the file's, then the categories only this Profile has, after the largest.
+    let mut orders: HashMap<String, i64> = file.categories.iter().filter_map(|c| Some((c.name.clone()?, c.order))).collect();
+    let mut next = file.categories.iter().map(|c| c.order).max().map_or(1, |o| o + 1);
+    for (name, reg) in under(merged, category_key("")) {
+        let Some(cmp) = reg.value.as_deref().and_then(cmp_of) else { continue };
+        if orders.contains_key(name) {
+            continue;
+        }
+        e.add_categories.push(tachibk::BackupCategory { name: Some(name.to_owned()), order: next, flags: num(&cmp, 1), hidden: num(&cmp, 2) != 0, ..Default::default() });
+        orders.insert(name.to_owned(), next);
+        next += 1;
+    }
+    let file_names: HashMap<i64, &str> = file.categories.iter().filter_map(|c| Some((c.order, c.name.as_deref()?))).collect();
+    // A manga's categories here (those Komikku can be told of), and the newest stamp among them.
+    let members = |source: i64, url: &str| -> (BTreeSet<String>, u64) {
+        let mut names = BTreeSet::new();
+        let mut newest = 0;
+        for (name, r) in under(merged, member_key(source, url, "")) {
+            newest = newest.max(r.stamp.time);
+            if r.value.is_some() && orders.contains_key(name) {
+                names.insert(name.to_owned());
+            }
+        }
+        (names, newest)
+    };
+    let order_of = |names: &BTreeSet<String>| -> Vec<i64> {
+        let mut v: Vec<i64> = names.iter().filter_map(|n| orders.get(n).copied()).collect();
+        v.sort_unstable();
+        v
+    };
+
+    let mut in_file = HashSet::new();
+    for (mi, m) in file.manga.iter().enumerate() {
+        let (source, Some(url)) = (m.source_id(), m.url.as_deref()) else { continue };
+        in_file.insert((source, url));
+        let mut patch = MangaPatch { manga: mi, ..Default::default() };
+
+        let mut file_chapters = HashSet::new();
+        for (ci, c) in m.chapters.iter().enumerate() {
+            let Some(curl) = c.url.as_deref() else { continue };
+            file_chapters.insert(curl);
+            let Some(reg) = merged.regs.get(&chapter_key(source, url, curl)) else { continue };
+            let Some(cmp) = reg.value.as_deref().and_then(cmp_of) else { continue };
+            let (read, bookmark, page) = (num(&cmp, 0) != 0, num(&cmp, 1) != 0, num(&cmp, 2));
+            if (read, bookmark, page) != (c.read, c.bookmark, c.last_page_read) {
+                let last_modified_at = phone_ms(reg.stamp.time) / 1000;
+                e.chapters.push(ChapterPatch { manga: mi, chapter: ci, read, bookmark, last_page_read: page, last_modified_at, version: c.version + 1 });
+            }
+        }
+
+        // Chapters only here, and the manga's history as this Profile has it.
+        let file_history: BTreeMap<String, (i64, i64)> = m
+            .history
+            .iter()
+            .filter_map(|h| Some((h.url.clone()?, (h.last_read.unwrap_or(0), h.read_duration))))
+            .filter(|(_, (l, d))| *l != 0 || *d != 0)
+            .collect();
+        let mut history = file_history.clone();
+        for (curl, reg) in under(merged, chapter_key(source, url, "")) {
+            let Some((cmp, ride)) = reg.value.as_deref().and_then(parts) else { continue };
+            let (last, dur) = (num(&cmp, 3), num(&cmp, 4));
+            if last != 0 || dur != 0 {
+                history.insert(curl.to_owned(), (last, dur));
+            } else {
+                history.remove(curl);
+            }
+            if !file_chapters.contains(curl) {
+                e.add_chapters.push((mi, chapter_from(curl, &cmp, &ride, phone_ms(reg.stamp.time))));
+            }
+        }
+        if history != file_history {
+            patch.history = Some(history.iter().map(|(u, &(l, d))| history_entry(u, l, d)).collect());
+            patch.version = Some(m.version + 1);
+        }
+
+        // Library state: Komikku takes it from the side with the later favoriteModifiedAt.
+        let mreg = merged.regs.get(&manga_key(source, url));
+        let fav = mreg.and_then(|r| r.value.as_deref()).and_then(parts);
+        let favorite = fav.as_ref().map_or(m.is_favorite(), |(c, _)| num(c, 0) != 0);
+        let file_members: BTreeSet<String> = m.categories.iter().filter_map(|o| Some(file_names.get(o)?.to_string())).collect();
+        let (names, member_at) = members(source, url);
+        if favorite != m.is_favorite() || names != file_members {
+            let at = phone_ms(mreg.map_or(0, |r| r.stamp.time).max(member_at)).max(m.favorite_modified_at.unwrap_or(0) + 1);
+            patch.favorite = Some(favorite);
+            patch.favorite_modified_at = Some(at);
+            if favorite && !m.is_favorite() {
+                patch.date_added = Some(fav.as_ref().map(|(_, r)| num(r, 7)).filter(|&d| d > 0).unwrap_or(at));
+            }
+            patch.categories = Some(order_of(&names));
+        }
+        if patch != (MangaPatch { manga: mi, ..Default::default() }) {
+            e.manga.push(patch);
+        }
+    }
+
+    // Library manga only this Profile has.
+    for (rest, reg) in under(merged, format!("m{SEP}")) {
+        let Some((source, url)) = rest.split_once(SEP).and_then(|(s, u)| Some((s.parse::<i64>().ok()?, u))) else { continue };
+        if in_file.contains(&(source, url)) {
+            continue;
+        }
+        let Some((cmp, ride)) = reg.value.as_deref().and_then(parts) else { continue };
+        if num(&cmp, 0) == 0 {
+            continue;
+        }
+        let text = |i: usize| ride.get(i).and_then(Value::as_str).map(str::to_owned);
+        let (names, member_at) = members(source, url);
+        let at = phone_ms(reg.stamp.time.max(member_at));
+        let genre = text(4).map(|g| serde_json::from_str::<Vec<String>>(&g).unwrap_or_else(|_| g.split(", ").map(str::to_owned).collect()));
+        let mut m = tachibk::BackupManga {
+            source: Some(source),
+            url: Some(url.to_owned()),
+            title: text(0).unwrap_or_default(),
+            artist: text(1),
+            author: text(2),
+            description: text(3),
+            genre: genre.unwrap_or_default().into_iter().filter(|g| !g.is_empty()).collect(),
+            status: num(&ride, 5) as i32,
+            thumbnail_url: text(6),
+            date_added: Some(num(&ride, 7)).filter(|&d| d > 0).unwrap_or(at),
+            favorite: Some(true),
+            favorite_modified_at: Some(at),
+            last_modified_at: at / 1000,
+            categories: order_of(&names),
+            version: 1,
+            ..Default::default()
+        };
+        for (curl, reg) in under(merged, chapter_key(source, url, "")) {
+            let Some((cmp, ride)) = reg.value.as_deref().and_then(parts) else { continue };
+            m.chapters.push(chapter_from(curl, &cmp, &ride, phone_ms(reg.stamp.time)));
+            if num(&cmp, 3) != 0 || num(&cmp, 4) != 0 {
+                m.history.push(history_entry(curl, num(&cmp, 3), num(&cmp, 4)));
+            }
+        }
+        e.add_manga.push(m);
+    }
+    e
 }
 
 /// A chapter's place: what both sides store.
@@ -386,5 +570,164 @@ mod phone_state_tests {
         let file = Backup { manga: vec![manga(Some("/m/1"), vec![chapter("/m/1/c/1", 7, 99_999_999_999)])], ..Default::default() };
         let st = state(&file, None, &State::default());
         assert_eq!(st.regs[&chapter_key(42, "/m/1", "/m/1/c/1")].stamp.time, NOW);
+    }
+}
+
+#[cfg(test)]
+mod file_edits_tests {
+    use super::*;
+    use crate::sync::store::{MangaRide, category_key, category_value, chapter_key, chapter_value, manga_key, manga_value, member_key, member_value};
+    use crate::sync::{Reg, State};
+    use tachibk::raw::{ChapterPatch, MangaPatch};
+    use tachibk::{Backup, BackupCategory, BackupChapter, BackupHistory, BackupManga};
+
+    const OFFSET: i64 = 5;
+
+    fn put(st: &mut State, key: String, time: u64, value: Option<Vec<u8>>) {
+        st.regs.insert(key, Reg { stamp: Stamp { time, dev: 7 }, value });
+    }
+
+    fn ride(title: &str) -> MangaRide {
+        MangaRide { title: title.into(), genre: r#"["Action"]"#.into(), ..Default::default() }
+    }
+
+    fn place(page: i64, last: i64, dur: i64) -> Vec<u8> {
+        chapter_value([0, 0, page, last, dur], "Ch", None, 1.0, 0, 0)
+    }
+
+    /// A phone with one favorite manga of one chapter (page 3, version 2) in "Reading" (order 3).
+    fn phone() -> Backup {
+        Backup {
+            manga: vec![BackupManga {
+                source: Some(42),
+                url: Some("/m/1".into()),
+                title: "M".into(),
+                favorite: Some(true),
+                favorite_modified_at: Some(1_000_000),
+                categories: vec![3],
+                version: 4,
+                chapters: vec![BackupChapter { url: Some("/m/1/c/1".into()), name: Some("Ch".into()), last_page_read: 3, version: 2, last_modified_at: 1000, chapter_number: 1.0, ..Default::default() }],
+                ..Default::default()
+            }],
+            categories: vec![BackupCategory { name: Some("Reading".into()), order: 3, ..Default::default() }],
+            ..Default::default()
+        }
+    }
+
+    /// What the phone says, as registers: each test changes it to what this Profile has.
+    fn same_as(file: &Backup) -> State {
+        phone_state(file, None, &State::default(), OFFSET, u64::MAX)
+    }
+
+    #[test]
+    fn nothing_differs_nothing_edited() {
+        let mut file = phone();
+        file.manga[0].history = vec![BackupHistory { url: Some("/m/1/c/1".into()), last_read: Some(900_000), read_duration: 60 }];
+        assert!(file_edits(&file, &same_as(&file), OFFSET).is_empty());
+    }
+
+    #[test]
+    fn newer_place_here_is_written_one_version_up() {
+        let file = phone();
+        let mut merged = same_as(&file);
+        put(&mut merged, chapter_key(42, "/m/1", "/m/1/c/1"), 2_000_005, Some(place(9, 0, 0)));
+        let e = file_edits(&file, &merged, OFFSET);
+        assert_eq!(e.chapters, vec![ChapterPatch { manga: 0, chapter: 0, read: false, bookmark: false, last_page_read: 9, last_modified_at: 2000, version: 3 }]);
+        assert!(e.manga.is_empty() && e.add_chapters.is_empty() && e.add_manga.is_empty() && e.add_categories.is_empty());
+    }
+
+    #[test]
+    fn history_here_replaces_the_mangas_one_version_up() {
+        let file = phone();
+        let mut merged = same_as(&file);
+        put(&mut merged, chapter_key(42, "/m/1", "/m/1/c/1"), 2_000_005, Some(place(3, 1_999_000, 60_000)));
+        let e = file_edits(&file, &merged, OFFSET);
+        assert!(e.chapters.is_empty(), "the place is the same");
+        let p = &e.manga[0];
+        assert_eq!((p.version, p.favorite), (Some(5), None), "history comes with the manga that wins");
+        assert_eq!(p.history, Some(vec![BackupHistory { url: Some("/m/1/c/1".into()), last_read: Some(1_999_000), read_duration: 60_000 }]));
+    }
+
+    #[test]
+    fn library_removal_here_is_written_with_its_time() {
+        let file = phone();
+        let mut merged = same_as(&file);
+        put(&mut merged, manga_key(42, "/m/1"), 3_000_005, Some(manga_value(false, &ride("M"))));
+        put(&mut merged, member_key(42, "/m/1", "Reading"), 3_000_005, None);
+        let e = file_edits(&file, &merged, OFFSET);
+        assert_eq!(
+            e.manga,
+            vec![MangaPatch { manga: 0, favorite: Some(false), favorite_modified_at: Some(3_000_000), date_added: None, categories: Some(vec![]), version: None, history: None }]
+        );
+    }
+
+    /// Inkreel's change won at the same moment (by device id): Komikku must still take it.
+    #[test]
+    fn library_change_here_beats_the_phones_time() {
+        let file = phone();
+        let mut merged = same_as(&file);
+        put(&mut merged, manga_key(42, "/m/1"), 1_000_005, Some(manga_value(false, &ride("M"))));
+        assert_eq!(file_edits(&file, &merged, OFFSET).manga[0].favorite_modified_at, Some(1_000_001));
+    }
+
+    #[test]
+    fn manga_only_here_is_added_to_the_file() {
+        let file = Backup { categories: vec![BackupCategory { name: Some("Reading".into()), order: 3, ..Default::default() }], ..Default::default() };
+        let mut merged = State::default();
+        let mut r = ride("Here");
+        r.date_added = 1_500_000;
+        put(&mut merged, manga_key(7, "/here"), 2_000_005, Some(manga_value(true, &r)));
+        put(&mut merged, chapter_key(7, "/here", "/here/1"), 2_100_005, Some(place(4, 2_100_000, 60_000)));
+        put(&mut merged, category_key("Reading"), 10, Some(category_value(0, 0, false)));
+        put(&mut merged, member_key(7, "/here", "Reading"), 2_000_005, Some(member_value()));
+        put(&mut merged, manga_key(7, "/gone"), 2_000_005, Some(manga_value(false, &ride("Gone"))));
+        let e = file_edits(&file, &merged, OFFSET);
+        assert_eq!(e.add_manga.len(), 1, "only Library manga are added");
+        let m = &e.add_manga[0];
+        assert_eq!(
+            (m.source, m.url.as_deref(), m.title.as_str(), m.favorite, m.favorite_modified_at, m.date_added),
+            (Some(7), Some("/here"), "Here", Some(true), Some(2_000_000), 1_500_000)
+        );
+        assert_eq!((m.genre.clone(), m.categories.clone()), (vec!["Action".to_string()], vec![3]));
+        let c = &m.chapters[..];
+        assert_eq!(c.len(), 1);
+        assert_eq!((c[0].url.as_deref(), c[0].name.as_deref(), c[0].last_page_read, c[0].version, c[0].chapter_number), (Some("/here/1"), Some("Ch"), 4, 1, 1.0));
+        assert_eq!(m.history, [BackupHistory { url: Some("/here/1".into()), last_read: Some(2_100_000), read_duration: 60_000 }]);
+        assert!(e.add_categories.is_empty(), "the phone has Reading");
+    }
+
+    #[test]
+    fn chapter_only_here_is_added_to_its_manga() {
+        let file = phone();
+        let mut merged = same_as(&file);
+        put(&mut merged, chapter_key(42, "/m/1", "/m/1/c/2"), 2_000_005, Some(chapter_value([1, 0, 0, 0, 0], "Two", Some("Team"), 2.0, 77, 1)));
+        let e = file_edits(&file, &merged, OFFSET);
+        let (mi, c) = &e.add_chapters[0];
+        assert_eq!(
+            (*mi, c.url.as_deref(), c.name.as_deref(), c.scanlator.as_deref(), c.read, c.chapter_number, c.date_upload, c.source_order, c.version),
+            (0, Some("/m/1/c/2"), Some("Two"), Some("Team"), true, 2.0, 77, 1, 1)
+        );
+        assert_eq!(e.add_chapters.len(), 1);
+        assert!(e.chapters.is_empty() && e.manga.is_empty());
+    }
+
+    #[test]
+    fn category_only_here_is_added_after_the_others() {
+        let file = phone();
+        let mut merged = same_as(&file);
+        put(&mut merged, category_key("Later"), 10, Some(category_value(1, 0, true)));
+        put(&mut merged, member_key(42, "/m/1", "Later"), 2_000_005, Some(member_value()));
+        let e = file_edits(&file, &merged, OFFSET);
+        assert_eq!(e.add_categories, vec![BackupCategory { name: Some("Later".into()), order: 4, hidden: true, ..Default::default() }]);
+        assert_eq!((e.manga[0].categories.clone(), e.manga[0].favorite), (Some(vec![3, 4]), Some(true)));
+    }
+
+    /// Komikku's sync never removes a category: a removal here isn't sent.
+    #[test]
+    fn category_removed_here_stays_on_the_phone() {
+        let file = phone();
+        let mut merged = same_as(&file);
+        put(&mut merged, category_key("Reading"), 2_000_005, None);
+        assert!(file_edits(&file, &merged, OFFSET).is_empty());
     }
 }

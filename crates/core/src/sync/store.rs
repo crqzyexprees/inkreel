@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use super::{Reg, SharedClock, Stamp, State, SyncKey, decode_file, encode_file};
 use crate::{Error, ProfileStore, Result, now_millis};
 
-const SEP: char = '\u{1f}';
+pub(crate) const SEP: char = '\u{1f}';
 /// Sync files end with this; anything else in the folder is left alone.
 pub const FILE_END: &str = ".inksync";
 
@@ -69,7 +69,7 @@ fn split(value: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
-fn parts(value: &[u8]) -> Option<(Value, Value)> {
+pub(crate) fn parts(value: &[u8]) -> Option<(Value, Value)> {
     let (c, r) = split(value);
     Some((serde_json::from_slice(c).ok()?, serde_json::from_slice(r).ok()?))
 }
