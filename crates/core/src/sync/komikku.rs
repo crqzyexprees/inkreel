@@ -26,7 +26,10 @@ use super::{Reg, Stamp, State};
 /// chapter's `version` (and the history's last read); its library time is set to the synced
 /// one. So a chapter is news when its version or its last read went up since `base`, a manga's
 /// Library state when its `favoriteModifiedAt` (seconds) did, a membership when it wasn't in
-/// `base`; what this Profile never noted is news either way. `held` is this Profile's last
+/// `base`; what this Profile never noted is news either way. Taking out of the Library raises a
+/// manga's version too, so a Library change in the same second (Komikku's times are seconds)
+/// is still news. A change to a value the phone had in `base` is stamped after that value, as
+/// a change made on this computer is ([`State::set_local`]). `held` is this Profile's last
 /// noted state: a category it already has keeps its value (Komikku's order isn't our sort).
 pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held: &State, offset: i64, now: u64) -> State {
     let at = |phone_ms: i64| -> Stamp {
@@ -43,12 +46,19 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
     let last_read = |m: &tachibk::BackupManga, url: &str| -> i64 {
         m.history.iter().filter(|h| h.url.as_deref() == Some(url)).filter_map(|h| h.last_read).max().unwrap_or(0)
     };
+    // What the phone had in its last file (nothing there: not had).
+    let had = base.map(|b| phone_state(b, None, &State::default(), offset, now));
     let mut st = State::default();
     // `unchanged`: the phone has it as it was in its last file, from an earlier merge.
-    let mut put = |key: String, stamp: Stamp, value: Option<Vec<u8>>, unchanged: bool| {
+    let mut put = |key: String, mut stamp: Stamp, value: Option<Vec<u8>>, unchanged: bool| {
         let h = held.regs.get(&key);
         if h.is_some_and(|h| h.value == value) || (unchanged && h.is_some()) {
             return;
+        }
+        if let (Some(h), Some(had)) = (h, &had)
+            && had.regs.get(&key).and_then(|r| r.value.as_ref()) == h.value.as_ref()
+        {
+            stamp.time = stamp.time.max(h.stamp.time.saturating_add(1));
         }
         st.merge_reg(&key, &Reg { stamp, value });
     };
@@ -62,7 +72,8 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
         let was = base_manga.get(&(source, url)).copied();
         let fav_s = m.favorite_modified_at.unwrap_or(0);
         let fav_at = at(fav_s.saturating_mul(1000));
-        let fav_changed = was.is_none_or(|b| fav_s > b.favorite_modified_at.unwrap_or(0));
+        let fav_changed =
+            was.is_none_or(|b| fav_s > b.favorite_modified_at.unwrap_or(0) || (m.is_favorite() != b.is_favorite() && m.version > b.version));
         let ride = MangaRide {
             title: m.title.clone(),
             artist: m.artist.clone(),
@@ -299,172 +310,39 @@ pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachib
     e
 }
 
-/// A chapter's place: what both sides store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    pub read: bool,
-    pub bookmark: bool,
-    pub last_page_read: i64,
-}
-
-impl Place {
-    pub fn of(c: &tachibk::BackupChapter) -> Self {
-        Self { read: c.read, bookmark: c.bookmark, last_page_read: c.last_page_read }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Bridge {
-    /// Both agree: write Komikku's version number back unchanged.
-    Same,
-    /// The phone's change is newer: take it here, stamped with the phone's time.
-    TakeTheirs(Stamp),
-    /// Ours is newer: write it with this `version` and `last_modified_at` (seconds) so the
-    /// phone takes it.
-    WriteOurs { version: i64, last_modified_at: i64 },
-}
-
 /// The device id Komikku's changes are stamped with here.
 pub const KOMIKKU_DEV: u64 = 0;
 
-/// `ours` with the stamp Inkreel holds for the chapter; `theirs` as found in Komikku's file.
-/// Komikku's `last_modified_at` is in seconds by the phone's clock.
-pub fn bridge_chapter(ours: Place, our_stamp: Stamp, theirs: &tachibk::BackupChapter) -> Bridge {
-    if ours == Place::of(theirs) {
-        return Bridge::Same;
-    }
-    let their_stamp = Stamp { time: (theirs.last_modified_at.max(0) as u64).saturating_mul(1000), dev: KOMIKKU_DEV };
-    if their_stamp > our_stamp {
-        Bridge::TakeTheirs(their_stamp)
-    } else {
-        Bridge::WriteOurs { version: theirs.version + 1, last_modified_at: (our_stamp.time / 1000) as i64 }
-    }
-}
-
+/// What a phone's sync came to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BridgeReport {
-    /// Chapters where the phone's place was newer and was taken here.
+    /// Changes the phone made that were taken here.
     pub taken: usize,
-    /// Chapters where this Profile's place was newer and was written into the file.
-    pub written: usize,
-    pub same: usize,
-    /// Manga in the file that this Profile doesn't have (left as they are).
-    pub manga_not_here: usize,
+    /// Edits written into the phone's file: what it hadn't got.
+    pub told: usize,
 }
 
-/// The whole file as stored (gzip or not): what the phone had newer is written into this
-/// Profile; what this Profile had newer comes back as the new file for Komikku. Only those
-/// chapters' read, bookmark, page, version and last-modified fields are changed
-/// (`tachibk::raw::patch_chapters`): every other byte of Komikku's file, including fields this
-/// app doesn't know, is kept as it was. Nothing to write back: the same bytes are returned.
-pub fn bridge_file(store: &crate::ProfileStore, file: &[u8], wall_ms: u64) -> crate::Result<(BridgeReport, Vec<u8>)> {
-    let theirs = tachibk::Backup::decode_bytes(file)?;
-    let (report, patches) = bridge_backup(store, &theirs, wall_ms)?;
-    let out = tachibk::raw::patch_file(file, &patches).ok_or_else(|| crate::Error::Sync("Komikku's file couldn't be read field by field".into()))?;
-    Ok((report, out))
+fn decode(bytes: &[u8]) -> crate::Result<tachibk::Backup> {
+    if bytes.is_empty() { Ok(tachibk::Backup::default()) } else { Ok(tachibk::Backup::decode_bytes(bytes)?) }
 }
 
-/// Decides every chapter both sides have with [`bridge_chapter`]; takes the phone's newer
-/// places into this Profile and returns the changes to make in the file.
-pub fn bridge_backup(store: &crate::ProfileStore, theirs: &tachibk::Backup, wall_ms: u64) -> crate::Result<(BridgeReport, Vec<tachibk::raw::ChapterPatch>)> {
-    use rusqlite::{OptionalExtension, params};
-    let (_, state) = store.sync_capture(wall_ms)?;
-    // Stamps here are in the shared time; the phone's are by its own clock.
-    let offset = store.sync_clock()?.offset;
-    let mut report = BridgeReport::default();
-    let mut patches = Vec::new();
-    for (mi, m) in theirs.manga.iter().enumerate() {
-        let (source, Some(murl)) = (m.source_id(), m.url.clone()) else { continue };
-        let Some(manga_id) = store.find_manga(source, &murl)? else {
-            report.manga_not_here += 1;
-            continue;
-        };
-        for (ci, c) in m.chapters.iter().enumerate() {
-            let Some(curl) = c.url.clone() else { continue };
-            let row: Option<(bool, bool, i64)> = store
-                .db
-                .query_row(
-                    "SELECT read, bookmark, last_page_read FROM chapter WHERE manga_id = ?1 AND url = ?2",
-                    params![manga_id, curl],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
-            let Some((read, bookmark, last_page_read)) = row else { continue };
-            let ours = Place { read, bookmark, last_page_read };
-            let key = format!("c\u{1f}{source}\u{1f}{murl}\u{1f}{curl}");
-            let mut stamp = state.regs.get(&key).map(|r| r.stamp).unwrap_or_default();
-            stamp.time = (stamp.time as i128 - offset as i128).max(0) as u64;
-            match bridge_chapter(ours, stamp, c) {
-                Bridge::Same => report.same += 1,
-                Bridge::TakeTheirs(_) => {
-                    store.db.execute(
-                        "UPDATE chapter SET read = ?1, bookmark = ?2, last_page_read = ?3 WHERE manga_id = ?4 AND url = ?5",
-                        params![c.read, c.bookmark, c.last_page_read, manga_id, curl],
-                    )?;
-                    report.taken += 1;
-                }
-                Bridge::WriteOurs { version, last_modified_at } => {
-                    patches.push(tachibk::raw::ChapterPatch { manga: mi, chapter: ci, read, bookmark, last_page_read, last_modified_at, version });
-                    report.written += 1;
-                }
-            }
-        }
-    }
-    // What was taken from the phone is a change here like any other, and goes on to the
-    // other copies of Inkreel at the next sync.
-    store.sync_capture(wall_ms)?;
-    Ok((report, patches))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tachibk::BackupChapter;
-
-    fn place(page: i64) -> Place {
-        Place { read: false, bookmark: false, last_page_read: page }
-    }
-
-    /// Komikku's rule, as the phone applies it to the file.
-    fn phone_merge(local: &BackupChapter, file: &BackupChapter) -> BackupChapter {
-        if local.version >= file.version { local.clone() } else { file.clone() }
-    }
-
-    fn written(ours: Place, b: Bridge, theirs: &BackupChapter) -> BackupChapter {
-        match b {
-            Bridge::WriteOurs { version, last_modified_at } => BackupChapter {
-                read: ours.read, bookmark: ours.bookmark, last_page_read: ours.last_page_read, version, last_modified_at, ..theirs.clone()
-            },
-            _ => theirs.clone(),
-        }
-    }
-
-    #[test]
-    fn one_phone_and_inkreel_end_the_same_with_the_newer_place() {
-        // Both changed the chapter once while apart: the tie that two Komikku phones never settle.
-        let phone = BackupChapter { last_page_read: 5, version: 1, last_modified_at: 1_000, ..Default::default() };
-        // Inkreel read further, later.
-        let (ours, stamp) = (place(12), Stamp { time: 2_000_000, dev: 9 });
-        let b = bridge_chapter(ours, stamp, &phone);
-        assert_eq!(b, Bridge::WriteOurs { version: 2, last_modified_at: 2_000 });
-        let phone_after = phone_merge(&phone, &written(ours, b, &phone));
-        assert_eq!(Place::of(&phone_after), ours, "the phone takes Inkreel's newer place");
-        assert_eq!(bridge_chapter(ours, stamp, &phone_after), Bridge::Same);
-
-        // The other way round: the phone read later.
-        let phone = BackupChapter { last_page_read: 20, version: 1, last_modified_at: 3_000, ..Default::default() };
-        assert_eq!(bridge_chapter(ours, stamp, &phone), Bridge::TakeTheirs(Stamp { time: 3_000_000, dev: KOMIKKU_DEV }));
-    }
-
-    #[test]
-    fn two_phones_still_tie_and_inkreel_cannot_see_it() {
-        // Two Komikku phones each change the chapter once: both at version 1, different pages.
-        let p1 = BackupChapter { last_page_read: 5, version: 1, last_modified_at: 1_000, ..Default::default() };
-        let p2 = BackupChapter { last_page_read: 9, version: 1, last_modified_at: 1_500, ..Default::default() };
-        assert_eq!(phone_merge(&p1, &p2).last_page_read, 5);
-        assert_eq!(phone_merge(&p2, &p1).last_page_read, 9, "each keeps its own, for good");
-        // Inkreel sees only the file, i.e. whichever phone uploaded last; it follows that one.
-    }
+/// Komikku's sync file `file` (as stored, gzip or not; empty: there's none yet) against this
+/// Profile. `base`: the phone's file before this one (`None`: there was none). What the phone
+/// changed since is taken here in one transaction ([`crate::ProfileStore::sync_merge`]), so it
+/// also goes on to the other computers through the folder; what the phone hasn't got comes back
+/// as its own file with only those fields edited ([`file_edits`]) and every other byte kept.
+pub fn bridge(store: &crate::ProfileStore, file: &[u8], base: Option<&[u8]>, wall_ms: u64) -> crate::Result<(BridgeReport, Vec<u8>)> {
+    let phone = decode(file)?;
+    let base = base.map(decode).transpose()?;
+    let held = store.sync_state()?;
+    let mut clock = store.sync_clock()?;
+    let (offset, now) = (clock.offset, clock.now(wall_ms));
+    let news = phone_state(&phone, base.as_ref(), &held, offset, now);
+    let (_, taken, merged) = store.sync_merge(&[news], wall_ms, None)?;
+    let edits = file_edits(&phone, &merged, offset);
+    let out = tachibk::raw::edit_file(file, &edits).ok_or_else(|| crate::Error::Sync("Komikku's file couldn't be read field by field".into()))?;
+    let told = edits.chapters.len() + edits.manga.len() + edits.add_chapters.len() + edits.add_manga.len() + edits.add_categories.len();
+    Ok((BridgeReport { taken, told }, out))
 }
 
 #[cfg(test)]
@@ -652,6 +530,22 @@ mod phone_state_tests {
         assert_eq!((cmp_of(r.value.as_deref().unwrap()), r.stamp.time), (Some(serde_json::json!([0])), 2_100_000 + OFFSET as u64));
     }
 
+    /// Komikku keeps Library times in seconds: taken out in the same second it was added (which
+    /// this Profile noted from the phone) is still news, and wins.
+    #[test]
+    fn library_removal_in_the_same_second_is_news() {
+        let base = one_manga();
+        let held = state(&base, None, &State::default());
+        let file = after(&base, |f| {
+            f.manga[0].favorite = Some(false);
+            f.manga[0].version += 1;
+        });
+        let st = state(&file, Some(&base), &held);
+        let r = &st.regs[&manga_key(42, "/m/1")];
+        assert_eq!(cmp_of(r.value.as_deref().unwrap()), Some(serde_json::json!([0])));
+        assert!(r.stamp > held.regs[&manga_key(42, "/m/1")].stamp, "after what the phone had seen");
+    }
+
     #[test]
     fn what_this_profile_has_is_not_news() {
         let file = one_manga();
@@ -824,5 +718,334 @@ mod file_edits_tests {
         let mut merged = same_as(&file);
         put(&mut merged, category_key("Reading"), 2_000_005, None);
         assert!(file_edits(&file, &merged, OFFSET).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    use super::*;
+    use crate::library::{MangaDetails, SourceChapter};
+    use crate::sync::SyncKey;
+    use crate::sync::komikku_phone::StandInPhone;
+    use crate::{DataDir, ProfileStore, Profiles};
+    use prost::Message;
+    use tachibk::{Backup, BackupChapter, BackupManga};
+
+    fn wall() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+    }
+
+    fn profile() -> (tempfile::TempDir, ProfileStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = Profiles::open(DataDir::new(dir.path())).unwrap();
+        let p = profiles.create("Reader", None).unwrap();
+        let store = profiles.open_store(p.id).unwrap();
+        (dir, store)
+    }
+
+    /// One Profile and a phone that syncs with it, Inkreel being the server.
+    struct Bench {
+        _dir: tempfile::TempDir,
+        store: ProfileStore,
+        phone: StandInPhone,
+        /// The phone's last upload, kept by the server.
+        base: Option<Vec<u8>>,
+        /// How far the phone's clock is from this computer's (ms).
+        skew: i64,
+    }
+
+    fn bench() -> Bench {
+        let (dir, store) = profile();
+        let mut b = Bench { _dir: dir, store, phone: StandInPhone::default(), base: None, skew: 0 };
+        b.tick();
+        b
+    }
+
+    impl Bench {
+        /// Time passes; the phone's clock reads it.
+        fn tick(&mut self) {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            self.phone.now_ms = wall() as i64 + self.skew;
+        }
+
+        /// One Komikku sync: it downloads what the server serves now, merges, uploads. What
+        /// was taken and told at the download and at the upload.
+        fn round(&mut self) -> BridgeReport {
+            self.tick();
+            let (got, served) = match &self.base {
+                Some(b) => bridge(&self.store, b, Some(b), wall()).unwrap(),
+                None => bridge(&self.store, &[], None, wall()).unwrap(),
+            };
+            let served = (!served.is_empty()).then(|| Backup::decode_bytes(&served).unwrap());
+            let up = self.phone.sync(served.as_ref()).encode_to_vec();
+            let (put, _) = bridge(&self.store, &up, self.base.as_deref(), wall()).unwrap();
+            self.base = Some(up);
+            self.tick();
+            BridgeReport { taken: got.taken + put.taken, told: got.told + put.told }
+        }
+
+        /// Rounds until a sync brings nothing either way (at most `n`).
+        fn settle(&mut self, n: usize) {
+            for _ in 0..n {
+                if self.round() == BridgeReport::default() {
+                    return;
+                }
+            }
+            panic!("still syncing after {n} rounds");
+        }
+    }
+
+    fn phone_manga(n: i64, chapters: i64) -> BackupManga {
+        BackupManga {
+            source: Some(42),
+            url: Some(format!("/manga/{n}")),
+            title: format!("Manga {n}"),
+            version: 1,
+            chapters: (0..chapters)
+                .map(|c| BackupChapter {
+                    url: Some(format!("/manga/{n}/ch/{c}")),
+                    name: Some(format!("Chapter {c}")),
+                    chapter_number: c as f32 + 0.5,
+                    source_order: c,
+                    version: 1,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn add_here(store: &ProfileStore, n: i64, chapters: i64) -> i64 {
+        let id = store.upsert_manga(&MangaDetails { source: 42, url: format!("/manga/{n}"), title: format!("Manga {n}"), ..Default::default() }).unwrap();
+        let list: Vec<SourceChapter> = (0..chapters)
+            .map(|c| SourceChapter { url: format!("/manga/{n}/ch/{c}"), name: format!("Chapter {c}"), chapter_number: c as f64 + 0.5, source_order: c, ..Default::default() })
+            .collect();
+        store.sync_chapters(id, &list).unwrap();
+        store.set_favorite(id, true).unwrap();
+        id
+    }
+
+    fn chapter_here(store: &ProfileStore, n: i64, c: i64) -> crate::library::ChapterInfo {
+        let m = store.find_manga(42, &format!("/manga/{n}")).unwrap().expect("the manga here");
+        store.chapters(m).unwrap().into_iter().find(|ch| ch.url == format!("/manga/{n}/ch/{c}")).expect("the chapter here")
+    }
+
+    fn in_library_here(store: &ProfileStore, n: i64) -> bool {
+        store.library().unwrap().iter().any(|e| e.url == format!("/manga/{n}") && e.favorite)
+    }
+
+    fn categories_here(store: &ProfileStore, n: i64) -> Vec<String> {
+        let mut st = store
+            .db
+            .prepare("SELECT c.name FROM manga_category mc JOIN manga m ON m.id = mc.manga_id JOIN category c ON c.id = mc.category_id WHERE m.url = ?1 ORDER BY 1")
+            .unwrap();
+        st.query_map([format!("/manga/{n}")], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// The phone has manga 1 (3 chapters), and both sides have synced.
+    fn paired() -> Bench {
+        let mut b = bench();
+        b.phone.add(phone_manga(1, 3));
+        b.settle(4);
+        assert!(in_library_here(&b.store, 1));
+        b
+    }
+
+    #[test]
+    fn first_contact_with_a_full_phone_and_an_empty_profile() {
+        let mut b = bench();
+        b.phone.add(phone_manga(1, 3));
+        b.phone.set_categories(42, "/manga/1", &["Reading"]);
+        b.tick();
+        b.phone.read(42, "/manga/1", "/manga/1/ch/0", 3, false);
+        let r = b.round();
+        assert!(r.taken > 0, "{r:?}");
+        assert!(in_library_here(&b.store, 1));
+        assert_eq!(chapter_here(&b.store, 1, 0).last_page_read, 3);
+        assert_eq!(categories_here(&b.store, 1), ["Reading"]);
+        b.settle(3);
+    }
+
+    #[test]
+    fn first_contact_with_an_empty_phone() {
+        let mut b = bench();
+        let m = add_here(&b.store, 1, 3);
+        let ch = chapter_here(&b.store, 1, 2);
+        b.store.record_progress(ch.id, 4, false, 60_000).unwrap();
+        let cat = b.store.create_category("Reading").unwrap();
+        b.store.set_manga_categories(m, &[cat]).unwrap();
+        let r = b.round();
+        assert!(r.told > 0, "{r:?}");
+        assert!(b.phone.is_favorite(42, "/manga/1"));
+        assert_eq!(b.phone.chapter(42, "/manga/1", "/manga/1/ch/2").unwrap().last_page_read, 4);
+        assert_eq!(b.phone.categories_of(42, "/manga/1"), ["Reading"]);
+        b.settle(3);
+    }
+
+    #[test]
+    fn a_quiet_phone_takes_and_tells_nothing() {
+        let mut b = paired();
+        assert_eq!(b.round(), BridgeReport::default());
+        assert_eq!(b.round(), BridgeReport::default());
+    }
+
+    #[test]
+    fn phone_reads_computer_follows() {
+        let mut b = paired();
+        b.phone.read(42, "/manga/1", "/manga/1/ch/1", 7, false);
+        let r = b.round();
+        assert_eq!(r.taken, 1, "{r:?}");
+        assert_eq!(chapter_here(&b.store, 1, 1).last_page_read, 7);
+        b.phone.read(42, "/manga/1", "/manga/1/ch/1", 20, true);
+        b.round();
+        let ch = chapter_here(&b.store, 1, 1);
+        assert_eq!((ch.last_page_read, ch.read), (20, true));
+        b.settle(3);
+        assert_eq!(chapter_here(&b.store, 1, 1).last_page_read, 20);
+    }
+
+    #[test]
+    fn computer_reads_phone_follows() {
+        let mut b = paired();
+        let ch = chapter_here(&b.store, 1, 2);
+        b.store.record_progress(ch.id, 9, false, 5_000).unwrap();
+        let r = b.round();
+        assert!(r.told > 0, "{r:?}");
+        assert_eq!(b.phone.chapter(42, "/manga/1", "/manga/1/ch/2").unwrap().last_page_read, 9);
+        b.settle(3);
+        assert_eq!(chapter_here(&b.store, 1, 2).last_page_read, 9);
+    }
+
+    #[test]
+    fn manga_added_on_the_phone_appears_here() {
+        let mut b = paired();
+        b.phone.add(phone_manga(2, 2));
+        b.round();
+        assert!(in_library_here(&b.store, 2));
+        assert_eq!(chapter_here(&b.store, 2, 1).name, "Chapter 1");
+        b.settle(3);
+    }
+
+    /// The manga and the chapters read here: the phone gets the rest from the Source.
+    #[test]
+    fn manga_added_here_appears_on_the_phone() {
+        let mut b = paired();
+        add_here(&b.store, 5, 2);
+        let ch = chapter_here(&b.store, 5, 1);
+        b.store.record_progress(ch.id, 3, false, 1_000).unwrap();
+        b.round();
+        assert!(b.phone.is_favorite(42, "/manga/5"));
+        assert_eq!(b.phone.chapter(42, "/manga/5", "/manga/5/ch/1").unwrap().last_page_read, 3);
+        b.settle(3);
+        assert!(in_library_here(&b.store, 5));
+    }
+
+    #[test]
+    fn library_removal_travels_both_ways() {
+        let mut b = paired();
+        b.phone.add(phone_manga(2, 1));
+        b.settle(3);
+        b.phone.set_favorite(42, "/manga/1", false);
+        b.round();
+        assert!(!in_library_here(&b.store, 1), "taken out on the phone");
+        let two = b.store.find_manga(42, "/manga/2").unwrap().unwrap();
+        b.store.set_favorite(two, false).unwrap();
+        b.round();
+        assert!(!b.phone.is_favorite(42, "/manga/2"), "taken out here");
+        b.settle(3);
+        assert!(!in_library_here(&b.store, 1) && !in_library_here(&b.store, 2));
+        assert!(!b.phone.is_favorite(42, "/manga/1") && !b.phone.is_favorite(42, "/manga/2"));
+    }
+
+    #[test]
+    fn category_membership_travels_both_ways() {
+        let mut b = paired();
+        b.phone.set_categories(42, "/manga/1", &["Reading"]);
+        b.round();
+        assert_eq!(categories_here(&b.store, 1), ["Reading"]);
+        let later = b.store.create_category("Later").unwrap();
+        let m = b.store.find_manga(42, "/manga/1").unwrap().unwrap();
+        b.store.set_manga_categories(m, &[later]).unwrap();
+        b.round();
+        assert_eq!(b.phone.categories_of(42, "/manga/1"), ["Later"]);
+        b.settle(3);
+        assert_eq!(categories_here(&b.store, 1), ["Later"]);
+    }
+
+    /// Review focus 1: the phone's clock 2 h ahead. A change made here after this Profile has
+    /// seen the phone's must still reach the phone, and stay.
+    #[test]
+    fn computer_change_after_seeing_the_phones_wins_whatever_the_phone_clock() {
+        let mut b = bench();
+        b.skew = 2 * 3600 * 1000;
+        b.tick();
+        b.phone.add(phone_manga(1, 3));
+        b.settle(4);
+        b.phone.read(42, "/manga/1", "/manga/1/ch/1", 5, false);
+        b.round();
+        assert_eq!(chapter_here(&b.store, 1, 1).last_page_read, 5);
+        let ch = chapter_here(&b.store, 1, 1);
+        b.store.record_progress(ch.id, 8, false, 1_000).unwrap();
+        b.round();
+        assert_eq!(b.phone.chapter(42, "/manga/1", "/manga/1/ch/1").unwrap().last_page_read, 8);
+        let m = b.store.find_manga(42, "/manga/1").unwrap().unwrap();
+        b.store.set_favorite(m, false).unwrap();
+        b.round();
+        assert!(!b.phone.is_favorite(42, "/manga/1"), "a Library change too, whatever the phone's time");
+        b.settle(3);
+        assert_eq!(chapter_here(&b.store, 1, 1).last_page_read, 8);
+        assert!(!in_library_here(&b.store, 1));
+    }
+
+    /// Komikku keeps a bookmark either side has: one removed here stays on the phone, but the
+    /// phone's copy isn't a change made there, so it stays removed here.
+    #[test]
+    fn bookmark_removed_here_stays_removed_here() {
+        let mut b = paired();
+        b.phone.bookmark(42, "/manga/1", "/manga/1/ch/0", true);
+        b.round();
+        let ch = chapter_here(&b.store, 1, 0);
+        assert!(ch.bookmark);
+        b.store.set_bookmark(ch.id, false).unwrap();
+        for _ in 0..3 {
+            b.round();
+        }
+        assert!(!chapter_here(&b.store, 1, 0).bookmark);
+    }
+
+    #[test]
+    fn unknown_fields_survive_rounds() {
+        let mut b = paired();
+        let mut unknown = vec![];
+        prost::encoding::encode_key(7000, prost::encoding::WireType::LengthDelimited, &mut unknown);
+        prost::encoding::encode_varint(5, &mut unknown);
+        unknown.extend_from_slice(b"kmk\xff\x00");
+        for i in 0..3 {
+            let ch = chapter_here(&b.store, 1, i);
+            b.store.record_progress(ch.id, 10 + i, false, 1_000).unwrap();
+            let mut up = b.phone.backup().encode_to_vec();
+            up.extend_from_slice(&unknown);
+            let (r, out) = bridge(&b.store, &up, b.base.as_deref(), wall()).unwrap();
+            assert!(r.told > 0, "something to tell: {r:?}");
+            let kept: Vec<&[u8]> = tachibk::raw::fields(&out).unwrap().into_iter().filter(|f| f.number == 7000).map(|f| f.whole).collect();
+            assert_eq!(kept, [&unknown[..]]);
+            b.base = Some(up);
+            b.tick();
+        }
+    }
+
+    #[test]
+    fn taken_from_the_phone_goes_on_through_the_folder() {
+        let mut b = paired();
+        let (_d2, other) = profile();
+        let (folder, key) = (tempfile::tempdir().unwrap(), SyncKey::generate());
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
+        other.sync_with_folder(folder.path(), &key).unwrap();
+        assert!(in_library_here(&other, 1));
+        b.phone.read(42, "/manga/1", "/manga/1/ch/2", 6, false);
+        b.round();
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
+        other.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(chapter_here(&other, 1, 2).last_page_read, 6);
     }
 }

@@ -1,12 +1,14 @@
 //! A stand-in for the Komikku side, to try the bridge without a phone:
 //!   komikku_bridge new-phone <file> <manga> <chapters>     a phone Library, as Komikku's sync file
 //!   komikku_bridge phone-read <phone-file> <manga#> <chapter#> <page>   the phone reads (version + 1)
-//!   komikku_bridge phone-sync <phone-file> <downloaded> <upload>   Komikku's merge rule, then upload
+//!   komikku_bridge phone-sync <phone-file> <downloaded> <upload>   Komikku's merge and restore, then upload
 //!   komikku_bridge inkreel-new <data-dir> <file>           an Inkreel Profile restored from that file
 //!   komikku_bridge inkreel-read <data-dir> <manga#> <chapter#> <page>
 //!   komikku_bridge bridge <data-dir> <downloaded> <upload>  Inkreel's bridge on the downloaded file
+//!                                         (the one before is kept as <data-dir>/bridge-base)
 //!   komikku_bridge show <file|data-dir> <manga#> <chapter#>
-use inkreel_core::{DataDir, ProfileStore, Profiles, sync::komikku};
+use inkreel_core::sync::{komikku, komikku_phone::StandInPhone};
+use inkreel_core::{DataDir, ProfileStore, Profiles};
 use tachibk::{Backup, BackupChapter, BackupManga};
 
 fn now() -> i64 {
@@ -26,6 +28,9 @@ fn urls(m: usize, c: usize) -> (String, String) {
 fn save(path: &str, b: &Backup) {
     std::fs::write(path, b.encode_gzip().unwrap()).unwrap();
 }
+fn phone(path: &str) -> StandInPhone {
+    StandInPhone { db: Backup::read_file(path).unwrap(), synced: true, now_ms: now() }
+}
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
@@ -38,8 +43,11 @@ fn main() {
                     url: Some(urls(m, 0).0),
                     title: format!("Manga {m}"),
                     favorite: Some(true),
+                    favorite_modified_at: Some(now() / 1000),
+                    date_added: now(),
+                    version: 1,
                     chapters: (0..n(3))
-                        .map(|c| BackupChapter { url: Some(urls(m, c).1), name: Some(format!("Chapter {c}")), chapter_number: c as f32, source_order: c as i64, ..Default::default() })
+                        .map(|c| BackupChapter { url: Some(urls(m, c).1), name: Some(format!("Chapter {c}")), chapter_number: c as f32, source_order: c as i64, version: 1, ..Default::default() })
                         .collect(),
                     ..Default::default()
                 })
@@ -47,27 +55,17 @@ fn main() {
             save(&a[1], &Backup { manga, ..Default::default() });
         }
         "phone-read" => {
-            let mut b = Backup::read_file(&a[1]).unwrap();
-            let c = &mut b.manga[n(2)].chapters[n(3)];
-            c.last_page_read = n(4) as i64;
-            c.version += 1;
-            c.last_modified_at = now() / 1000;
-            save(&a[1], &b);
+            let mut p = phone(&a[1]);
+            let (m, c) = urls(n(2), n(3));
+            p.read(42, &m, &c, n(4) as i64, false);
+            save(&a[1], &p.db);
         }
         "phone-sync" => {
-            // SyncService.mergeChapters: keep the phone's copy unless the file's version is higher.
-            let mut local = Backup::read_file(&a[1]).unwrap();
-            if let Ok(remote) = Backup::read_file(&a[2]) {
-                for (lm, rm) in local.manga.iter_mut().zip(&remote.manga) {
-                    for (lc, rc) in lm.chapters.iter_mut().zip(&rm.chapters) {
-                        if lc.version < rc.version {
-                            *lc = rc.clone();
-                        }
-                    }
-                }
-            }
-            save(&a[1], &local);
-            save(&a[3], &local);
+            let mut p = phone(&a[1]);
+            let remote = Backup::read_file(&a[2]).ok();
+            let up = p.sync(remote.as_ref());
+            save(&a[1], &p.db);
+            save(&a[3], &up);
         }
         "inkreel-new" => {
             let s = store(&a[1]);
@@ -82,8 +80,12 @@ fn main() {
         }
         "bridge" => {
             let s = store(&a[1]);
-            let (r, out) = komikku::bridge_file(&s, &std::fs::read(&a[2]).unwrap(), now() as u64).unwrap();
+            let base_path = std::path::Path::new(&a[1]).join("bridge-base");
+            let base = std::fs::read(&base_path).ok();
+            let file = std::fs::read(&a[2]).unwrap();
+            let (r, out) = komikku::bridge(&s, &file, base.as_deref(), now() as u64).unwrap();
             println!("bridge: {r:?}");
+            std::fs::write(&base_path, &file).unwrap();
             std::fs::write(&a[3], out).unwrap();
         }
         _ => {
@@ -95,7 +97,7 @@ fn main() {
                 println!("Inkreel: page {}", ch.last_page_read);
             } else {
                 let b = Backup::read_file(&a[1]).unwrap();
-                let ch = &b.manga[n(2)].chapters[n(3)];
+                let ch = b.manga.iter().find(|x| x.url.as_deref() == Some(m.as_str())).and_then(|x| x.chapters.iter().find(|x| x.url.as_deref() == Some(c.as_str()))).unwrap();
                 println!("{}: page {} version {}", a[1], ch.last_page_read, ch.version);
             }
         }
