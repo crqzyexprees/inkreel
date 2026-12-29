@@ -583,74 +583,172 @@ pub mod raw {
         out.extend_from_slice(body);
     }
 
-    /// The same backup with those chapters' five sync fields replaced. Everything else, known
-    /// or not, is copied byte for byte and stays in place; with no patches the result is the
-    /// input. `raw` is the protobuf itself (not gzip). `None` if it can't be read.
-    pub fn patch_chapters(raw: &[u8], patches: &[ChapterPatch]) -> Option<Vec<u8>> {
-        if patches.is_empty() {
+    fn put_varint_field(out: &mut Vec<u8>, number: u32, v: i64) {
+        put_varint(out, (number as u64) << 3);
+        put_varint(out, v as u64);
+    }
+
+    /// Library state and history for one manga (`Backup::manga[manga]`): each `Some` replaces
+    /// every occurrence of that field.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct MangaPatch {
+        pub manga: usize,
+        pub favorite: Option<bool>,
+        pub favorite_modified_at: Option<i64>,
+        pub date_added: Option<i64>,
+        /// Category `order`s, as Komikku lists them.
+        pub categories: Option<Vec<i64>>,
+        pub version: Option<i64>,
+        pub history: Option<Vec<super::BackupHistory>>,
+    }
+
+    /// Everything to change in a Komikku sync file. Nothing else in it is touched.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct FileEdits {
+        pub chapters: Vec<ChapterPatch>,
+        pub manga: Vec<MangaPatch>,
+        /// A chapter to add to the `.0`-th manga.
+        pub add_chapters: Vec<(usize, super::BackupChapter)>,
+        pub add_manga: Vec<super::BackupManga>,
+        pub add_categories: Vec<super::BackupCategory>,
+    }
+
+    impl FileEdits {
+        pub fn is_empty(&self) -> bool {
+            self.chapters.is_empty()
+                && self.manga.is_empty()
+                && self.add_chapters.is_empty()
+                && self.add_manga.is_empty()
+                && self.add_categories.is_empty()
+        }
+    }
+
+    /// One chapter's message with its five sync fields replaced; the rest copied as it was.
+    fn patch_chapter(payload: &[u8], p: &ChapterPatch) -> Option<Vec<u8>> {
+        let mut ch = Vec::with_capacity(payload.len() + 16);
+        for h in fields(payload)? {
+            if !matches!(h.number, 4 | 5 | 6 | 11 | 12) {
+                ch.extend_from_slice(h.whole);
+            }
+        }
+        for (number, v) in [(4, p.read as i64), (5, p.bookmark as i64), (6, p.last_page_read), (11, p.last_modified_at), (12, p.version)] {
+            if v != 0 {
+                put_varint_field(&mut ch, number, v);
+            }
+        }
+        Some(ch)
+    }
+
+    fn edit_manga(payload: &[u8], mi: usize, e: &FileEdits) -> Option<Vec<u8>> {
+        use prost::Message;
+        let patch = e.manga.iter().find(|p| p.manga == mi);
+        let replaced = |n: u32| {
+            patch.is_some_and(|p| match n {
+                100 => p.favorite.is_some(),
+                107 => p.favorite_modified_at.is_some(),
+                13 => p.date_added.is_some(),
+                17 => p.categories.is_some(),
+                109 => p.version.is_some(),
+                104 => p.history.is_some(),
+                _ => false,
+            })
+        };
+        let mut out = Vec::with_capacity(payload.len() + 64);
+        let mut ci = 0;
+        for g in fields(payload)? {
+            if g.number == 16 && g.wire == 2 {
+                match e.chapters.iter().find(|p| p.manga == mi && p.chapter == ci) {
+                    None => out.extend_from_slice(g.whole),
+                    Some(p) => put_message(&mut out, 16, &patch_chapter(g.payload, p)?),
+                }
+                ci += 1;
+            } else if !replaced(g.number) {
+                out.extend_from_slice(g.whole);
+            }
+        }
+        if let Some(p) = patch {
+            if let Some(v) = p.favorite {
+                put_varint_field(&mut out, 100, v as i64);
+            }
+            for (number, v) in [(107, p.favorite_modified_at), (13, p.date_added), (109, p.version)] {
+                if let Some(v) = v {
+                    put_varint_field(&mut out, number, v);
+                }
+            }
+            for &order in p.categories.iter().flatten() {
+                put_varint_field(&mut out, 17, order);
+            }
+            for h in p.history.iter().flatten() {
+                put_message(&mut out, 104, &h.encode_to_vec());
+            }
+        }
+        for (_, c) in e.add_chapters.iter().filter(|(m, _)| *m == mi) {
+            put_message(&mut out, 16, &c.encode_to_vec());
+        }
+        Some(out)
+    }
+
+    /// The same backup with `e` made. Everything else, known or not, is copied byte for byte
+    /// and stays in place; a manga with nothing to change is its own bytes. `raw` is the
+    /// protobuf itself (not gzip), and may be empty. `None` if it can't be read.
+    pub fn edit(raw: &[u8], e: &FileEdits) -> Option<Vec<u8>> {
+        use prost::Message;
+        if e.is_empty() {
             return Some(raw.to_vec());
         }
-        let mut out = Vec::with_capacity(raw.len() + patches.len() * 16);
+        let mut out = Vec::with_capacity(raw.len() + 256);
         let mut mi = 0;
         for f in fields(raw)? {
             if !(f.number == 1 && f.wire == 2) {
                 out.extend_from_slice(f.whole);
                 continue;
             }
-            if !patches.iter().any(|p| p.manga == mi) {
+            let touched = e.chapters.iter().any(|p| p.manga == mi)
+                || e.manga.iter().any(|p| p.manga == mi)
+                || e.add_chapters.iter().any(|(m, _)| *m == mi);
+            if touched {
+                put_message(&mut out, 1, &edit_manga(f.payload, mi, e)?);
+            } else {
                 out.extend_from_slice(f.whole);
-                mi += 1;
-                continue;
             }
-            let mut manga = Vec::with_capacity(f.payload.len() + 32);
-            let mut ci = 0;
-            for g in fields(f.payload)? {
-                if !(g.number == 16 && g.wire == 2) {
-                    manga.extend_from_slice(g.whole);
-                    continue;
-                }
-                match patches.iter().find(|p| p.manga == mi && p.chapter == ci) {
-                    None => manga.extend_from_slice(g.whole),
-                    Some(p) => {
-                        let mut ch = Vec::with_capacity(g.payload.len() + 16);
-                        for h in fields(g.payload)? {
-                            if !matches!(h.number, 4 | 5 | 6 | 11 | 12) {
-                                ch.extend_from_slice(h.whole);
-                            }
-                        }
-                        for (number, v) in [(4, p.read as i64), (5, p.bookmark as i64), (6, p.last_page_read), (11, p.last_modified_at), (12, p.version)] {
-                            if v != 0 {
-                                put_varint(&mut ch, (number as u64) << 3);
-                                put_varint(&mut ch, v as u64);
-                            }
-                        }
-                        put_message(&mut manga, 16, &ch);
-                    }
-                }
-                ci += 1;
-            }
-            put_message(&mut out, 1, &manga);
             mi += 1;
+        }
+        for m in &e.add_manga {
+            put_message(&mut out, 1, &m.encode_to_vec());
+        }
+        for c in &e.add_categories {
+            put_message(&mut out, 2, &c.encode_to_vec());
         }
         Some(out)
     }
 
-    /// [`patch_chapters`] on a file as stored: gzip is undone and redone if the file had it.
-    pub fn patch_file(file: &[u8], patches: &[ChapterPatch]) -> Option<Vec<u8>> {
+    /// [`edit`] on a file as stored: gzip is undone and redone if the file had it.
+    pub fn edit_file(file: &[u8], e: &FileEdits) -> Option<Vec<u8>> {
         use std::io::{Read, Write};
-        if patches.is_empty() {
+        if e.is_empty() {
             return Some(file.to_vec());
         }
         if file.starts_with(&[0x1f, 0x8b]) {
             let mut inner = Vec::new();
             flate2::read::GzDecoder::new(file).read_to_end(&mut inner).ok()?;
-            let patched = patch_chapters(&inner, patches)?;
+            let edited = edit(&inner, e)?;
             let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-            enc.write_all(&patched).ok()?;
+            enc.write_all(&edited).ok()?;
             enc.finish().ok()
         } else {
-            patch_chapters(file, patches)
+            edit(file, e)
         }
+    }
+
+    /// The same backup with those chapters' five sync fields replaced ([`edit`] with only
+    /// chapter patches).
+    pub fn patch_chapters(raw: &[u8], patches: &[ChapterPatch]) -> Option<Vec<u8>> {
+        edit(raw, &FileEdits { chapters: patches.to_vec(), ..Default::default() })
+    }
+
+    /// [`patch_chapters`] on a file as stored.
+    pub fn patch_file(file: &[u8], patches: &[ChapterPatch]) -> Option<Vec<u8>> {
+        edit_file(file, &FileEdits { chapters: patches.to_vec(), ..Default::default() })
     }
 }
 
@@ -660,6 +758,124 @@ mod tests {
 
     /// A backup with fields this crate doesn't know at every level (top, manga, chapter):
     /// patching one chapter leaves all of them, and everything else, byte for byte.
+    /// Unknown fields: a string 7000, a varint 7001, a fixed64 7002, a fixed32 7003.
+    fn raw_unknown() -> Vec<u8> {
+        let mut u = raw_msg(7000, b"komikku-only \xff\x00 bytes");
+        prost::encoding::encode_key(7001, prost::encoding::WireType::Varint, &mut u);
+        prost::encoding::encode_varint(u64::MAX, &mut u);
+        prost::encoding::encode_key(7002, prost::encoding::WireType::SixtyFourBit, &mut u);
+        u.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        prost::encoding::encode_key(7003, prost::encoding::WireType::ThirtyTwoBit, &mut u);
+        u.extend_from_slice(&[9, 8, 7, 6]);
+        u
+    }
+
+    fn raw_msg(number: u32, body: &[u8]) -> Vec<u8> {
+        let mut v = vec![];
+        prost::encoding::encode_key(number, prost::encoding::WireType::LengthDelimited, &mut v);
+        prost::encoding::encode_varint(body.len() as u64, &mut v);
+        v.extend_from_slice(body);
+        v
+    }
+
+    /// Two manga of two chapters and one category, with unknown fields at every level.
+    fn file_with_unknowns() -> Vec<u8> {
+        let mut file = raw_unknown();
+        for m in 0..2 {
+            let mut b = BackupManga { source: Some(42), url: Some(format!("/m/{m}")), title: format!("Manga {m}"), favorite: Some(true), version: 5, categories: vec![1], ..Default::default() }.encode_to_vec();
+            b.extend(raw_unknown());
+            for c in 0..2 {
+                let mut ch = BackupChapter { url: Some(format!("/m/{m}/c/{c}")), last_page_read: 3, version: 2, ..Default::default() }.encode_to_vec();
+                ch.extend(raw_unknown());
+                b.extend(raw_msg(16, &ch));
+            }
+            file.extend(raw_msg(1, &b));
+        }
+        file.extend(raw_msg(2, &BackupCategory { name: Some("Reading".into()), order: 1, ..Default::default() }.encode_to_vec()));
+        file.extend(raw_unknown());
+        file
+    }
+
+    fn unknowns(buf: &[u8]) -> Vec<Vec<u8>> {
+        super::raw::fields(buf).unwrap().into_iter().filter(|f| f.number >= 7000).map(|f| f.whole.to_vec()).collect()
+    }
+
+    fn payloads(buf: &[u8], number: u32) -> Vec<Vec<u8>> {
+        super::raw::fields(buf).unwrap().into_iter().filter(|f| f.number == number).map(|f| f.payload.to_vec()).collect()
+    }
+
+    #[test]
+    fn edits_keep_unknown_fields_byte_for_byte() {
+        use super::raw::{ChapterPatch, FileEdits, MangaPatch, edit};
+        let file = file_with_unknowns();
+        let e = FileEdits {
+            chapters: vec![ChapterPatch { manga: 0, chapter: 1, read: true, bookmark: true, last_page_read: 9, last_modified_at: 50, version: 4 }],
+            manga: vec![MangaPatch {
+                manga: 0,
+                favorite: Some(false),
+                favorite_modified_at: Some(5),
+                date_added: None,
+                categories: Some(vec![2, 0]),
+                version: Some(7),
+                history: Some(vec![BackupHistory { url: Some("/m/0/c/1".into()), last_read: Some(1234), read_duration: 60 }]),
+            }],
+            add_chapters: vec![(0, BackupChapter { url: Some("/m/0/c/9".into()), ..Default::default() })],
+            add_manga: vec![BackupManga { source: Some(7), url: Some("/new".into()), title: "New".into(), favorite: Some(true), ..Default::default() }],
+            add_categories: vec![BackupCategory { name: Some("Later".into()), order: 3, ..Default::default() }],
+        };
+        let out = edit(&file, &e).unwrap();
+        let b = Backup::decode_bytes(&out).unwrap();
+        let m0 = &b.manga[0];
+        assert_eq!((m0.favorite, m0.favorite_modified_at, m0.categories.clone(), m0.version), (Some(false), Some(5), vec![2, 0], 7));
+        assert_eq!((m0.history.len(), m0.history[0].last_read, m0.history[0].read_duration), (1, Some(1234), 60));
+        let c1 = &m0.chapters[1];
+        assert_eq!((c1.read, c1.bookmark, c1.last_page_read, c1.last_modified_at, c1.version), (true, true, 9, 50, 4));
+        assert_eq!(m0.chapters.iter().map(|c| c.url.clone().unwrap()).collect::<Vec<_>>(), ["/m/0/c/0", "/m/0/c/1", "/m/0/c/9"]);
+        assert_eq!(b.manga.iter().map(|m| m.url.clone().unwrap()).collect::<Vec<_>>(), ["/m/0", "/m/1", "/new"]);
+        assert_eq!(b.categories.iter().map(|c| c.name.clone().unwrap()).collect::<Vec<_>>(), ["Reading", "Later"]);
+        // Unknown fields at every level, byte for byte; the manga with no edits is the same bytes.
+        assert_eq!(unknowns(&out), unknowns(&file));
+        let (old_manga, new_manga) = (payloads(&file, 1), payloads(&out, 1));
+        assert_eq!(unknowns(&new_manga[0]), unknowns(&old_manga[0]));
+        for (old, new) in payloads(&old_manga[0], 16).iter().zip(payloads(&new_manga[0], 16)) {
+            assert_eq!(unknowns(&new), unknowns(old));
+        }
+        assert_eq!(new_manga[1], old_manga[1]);
+    }
+
+    #[test]
+    fn no_edits_is_the_same_bytes() {
+        let file = file_with_unknowns();
+        assert_eq!(super::raw::edit(&file, &super::raw::FileEdits::default()), Some(file));
+    }
+
+    #[test]
+    fn additions_to_nothing_make_a_backup() {
+        let e = super::raw::FileEdits {
+            add_manga: vec![BackupManga { source: Some(1), url: Some("/a".into()), title: "A".into(), ..Default::default() }],
+            add_categories: vec![BackupCategory { name: Some("Later".into()), ..Default::default() }],
+            ..Default::default()
+        };
+        let b = Backup::decode_bytes(&super::raw::edit(&[], &e).unwrap()).unwrap();
+        assert_eq!((b.manga.len(), b.manga[0].title.as_str(), b.categories.len()), (1, "A", 1));
+    }
+
+    #[test]
+    fn gzip_in_gzip_out() {
+        use std::io::Write;
+        let file = file_with_unknowns();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&file).unwrap();
+        let gz = gz.finish().unwrap();
+        let e = super::raw::FileEdits {
+            manga: vec![super::raw::MangaPatch { manga: 1, favorite: Some(false), favorite_modified_at: None, date_added: None, categories: None, version: None, history: None }],
+            ..Default::default()
+        };
+        let out = super::raw::edit_file(&gz, &e).unwrap();
+        assert!(out.starts_with(&[0x1f, 0x8b]), "still gzip");
+        assert_eq!(Backup::decode_bytes(&out).unwrap().manga[1].favorite, Some(false));
+    }
+
     #[test]
     fn patching_a_chapter_keeps_unknown_fields_byte_for_byte() {
         use super::raw::{ChapterPatch, fields, patch_chapters};
