@@ -324,7 +324,11 @@ impl App {
             ap.waiting = None;
         }
         let Some(line) = ap.steps.pop_front() else { return Task::none() };
-        tracing::info!("autopilot: {line}");
+        // The Sync key is a secret: not in the log.
+        match line.split_once(' ') {
+            Some(("sync-key", _)) => tracing::info!("autopilot: sync-key …"),
+            _ => tracing::info!("autopilot: {line}"),
+        }
         ap.changed();
         let (cmd, arg) = line.split_once(' ').map(|(c, a)| (c, a.trim().to_owned())).unwrap_or((line.as_str(), String::new()));
         let wait = |w: Wait| Some((w, Instant::now()));

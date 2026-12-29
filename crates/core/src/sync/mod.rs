@@ -159,7 +159,6 @@ impl SyncKey {
         Self(k)
     }
 
-    /// 64 hex digits in groups of eight, to copy to the other device.
     /// Tells keys apart without being one: kept to notice when the key was changed.
     pub fn fingerprint(&self) -> String {
         use sha2::{Digest, Sha256};
@@ -169,6 +168,7 @@ impl SyncKey {
         hex::encode(&h.finalize()[..16])
     }
 
+    /// 64 hex digits in groups of eight, to copy to the other device.
     pub fn to_text(&self) -> String {
         let h = hex::encode(self.0);
         h.as_bytes().chunks(8).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join("-")

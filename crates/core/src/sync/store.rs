@@ -527,7 +527,7 @@ impl ProfileStore {
         // A new key: everything is written again under it, and this device's files under the
         // old one go (they hold nothing the new key can read).
         let key_id = key.fingerprint();
-        if self.setting("sync_key_id")?.is_some_and(|old| old != key_id) {
+        if self.setting("sync_key_id")?.as_deref() != Some(key_id.as_str()) {
             let small: Vec<String> =
                 self.setting("sync_small")?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             for name in small.iter().chain(self.setting("sync_file")?.iter()) {

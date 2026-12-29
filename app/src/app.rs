@@ -634,6 +634,8 @@ impl App {
                 // A hidden Profile locks when you leave it: no "Back" for the next person to press.
                 if let Some(s) = self.session.take_if(|s| s.profile.hidden) {
                     self.screen = picker;
+                    // Nothing of it stays on screen, such as a "Synced" message that just came in.
+                    self.toast = None;
                     // Its theme goes with it: the picker shows the last visible Profile's.
                     ui::set_theme(crate::appearance::picker_theme(&self.profiles));
                     self.profiles_return = None;

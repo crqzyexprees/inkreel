@@ -166,6 +166,12 @@ both); the second opened the manga at the page the first had reached.
   at 10,000 manga when nothing changed, about 7 s for an empty device taking everything. A
   page turn saved meanwhile waits for it (up to 5 s). Noting changes outside the lock and
   taking it only to save is left for later.
+- **A Restore after a Profile has synced** counts as changes made now: a category another
+  computer deleted, or chapters it marked unread, can come back from the Backup. Restoring
+  before the Profile first syncs is safe (its first sync treats the Library as old news).
+- **Two computers that changed the same thing before either first synced** (say, both
+  restored the same Backup, then each changed it): which change survives is decided by the
+  devices' random ids, not by which was made later. Both still end the same.
 - **Something deleted before its device first synced** comes back from a device that still
   has it: the deleting device never recorded the deletion. Deleted after a first sync, it
   stays deleted.
