@@ -343,14 +343,35 @@ Series memory:
 {memory}
 Current lines:
 {lines}"""
-def claude_call(prompt, images, model):
-    """One request to the Anthropic Messages API. Needs ANTHROPIC_API_KEY. Sends the page picture and the lines, nothing else."""
-    import base64, urllib.request
-    content = [dict(type='image', source=dict(type='base64', media_type='image/jpeg', data=base64.b64encode(b).decode())) for b in images] + [dict(type='text', text=prompt)]
-    req = urllib.request.Request('https://api.anthropic.com/v1/messages', json.dumps(dict(model=model, max_tokens=4000, messages=[dict(role='user', content=content)])).encode(),
-        {'x-api-key': os.environ['ANTHROPIC_API_KEY'], 'anthropic-version': '2023-06-01', 'content-type': 'application/json'})
-    r = json.load(urllib.request.urlopen(req, timeout=300)); t = ''.join(c.get('text', '') for c in r['content'])
-    return json.loads(t[t.index('{'):t.rindex('}') + 1]), r.get('usage', {})
+def reply_json(t):
+    """The JSON object in a model's reply (some models wrap it in prose or a code fence)."""
+    return json.loads(t[t.index('{'):t.rindex('}') + 1])
+def online_call(a, prompt, images):
+    """One request to the online model the person chose (--api). Sends the page pictures and the prompt, nothing else.
+    Returns (reply JSON, {"input_tokens", "output_tokens"})."""
+    import base64
+    b64 = [base64.standard_b64encode(b).decode() for b in images]
+    if a.api == 'anthropic':
+        # Anthropic's own SDK (pip install anthropic). Credentials as the SDK finds them: an `ant auth login`
+        # sign-in or ANTHROPIC_API_KEY.
+        import anthropic
+        client = anthropic.Anthropic(**({'base_url': a.api_url} if a.api_url else {}))
+        content = [dict(type='image', source=dict(type='base64', media_type='image/jpeg', data=d)) for d in b64] + [dict(type='text', text=prompt)]
+        extra = {} if a.api_url else dict(betas=['server-side-fallback-2026-07-01'], fallbacks='default')  # a declined page is retried on a fallback model
+        r = client.beta.messages.create(model=a.model, max_tokens=16000, output_config=dict(effort='medium'),
+                                        messages=[dict(role='user', content=content)], **extra)
+        if r.stop_reason == 'refusal':
+            print('the model declined this page; its lines stay as drawn', file=sys.stderr); return dict(lines={}, fixes={}), {}
+        t = ''.join(b.text for b in r.content if b.type == 'text')
+        return reply_json(t), dict(input_tokens=r.usage.input_tokens, output_tokens=r.usage.output_tokens)
+    # Any service or local server that speaks the common chat-completions format: POST <api-url>/chat/completions.
+    import urllib.request
+    key = os.environ.get(a.api_key_env or 'OPENAI_API_KEY', '')
+    content = [dict(type='text', text=prompt)] + [dict(type='image_url', image_url=dict(url='data:image/jpeg;base64,' + d)) for d in b64]
+    req = urllib.request.Request(a.api_url.rstrip('/') + '/chat/completions', json.dumps(dict(model=a.model, messages=[dict(role='user', content=content)])).encode(),
+                                 {'content-type': 'application/json', **({'authorization': 'Bearer ' + key} if key else {})})
+    r = json.load(urllib.request.urlopen(req, timeout=600)); u = r.get('usage') or {}
+    return reply_json(r['choices'][0]['message']['content'] or ''), dict(input_tokens=u.get('prompt_tokens', 0), output_tokens=u.get('completion_tokens', 0))
 def jpeg(im, w=1100):
     im = im.convert('L'); im = im.resize((w, round(im.height * w / im.width)), Image.LANCZOS); b = io.BytesIO(); im.save(b, 'JPEG', quality=80); return b.getvalue()
 def numbered(im, regions, w=1100):
@@ -387,13 +408,14 @@ class LocalTranslator:
         out = json.loads(line); out['lines'] = {str(k): str(w) for k, w in out.get('lines', {}).items()}; return out
     def close(s): s.p.stdin.close(); s.p.wait(timeout=60)
 class ServiceTranslator:
-    """Opt-in. Sends the page picture, its lines and the series memory to the Anthropic API. NEVER RUN (no key in the trial)."""
+    """Opt-in. Sends the page picture, its lines and the series memory to the online model chosen with --api
+    (anthropic, or any service speaking the common chat-completions format). Anthropic path NEVER RUN (no key in the trial)."""
     wants_picture = True
-    def __init__(s, model): s.model = model; s.use = dict(input_tokens=0, output_tokens=0)
+    def __init__(s, a): s.a = a; s.use = dict(input_tokens=0, output_tokens=0)
     def translate(s, req, picture=None):
         ms = json.dumps({k: req[k] for k in ('names', 'terms', 'voices', 'notes', 'sfx')}, ensure_ascii=False)
-        out, u = claude_call(PROMPT.format(memory=ms, context='\n'.join(f"{c['ja']} => {c['en']}" for c in req['context']),
-                             lines='\n'.join(f"{l['id']} [{l['kind']}] {l['ja']}" for l in req['lines'])), [picture()] if picture else [], s.model)
+        out, u = online_call(s.a, PROMPT.format(memory=ms, context='\n'.join(f"{c['ja']} => {c['en']}" for c in req['context']),
+                             lines='\n'.join(f"{l['id']} [{l['kind']}] {l['ja']}" for l in req['lines'])), [picture()] if picture else [])
         for k in s.use: s.use[k] += u.get(k, 0)
         return out
     def close(s): print('tokens', s.use)
@@ -432,7 +454,7 @@ def cmd_translate(a):
             p['memory_issues'] = memory_issues(mem, p['regions']); json.dump(p, open(pj(a.work, int(k)), 'w'), ensure_ascii=False, indent=1)
             if p['memory_issues']: print(k, 'memory:', p['memory_issues'])
         return
-    tr = (LocalTranslator(a.translator) if a.backend == 'local' else ServiceTranslator(a.model)); ctx = []
+    tr = (LocalTranslator(a.translator) if a.backend == 'local' else ServiceTranslator(a)); ctx = []
     for i in idx:
         if not os.path.exists(pj(a.work, i)): continue   # page not read yet
         p = json.load(open(pj(a.work, i)))
@@ -470,7 +492,7 @@ def cmd_check(a):
         p = json.load(open(pj(a.work, i)))
         if a.backend == 'service' and p['regions']:
             lines = '\n'.join(f"{r['id']} [{r['kind']}] {r['en']}" for r in p['regions'])
-            res, u = claude_call(CHECK.format(memory=json.dumps(mem, ensure_ascii=False), lines=lines), [jpeg(numbered(v.image(p['name']), p['regions'])), open(os.path.join(out, f'{i + 1:04d}.jpg'), 'rb').read()], a.model)
+            res, u = online_call(a, CHECK.format(memory=json.dumps(mem, ensure_ascii=False), lines=lines), [jpeg(numbered(v.image(p['name']), p['regions'])), open(os.path.join(out, f'{i + 1:04d}.jpg'), 'rb').read()])
             for r in p['regions']:
                 if str(r['id']) in res.get('fixes', {}): r['en_first'] = r['en']; r['en'] = res['fixes'][str(r['id'])]; n += 1
             p['second_reader'] = res; json.dump(p, open(pj(a.work, i), 'w'), ensure_ascii=False, indent=1)
@@ -480,10 +502,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('cmd', choices=['read', 'translate', 'render', 'check', 'all'])
     ap.add_argument('volume'); ap.add_argument('--work', required=True); ap.add_argument('--pages', help='e.g. 10-29 (0-based); default all')
     ap.add_argument('--data', default=os.environ.get('INKREEL_DATA_DIR', os.path.expanduser('~/.local/share/inkreel'))); ap.add_argument('--profile', default='1')
-    ap.add_argument('--memory', help='series memory JSON, shared by every volume of the series'); ap.add_argument('--backend', default='local', choices=['local', 'manual', 'service'], help='local: a model on this computer (default); manual: fill lines.json by hand; service: Anthropic API, opt-in')
+    ap.add_argument('--memory', help='series memory JSON, shared by every volume of the series'); ap.add_argument('--backend', default='local', choices=['local', 'manual', 'service'], help='local: a model on this computer (default); manual: fill lines.json by hand; service: an online model (--api), opt-in')
     ap.add_argument('--translator', help='command that runs the local translator (or set INKREEL_TRANSLATE_LOCAL)'); ap.add_argument('--send-picture', action='store_true', help='also give the local translator the page picture')
-    ap.add_argument('--model', default='claude-opus-5-6'); ap.add_argument('--engine', default=''); ap.add_argument('--threads', type=int, default=3); ap.add_argument('--force', action='store_true'); ap.add_argument('--sfx-zoom', action='store_true', help='second, zoomed pass that looks for drawn sound effects (6 more detector runs a page)')
+    ap.add_argument('--api', default='anthropic', choices=['anthropic', 'openai'], help='service: anthropic (default) or openai = any service or local server speaking the chat-completions format')
+    ap.add_argument('--api-url', help='service: the API address (required with --api openai, e.g. https://api.openai.com/v1 or http://localhost:11434/v1)')
+    ap.add_argument('--api-key-env', help='service with --api openai: the environment variable holding the key (default OPENAI_API_KEY; none needed for a local server)')
+    ap.add_argument('--model', help='service: the model name (default claude-opus-5-6 with --api anthropic; required with --api openai)'); ap.add_argument('--engine', default=''); ap.add_argument('--threads', type=int, default=3); ap.add_argument('--force', action='store_true'); ap.add_argument('--sfx-zoom', action='store_true', help='second, zoomed pass that looks for drawn sound effects (6 more detector runs a page)')
     a = ap.parse_args(); a.engine = a.engine or a.backend
+    if a.backend == 'service' and a.api == 'openai' and not (a.api_url and a.model): ap.error('--api openai needs --api-url and --model')
+    a.model = a.model or ('claude-opus-5-6' if a.api == 'anthropic' else None)
     print('Note:', NOTICE, file=sys.stderr)
     for c in (['read', 'translate', 'render', 'check', 'render'] if a.cmd == 'all' else [a.cmd]): globals()['cmd_' + c](a)
 if __name__ == '__main__': main()

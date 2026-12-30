@@ -35,8 +35,18 @@ checking) always runs on this computer.
   `--translator "<command>"` or `INKREEL_TRANSLATE_LOCAL`. The helper starts it once per volume, writes one JSON
   request per line to its stdin and reads one JSON reply per line from its stdout. Nothing leaves the computer.
 - `--backend manual`: writes `work/lines.json` for a person (or an assistant) to fill in while looking at `work/sheets/`.
-- `--backend service`: opt-in. Sends the numbered page picture, the lines and the series memory to the Anthropic API
-  (needs `ANTHROPIC_API_KEY`; **written, never run**).
+- `--backend service`: opt-in. Sends the numbered page picture, the lines and the series memory to an online model of
+  your choice. The pages leave this computer, so the provider's own terms apply as well as the note under **Use**.
+  - `--api anthropic` (default; model `claude-opus-5-6` unless `--model` says otherwise): Anthropic's own SDK,
+    `pip install anthropic`. Sign in with `ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart`.
+    A page the model declines is retried on a fallback model; one that is still declined keeps its Japanese.
+  - `--api openai`: any service or local server that speaks the common chat-completions format (OpenAI, OpenRouter,
+    Ollama, LM Studio, llama.cpp's server, vLLM and many more). Give `--api-url` (for example
+    `https://api.openai.com/v1` or `http://localhost:11434/v1`) and `--model`. The key is read from the environment
+    variable named by `--api-key-env` (default `OPENAI_API_KEY`); a local server needs none. The model must accept
+    pictures: the page picture is always sent.
+
+  Both were checked against stand-in servers on this computer (`--api anthropic` was never run against the real API).
 
 All three get the same thing in and give the same thing out, one page at a time, in reading order:
 

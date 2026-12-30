@@ -6,7 +6,9 @@ a translated copy opens in a Profile, until OK; and as the English button's tool
 run, and in both READMEs (`tools/inkreel-translate/README.md` "Use", `docs/big-bets/local-model/README.md`). The model
 download screen doesn't exist yet: when it's built, the note goes above its Download button (`pages::TRANSLATION_NOTICE`).
 The helper's `--out` is gone: a translated copy goes only into the Profile's folder. Translation stays Local Library only
-(never a chapter from a Source). `--backend service` (opt-in, never run) still sends page pictures to the Anthropic API.
+(never a chapter from a Source). `--backend service` (opt-in) now takes any online model (user, 2026-12-30: "if we are going to give api why not give any
+api"): `--api anthropic` (official SDK, fallbacks on) or `--api openai` (any chat-completions service or local server,
+`--api-url`, `--model`, `--api-key-env`). Both checked against stand-in servers only; never run against a real API.
 
 Branch `big-bets/job-01` (worktree `/home/user/repo/.claude/worktrees/agent-a54799707405d03f4`), not pushed.
 Result page: `big-bets/jobs/01/page/index.html`.
