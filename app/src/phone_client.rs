@@ -531,6 +531,26 @@ mod tests {
         assert!(e.starts_with("phone: ") && e.contains("username or password"), "{e}");
     }
 
+    /// What's done here is noted when the phone's sync starts, before the server is reached, so
+    /// it gets about the time it was done: noted only when the server next answers, it would
+    /// win over a later change made on the phone meanwhile.
+    #[test]
+    fn a_failing_server_still_notes_what_was_done_here() {
+        let dav = Dav::start();
+        let (_d, store) = profile(&dav);
+        let m = add_here(&store, 1);
+        store.sync_capture(wall()).unwrap();
+        let ch = store.chapters(m).unwrap().into_iter().find(|c| c.url == "/manga/1/ch/1").unwrap();
+        store.set_bookmark(ch.id, true).unwrap();
+        store.set_setting("phone_dav_url", "http://127.0.0.1:9/").unwrap();
+        let before = wall();
+        assert!(crate::app::sync_auto_all(&store).is_err());
+        let after = wall();
+        let st = store.sync_state().unwrap();
+        let (_, r) = st.regs.iter().find(|(k, _)| k.ends_with("/manga/1/ch/1")).expect("the bookmark noted");
+        assert!((before..=after).contains(&r.stamp.time), "{before} {} {after}", r.stamp.time);
+    }
+
     #[test]
     fn wrong_password_and_no_address_say_so() {
         let dav = Dav::start();

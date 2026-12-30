@@ -190,6 +190,12 @@ impl ProfileStore {
 
     /// Notes every change made to the Library since the last call, stamped `now_ms` (or the
     /// time the Library itself recorded for it). Returns how many, and the state.
+    /// Rows written through this connection since it was opened: the same number again means
+    /// nothing was done through it meanwhile (cheap to ask, unlike [`Self::sync_capture`]).
+    pub fn writes(&self) -> u64 {
+        self.db.total_changes()
+    }
+
     pub fn sync_capture(&self, wall_ms: u64) -> Result<(usize, State)> {
         let tx = self.write_tx()?;
         let mut clock = self.sync_clock()?;

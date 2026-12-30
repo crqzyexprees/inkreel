@@ -104,6 +104,8 @@ pub struct Session {
     /// Whether the runner has said which Sources are installed yet (until then, nothing can
     /// be said about manga whose Extension is missing).
     pub sources_loaded: bool,
+    /// `store.writes()` when what's been done here was last noted for the phone's sync.
+    pub noted_writes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -577,6 +579,7 @@ impl App {
             browse_view: None,
             update_failures: Vec::new(),
             sources_loaded: false,
+            noted_writes: 0,
         };
         session.library_filters = crate::screens::library::Filters::load(&session.store);
         session.source_lang = session.store.setting(browse::LANG_KEY).ok().flatten().unwrap_or_else(|| "en".into());
@@ -862,6 +865,18 @@ impl App {
             s.runner_state = RunnerState::Stopped;
             let runner = s.runner.clone();
             tasks.push(Task::perform(async move { runner.stop().await }, |_| Message::RunnerStopped));
+        }
+        // With the phone's sync on, what's been done here is noted every half minute (after a
+        // write), off the UI thread, so it gets about the time it was done; see [`note_for_phone`].
+        let writes = s.store.writes();
+        if writes != s.noted_writes && crate::screens::settings::PhoneMode::of(&s.store) != crate::screens::settings::PhoneMode::Off {
+            s.noted_writes = writes;
+            let (data, id) = (self.data.clone(), s.profile.id);
+            std::thread::spawn(move || {
+                if let Ok(store) = ProfileStore::open(&data, id) {
+                    note_for_phone(&store);
+                }
+            });
         }
         if s.update.timer_due(&s.store) {
             tasks.push(self.start_library_update());
@@ -1577,6 +1592,7 @@ fn reuse_cover(covers: &mut HashMap<CoverKey, CoverState>, result: i64, manga: i
 /// (`None`: neither is). Each records its outcome for Settings → Sync; an error here only when
 /// everything set up failed.
 pub fn sync_auto_all(store: &ProfileStore) -> Result<Option<usize>, String> {
+    note_for_phone(store);
     let (mut taken, mut errors) = (None, Vec::new());
     match store.sync_auto() {
         Ok(r) => taken = r.map(|r| r.pulled),
@@ -1596,6 +1612,19 @@ pub fn sync_auto_all(store: &ProfileStore) -> Result<Option<usize>, String> {
         }
         None if errors.is_empty() => Ok(None),
         None => Err(errors.join("; ")),
+    }
+}
+
+/// With the phone's sync on, notes what's been done here since the last look, stamped now.
+/// Inkreel's changes are otherwise noted only when a sync runs: with the phone away (or its
+/// server unreachable) that can be hours after they were done, and a change noted late wins
+/// over the phone's own changes made in between.
+pub fn note_for_phone(store: &ProfileStore) {
+    if crate::screens::settings::PhoneMode::of(store) == crate::screens::settings::PhoneMode::Off {
+        return;
+    }
+    if let Err(e) = store.sync_capture(inkreel_core::now_millis() as u64) {
+        tracing::warn!("couldn't note this Profile's changes for the phone: {e}");
     }
 }
 
