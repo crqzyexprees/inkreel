@@ -203,17 +203,24 @@ file is **not encrypted**, and Settings says so beside each choice.
   use, look-alike characters left out). Settings shows the address, folder `komikku`,
   username, password (New password) and the phone's last sync. Every wrong login is answered
   alike and slowed; a hidden Profile's login works the same and its outcome shows only inside
-  it. The file stays on this computer. Inkreel must be open for the phone to sync.
+  it. The file stays on this computer. Inkreel must be open for the phone to sync. Each
+  exchange has its own thread (16 at most), 20 s to send its next bytes and 3 minutes whole, so
+  a phone that loses its Wi-Fi mid-upload holds up nobody; an upload shorter than it said is
+  refused. Its own small HTTP server: tiny_http had no time limits.
 - **My own server** (`app/src/phone_client.rs`): Inkreel syncs with the same file on the
   person's WebDAV server when the Profile is opened or left, when Inkreel closes, and with Sync
   now (after the folder). It downloads with `If-None-Match`, takes what the phone changed,
   uploads with `If-Match`, and starts again once if the phone uploaded in between (412). A
-  change of address, folder or mode starts afresh with that file.
+  change of address, folder or mode starts afresh with that file. A redirect isn't followed (it
+  would turn the upload into a download); the error names the address the server wanted.
 
 How it works (`crates/core/src/sync/komikku.rs`): the phone's file is read into the same
 registers as folder sync, against the file the phone uploaded last. Only what the phone changed
 since that file is news (a chapter or manga whose `version` went up, newer history, a newer
-Library time); the rest is what Komikku restored from Inkreel and is not taken back. What this
+Library time); the rest is what Komikku restored from Inkreel and is not taken back. A chapter
+is read field by field: its read mark, bookmark, place or reading time as the phone had it in
+that file wasn't changed there, so this Profile's value stands, and a phone change made after
+seeing this Profile's value is stamped after it. What this
 Profile knows that the phone's file lacks is written into the phone's own file
 (`tachibk::raw::edit`), with `version` and `favoriteModifiedAt` (seconds) set so Komikku's
 merge takes it; every other byte, including fields Inkreel doesn't know, stays as the phone
@@ -230,8 +237,16 @@ What is not promised:
   writes a higher version and the phone takes it at its next sync.
 - **Removed here, kept on the phone:** a bookmark removed, history cleared, a manga taken out of
   all its categories, or a category deleted here stays so on the phone (Komikku's restore ORs
-  bookmarks, keeps the longer history and never removes categories). Inkreel keeps its own
-  change.
+  bookmarks, keeps the later reading time, ignores an empty category list and never removes
+  categories). Inkreel keeps its own change and doesn't send it, so the two settle; the phone
+  reading that chapter or manga later doesn't bring it back here, only the phone changing that
+  same thing again (bookmarking the chapter again, reading it again, moving the manga).
+- **Chapters deleted on the phone can come back on it:** Komikku's merge puts back any chapter
+  the server's file still has, with any WebDAV server. Inkreel itself puts back only a chapter
+  read, bookmarked or marked on a computer.
+- **Changes here are noted when they're made**, not when the phone next syncs: with phone sync on,
+  every half minute after a write while a Profile is open and before each sync, so the phone's
+  later change wins over them. A change made in the same half minute as the phone's may lose.
 - **Categories deleted on the phone** aren't deleted here: Komikku's merge never drops a
   category, so a missing one is an unmerged copy, not a deletion.
 - **Chapters nobody touched** aren't sent: the phone gets them from the Source.
