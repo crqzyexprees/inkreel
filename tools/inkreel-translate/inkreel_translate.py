@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """inkreel-translate: turn a Japanese comic volume (CBZ or image folder) into an English copy.
 
+For translating manga you have legally obtained, for personal reading. Don't share translated
+pages without the rights holder's permission.
+
+It works only on a book already on this computer, and never fetches, finds or shares manga.
 The book is only ever read. The translated pages go to
   <Inkreel data>/profiles/<id>/translations/<book fingerprint>/en/
 where Inkreel's reader finds them (toggle "EN" / key T).
@@ -23,6 +27,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.environ.get('INKREEL_TRANSLATE_ASSETS', os.path.join(HERE, 'assets'))
 F = lambda n: os.path.join(ASSETS, 'fonts', n)
 FB, FI, FS = 'ComicNeue-Bold.ttf', 'ComicNeue-BoldItalic.ttf', 'Bangers-Regular.ttf'
+NOTICE = ("For translating manga you have legally obtained, for personal reading. "
+          "Don't share translated pages without the rights holder's permission.")
 JA = re.compile(r'[\u3040-\u30ff\u3400-\u9fff]')
 KANA_ONLY = re.compile(r'^[\u3040-\u30ff\u30fc!！?？…．.・〜~ッっー\s]+$')
 
@@ -439,7 +445,8 @@ def cmd_translate(a):
         p['memory_issues'] = memory_issues(mem, p['regions']); json.dump(p, open(pj(a.work, i), 'w'), ensure_ascii=False, indent=1); print(i, len(out['lines']), 'lines', flush=True)
     tr.close()
     if a.memory: json.dump(mem, open(a.memory, 'w'), ensure_ascii=False, indent=1)
-def out_dir(a, fp): return a.out or os.path.join(a.data, 'profiles', str(a.profile), 'translations', fp, 'en')
+# Only into the Profile's own folder, where Inkreel's reader finds it: never a folder of the person's choosing.
+def out_dir(a, fp): return os.path.join(a.data, 'profiles', str(a.profile), 'translations', fp, 'en')
 def cmd_render(a):
     v = Volume(a.volume); mem = load_memory(a.memory); fp = v.fingerprint(); out = out_dir(a, fp); os.makedirs(out, exist_ok=True)
     assert not os.path.abspath(out).startswith(v.path + os.sep), 'refusing to write inside the book'
@@ -472,10 +479,11 @@ def cmd_check(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('cmd', choices=['read', 'translate', 'render', 'check', 'all'])
     ap.add_argument('volume'); ap.add_argument('--work', required=True); ap.add_argument('--pages', help='e.g. 10-29 (0-based); default all')
-    ap.add_argument('--data', default=os.environ.get('INKREEL_DATA_DIR', os.path.expanduser('~/.local/share/inkreel'))); ap.add_argument('--profile', default='1'); ap.add_argument('--out')
+    ap.add_argument('--data', default=os.environ.get('INKREEL_DATA_DIR', os.path.expanduser('~/.local/share/inkreel'))); ap.add_argument('--profile', default='1')
     ap.add_argument('--memory', help='series memory JSON, shared by every volume of the series'); ap.add_argument('--backend', default='local', choices=['local', 'manual', 'service'], help='local: a model on this computer (default); manual: fill lines.json by hand; service: Anthropic API, opt-in')
     ap.add_argument('--translator', help='command that runs the local translator (or set INKREEL_TRANSLATE_LOCAL)'); ap.add_argument('--send-picture', action='store_true', help='also give the local translator the page picture')
     ap.add_argument('--model', default='claude-opus-5-6'); ap.add_argument('--engine', default=''); ap.add_argument('--threads', type=int, default=3); ap.add_argument('--force', action='store_true'); ap.add_argument('--sfx-zoom', action='store_true', help='second, zoomed pass that looks for drawn sound effects (6 more detector runs a page)')
     a = ap.parse_args(); a.engine = a.engine or a.backend
+    print('Note:', NOTICE, file=sys.stderr)
     for c in (['read', 'translate', 'render', 'check', 'render'] if a.cmd == 'all' else [a.cmd]): globals()['cmd_' + c](a)
 if __name__ == '__main__': main()

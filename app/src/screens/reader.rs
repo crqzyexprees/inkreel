@@ -84,6 +84,9 @@ pub struct State {
     translation: Option<crate::pages::Translation>,
     /// Show the translated pages instead of the book's own (T, or the bar's English button).
     pub translated: bool,
+    /// The usage note under the bar: shown the first time a translated copy opens in a
+    /// Profile, until OK.
+    translation_notice: bool,
     /// Set when reading from the Local Library.
     pub local: Option<LocalCtx>,
     strip_offset: f32,
@@ -171,6 +174,8 @@ pub enum Msg {
     Zoom(f32),
     ToggleBookmark,
     ToggleTranslation,
+    /// OK on the translation usage note: not shown again in this Profile.
+    TranslationNoticeSeen,
     /// The page rail moved to this position (pages from the start).
     Rail(f32),
     RailDone,
@@ -259,6 +264,7 @@ impl State {
             archive: None,
             translation: None,
             translated: true,
+            translation_notice: false,
             local: None,
             finished: false,
             strip_offset: 0.0,
@@ -349,6 +355,8 @@ impl State {
             self.translation = item.as_ref().and_then(|it| {
                 pages::Translation::find(s.store.covers_dir().parent()?, &it.fingerprint)
             });
+            self.translation_notice =
+                self.translation.is_some() && s.store.setting(TRANSLATION_NOTICE_KEY).ok().flatten().is_none();
             match item.map(|item| Book::from_local(&item)) {
                 Some(Ok(book)) => Some(book),
                 Some(Err(e)) => {
@@ -1004,6 +1012,10 @@ impl App {
             }
             Msg::PanEnd => state.panning = false,
             Msg::ToggleTranslation => return state.toggle_translation(),
+            Msg::TranslationNoticeSeen => {
+                let _ = s.store.set_setting(TRANSLATION_NOTICE_KEY, "1");
+                state.translation_notice = false;
+            }
             Msg::ToggleBookmark => {
                 if state.slots.is_empty() {
                     return Task::none();
@@ -1306,7 +1318,13 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
     // pages below it outside full screen. Swapping widgets in and out here would rebuild the
     // page view and lose the scroll position.
     let slot = space().height(if chrome.fullscreen { 0.0 } else { BAR_HEIGHT });
-    let overlay: Element<'a, Message> = if chrome.controls { top.into() } else { space().into() };
+    // The translation usage note hangs under the bar, over the pages, until OK.
+    let overlay: Element<'a, Message> = match (chrome.controls, translation_notice(state)) {
+        (true, Some(note)) => column![top, note].into(),
+        (true, None) => top.into(),
+        (false, Some(note)) => note,
+        (false, None) => space().into(),
+    };
     container(stack![column![slot, body], overlay])
         .width(Length::Fill)
         .height(Length::Fill)
@@ -1314,14 +1332,40 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
         .into()
 }
 
-/// Shown only when a translated copy exists: English pages on/off (T).
+/// Shown only when a translated copy exists: English pages on/off (T). The usage note is its
+/// tooltip.
 fn translation_toggle<'a>(state: &'a State) -> Element<'a, Message> {
     let Some(t) = &state.translation else { return space().into() };
-    button(ui::text(if state.translated { format!("{} ✓", t.label()) } else { t.label().to_owned() }).size(13))
-        .on_press(Message::Reader(Msg::ToggleTranslation))
-        .padding([5, 12])
-        .style(ui::chip(state.translated))
+    iced::widget::tooltip(
+        button(ui::text(if state.translated { format!("{} ✓", t.label()) } else { t.label().to_owned() }).size(13))
+            .on_press(Message::Reader(Msg::ToggleTranslation))
+            .padding([5, 12])
+            .style(ui::chip(state.translated)),
+        container(ui::text(pages::TRANSLATION_NOTICE).size(13)).max_width(360).padding([6, 10]).style(ui::surface),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+/// The setting that records OK on the translation usage note (per Profile).
+const TRANSLATION_NOTICE_KEY: &str = "translation_notice_seen";
+
+/// The usage note, the first time a translated copy is opened in this Profile.
+fn translation_notice<'a>(state: &'a State) -> Option<Element<'a, Message>> {
+    (state.translation_notice && state.translation.is_some()).then(|| {
+        container(
+            row![
+                ui::text(pages::TRANSLATION_NOTICE).size(13).width(Length::Fill),
+                button(ui::text("OK").size(13)).on_press(Message::Reader(Msg::TranslationNoticeSeen)).padding([5, 14]).style(ui::primary),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 12])
+        .style(ui::surface)
         .into()
+    })
 }
 
 /// Bookmark the current page (B).

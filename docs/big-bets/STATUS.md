@@ -1,5 +1,13 @@
 # Job 01 — manga translator — STATUS (round 2 on top, round 1 below)
 
+**Usage note (user, 2026-12-30).** "For translating manga you have legally obtained, for personal reading. Don't share
+translated pages without the rights holder's permission." Shown in the reader (a bar under the top bar the first time
+a translated copy opens in a Profile, until OK; and as the English button's tooltip), printed by the helper on every
+run, and in both READMEs (`tools/inkreel-translate/README.md` "Use", `docs/big-bets/local-model/README.md`). The model
+download screen doesn't exist yet: when it's built, the note goes above its Download button (`pages::TRANSLATION_NOTICE`).
+The helper's `--out` is gone: a translated copy goes only into the Profile's folder. Translation stays Local Library only
+(never a chapter from a Source). `--backend service` (opt-in, never run) still sends page pictures to the Anthropic API.
+
 Branch `big-bets/job-01` (worktree `/home/user/repo/.claude/worktrees/agent-a54799707405d03f4`), not pushed.
 Result page: `big-bets/jobs/01/page/index.html`.
 

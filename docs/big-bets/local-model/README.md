@@ -3,6 +3,11 @@
 A small Japanese->English model that runs on the reader's computer, the data to tune it for manga, and the scores so far.
 No model weights and no page pictures are in this archive.
 
+## Use
+**For translating manga you have legally obtained, for personal reading. Don't share translated pages without the
+rights holder's permission.** Keep this note on anything published from this kit: model cards, download pages and
+Inkreel's model download screen. Background in `tools/inkreel-translate/README.md` ("Use").
+
 ## What is here
 - results.md — every measured number (117 held-out lines of vol. 2), what was compared with what.
 - STATUS.md — full log, licences of every model and dataset looked at.

@@ -27,6 +27,12 @@ pub struct DecodedPage {
     pub height: u32,
 }
 
+/// The usage note for translation, word for word wherever it is offered: the reader (once per
+/// Profile, and as the English button's tooltip), the helper and its README, and the model
+/// download screen when there is one.
+pub const TRANSLATION_NOTICE: &str = "For translating manga you have legally obtained, for personal reading. \
+Don't share translated pages without the rights holder's permission.";
+
 /// A translated copy of a book, written by the `inkreel-translate` helper beside the Profile's
 /// data (`<profile>/translations/<book fingerprint>/<language>/`): one image per translated page
 /// and a `manifest.json` naming them. The book itself is never changed.
@@ -176,6 +182,14 @@ pub fn trim_cache(dir: &Path, max_bytes: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translation_notice_is_the_owners_wording() {
+        assert_eq!(
+            TRANSLATION_NOTICE,
+            "For translating manga you have legally obtained, for personal reading. Don't share translated pages without the rights holder's permission."
+        );
+    }
 
     #[test]
     fn translation_is_found_by_fingerprint_and_stays_in_its_folder() {

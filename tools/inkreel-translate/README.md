@@ -4,6 +4,23 @@ Turns a Japanese volume (CBZ or image folder) into an English copy that Inkreel'
 with the **English** button (or `T`). The book is only read; the copy is written to
 `<Inkreel data>/profiles/<id>/translations/<book fingerprint>/en/` (`manifest.json` + one image per page).
 
+## Use
+
+**For translating manga you have legally obtained, for personal reading. Don't share translated pages without the
+rights holder's permission.**
+
+- It works only on a book already on this computer (a CBZ or a folder of pictures). It never fetches, finds or shares
+  manga.
+- The translated copy goes only into the Profile's own folder, where Inkreel's reader shows it. There is no option to
+  write it anywhere else, and no export.
+- The helper prints this note each time it runs. Inkreel's reader shows it the first time a translated copy is opened
+  in a Profile, and on the **English** button.
+- Why this wording: the right to translate a work belongs to its rights holder (Berne Convention, Article 8). Japan's
+  Copyright Act allows translating for private use a work you may copy for private use (Articles 30 and 47-6), and
+  since 1 January 2021 it is also illegal there to knowingly download pirated manga. Other countries, such as the
+  United States, have no specific exception and judge personal use case by case. Sharing translated pages
+  (scanlation) without permission infringes almost everywhere. Laws differ by country; this is not legal advice.
+
     python inkreel_translate.py read      book.cbz --work work/
     python inkreel_translate.py translate book.cbz --work work/ --memory series.json   # writes work/lines.json to fill in
     python inkreel_translate.py render    book.cbz --work work/ --memory series.json
@@ -35,5 +52,6 @@ The lines are what the OCR read, so a translator should expect a dropped or swap
 Needs Python 3 with `onnxruntime numpy opencv-python-headless pillow`, and in `assets/` (or `$INKREEL_TRANSLATE_ASSETS`):
 `models/detector.onnx` (ogkalu/comic-text-and-bubble-detector, Apache-2.0), `models/ocr/*` (mayocream/manga-ocr-onnx,
 Apache-2.0), `fonts/ComicNeue-Bold.ttf`, `ComicNeue-BoldItalic.ttf`, `Bangers-Regular.ttf` (SIL OFL 1.1).
-Models are not in the repository (630 MB); they are meant to become optional downloads checked by SHA-256.
+Models are not in the repository (630 MB); they are meant to become optional downloads checked by SHA-256. The
+download screen, when it is built, shows the note under **Use** above its Download button.
 A Python trial, not the shipping form: ADR 0007's pattern (a separate Rust helper beside `inkreel`) is the target.
