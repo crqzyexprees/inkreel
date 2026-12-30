@@ -53,6 +53,10 @@ pub struct App {
     pub profiles_return: Option<Box<Screen>>,
     /// Profile pictures, by Profile id.
     pub avatars: HashMap<i64, Handle>,
+    /// Answering Komikku, while some Profile has "Inkreel is the server" on.
+    pub phone_server: Option<crate::phone_server::PhoneServer>,
+    /// Why it couldn't start, for Settings → Sync.
+    pub phone_server_error: Option<String>,
 }
 
 pub struct Toast {
@@ -100,6 +104,8 @@ pub struct Session {
     /// Whether the runner has said which Sources are installed yet (until then, nothing can
     /// be said about manga whose Extension is missing).
     pub sources_loaded: bool,
+    /// `store.writes()` when what's been done here was last noted for the phone's sync.
+    pub noted_writes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -210,6 +216,8 @@ pub enum Message {
     /// The sync on opening a Profile finished: changes taken from other devices, or why not.
     /// The Profile it was for, then changes taken (`None`: no sync set up there).
     AutoSynced(i64, Result<Option<usize>, String>),
+    /// Time to look at what phones uploaded.
+    PhoneEvents,
     DismissToast,
     Nav(Tab),
     SwitchProfile,
@@ -260,6 +268,7 @@ impl Message {
             Message::Event(..) => "Event",
             Message::CloseRequested(_) => "CloseRequested",
             Message::AutoSynced(..) => "AutoSynced",
+            Message::PhoneEvents => "PhoneEvents",
             Message::DismissToast => "DismissToast",
             Message::Nav(_) => "Nav",
             Message::SwitchProfile => "SwitchProfile",
@@ -322,10 +331,78 @@ impl App {
             fx: Fx::default(),
             profiles_return: None,
             avatars: HashMap::new(),
+            phone_server: None,
+            phone_server_error: None,
         };
         let mut app = app;
         app.refresh_avatars();
+        app.refresh_phone_server();
         (app, Task::none())
+    }
+
+    /// Starts, updates or stops the phone server: on while a Profile has "Inkreel is the
+    /// server" on, with those Profiles' logins (hidden ones too: nothing it answers tells them
+    /// apart).
+    pub fn refresh_phone_server(&mut self) {
+        use crate::phone_server::{Account, PHONE_PORT, PhoneServer};
+        let accounts: Vec<Account> = self
+            .profiles
+            .list()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| {
+                let store = ProfileStore::open(&self.data, p.id).ok()?;
+                if store.setting("phone_mode").ok().flatten().as_deref() != Some("serve") {
+                    return None;
+                }
+                let (user, pass) = store.phone_login().ok()?;
+                Some(Account { profile: p.id, user, pass })
+            })
+            .collect();
+        if accounts.is_empty() {
+            if let Some(server) = self.phone_server.take() {
+                server.stop();
+            }
+            self.phone_server_error = None;
+            return;
+        }
+        match &self.phone_server {
+            Some(server) => server.set_accounts(accounts),
+            None => match PhoneServer::start(self.data.clone(), accounts) {
+                Ok(server) => {
+                    self.phone_server = Some(server);
+                    self.phone_server_error = None;
+                }
+                Err(e) => {
+                    tracing::warn!("phone server: {e}");
+                    self.phone_server_error = Some(if e.kind() == std::io::ErrorKind::AddrInUse {
+                        format!("Another program is using port {PHONE_PORT}")
+                    } else {
+                        format!("Inkreel couldn't answer phones: {e}")
+                    });
+                }
+            },
+        }
+    }
+
+    /// What phones uploaded since the last look. Shown only in the Profile it was for: never
+    /// a hidden Profile's in another one or on the picker.
+    fn phone_events(&mut self) -> Task<Message> {
+        let events = self.phone_server.as_ref().map(|s| s.take_events()).unwrap_or_default();
+        let mut tasks = Vec::new();
+        for ev in events {
+            let Some(s) = self.session.as_mut().filter(|s| s.profile.id == ev.profile) else { continue };
+            if let Screen::Settings(state) = &mut self.screen {
+                state.phone_last = s.store.setting("phone_last").ok().flatten().unwrap_or_default();
+            }
+            let Ok((taken, _)) = ev.outcome else { continue };
+            if taken == 0 {
+                continue;
+            }
+            self.toast(format!("Phone synced: {taken} changes taken"));
+            tasks.push(self.sync_took_changes());
+        }
+        Task::batch(tasks)
     }
 
     /// Reload every Profile's picture from disk.
@@ -374,6 +451,9 @@ impl App {
         ];
         if self.session.is_some() {
             subs.push(iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::Tick));
+        }
+        if self.phone_server.is_some() {
+            subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::PhoneEvents));
         }
         // Full-screen reader: redraw so its controls hide again once the mouse rests.
         if self.fullscreen && matches!(self.screen, Screen::Reader(_)) && self.controls_shown() {
@@ -499,6 +579,7 @@ impl App {
             browse_view: None,
             update_failures: Vec::new(),
             sources_loaded: false,
+            noted_writes: 0,
         };
         session.library_filters = crate::screens::library::Filters::load(&session.store);
         session.source_lang = session.store.setting(browse::LANG_KEY).ok().flatten().unwrap_or_else(|| "en".into());
@@ -522,7 +603,7 @@ impl App {
             async move {
                 tokio::task::spawn_blocking(move || {
                     let store = inkreel_core::ProfileStore::open(&data, id).map_err(|e| e.to_string())?;
-                    store.sync_auto().map(|r| r.map(|r| r.pulled)).map_err(|e| e.to_string())
+                    sync_auto_all(&store)
                 })
                 .await
                 .map_err(|e| e.to_string())?
@@ -603,16 +684,12 @@ impl App {
             Message::AutoSynced(profile, _) if self.session.as_ref().is_none_or(|s| s.profile.id != profile) => {
                 Task::none()
             }
+            Message::PhoneEvents => self.phone_events(),
             Message::AutoSynced(_, r) => {
                 match r {
                     Ok(Some(taken)) if taken > 0 => {
-                        if let Some(s) = &mut self.session {
-                            s.reload_library();
-                            if let Screen::Home(_) = self.screen {
-                                self.screen = Screen::Home(home::State::load(&s.store, &s.library));
-                            }
-                        }
                         self.toast(format!("Synced: {taken} changes from your other devices"));
+                        return self.sync_took_changes();
                     }
                     Ok(_) => {}
                     // Settings → Sync shows why; nothing here gets in the way of reading.
@@ -743,6 +820,7 @@ impl App {
                 match self.profiles.delete(id) {
                     Ok(()) => {
                         self.refresh_avatars();
+                        self.refresh_phone_server();
                         self.toast("Profile deleted")
                     }
                     Err(e) => self.error(format!("Couldn't delete the Profile: {e}")),
@@ -787,6 +865,18 @@ impl App {
             s.runner_state = RunnerState::Stopped;
             let runner = s.runner.clone();
             tasks.push(Task::perform(async move { runner.stop().await }, |_| Message::RunnerStopped));
+        }
+        // With the phone's sync on, what's been done here is noted every half minute (after a
+        // write), off the UI thread, so it gets about the time it was done; see [`note_for_phone`].
+        let writes = s.store.writes();
+        if writes != s.noted_writes && crate::screens::settings::PhoneMode::of(&s.store) != crate::screens::settings::PhoneMode::Off {
+            s.noted_writes = writes;
+            let (data, id) = (self.data.clone(), s.profile.id);
+            std::thread::spawn(move || {
+                if let Ok(store) = ProfileStore::open(&data, id) {
+                    note_for_phone(&store);
+                }
+            });
         }
         if s.update.timer_due(&s.store) {
             tasks.push(self.start_library_update());
@@ -1498,6 +1588,46 @@ fn reuse_cover(covers: &mut HashMap<CoverKey, CoverState>, result: i64, manga: i
 
 /// Sync a Profile on its own thread and connection (leaving a Profile, closing the app). The
 /// receiver hears when it is over; a failure is only logged and kept for Settings → Sync.
+/// Sync through the folder, then with the phone's own server, each if set up: changes taken
+/// (`None`: neither is). Each records its outcome for Settings → Sync; an error here only when
+/// everything set up failed.
+pub fn sync_auto_all(store: &ProfileStore) -> Result<Option<usize>, String> {
+    note_for_phone(store);
+    let (mut taken, mut errors) = (None, Vec::new());
+    match store.sync_auto() {
+        Ok(r) => taken = r.map(|r| r.pulled),
+        Err(e) => errors.push(e.to_string()),
+    }
+    match crate::phone_client::sync_auto(store) {
+        Some(Ok((t, _))) => taken = Some(taken.unwrap_or(0) + t),
+        Some(Err(e)) => errors.push(format!("phone: {e}")),
+        None => {}
+    }
+    match taken {
+        Some(t) => {
+            for e in errors {
+                tracing::warn!("sync: {e}");
+            }
+            Ok(Some(t))
+        }
+        None if errors.is_empty() => Ok(None),
+        None => Err(errors.join("; ")),
+    }
+}
+
+/// With the phone's sync on, notes what's been done here since the last look, stamped now.
+/// Inkreel's changes are otherwise noted only when a sync runs: with the phone away (or its
+/// server unreachable) that can be hours after they were done, and a change noted late wins
+/// over the phone's own changes made in between.
+pub fn note_for_phone(store: &ProfileStore) {
+    if crate::screens::settings::PhoneMode::of(store) == crate::screens::settings::PhoneMode::Off {
+        return;
+    }
+    if let Err(e) = store.sync_capture(inkreel_core::now_millis() as u64) {
+        tracing::warn!("couldn't note this Profile's changes for the phone: {e}");
+    }
+}
+
 fn sync_in_background(data: inkreel_core::DataDir, profile: i64) -> std::sync::mpsc::Receiver<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1506,7 +1636,7 @@ fn sync_in_background(data: inkreel_core::DataDir, profile: i64) -> std::sync::m
             let _ = tx.send(());
             return;
         }
-        match inkreel_core::ProfileStore::open(&data, profile).and_then(|s| s.sync_auto()) {
+        match inkreel_core::ProfileStore::open(&data, profile).map_err(|e| e.to_string()).and_then(|s| sync_auto_all(&s)) {
             Ok(_) => {}
             Err(e) => tracing::warn!("sync on leaving the Profile failed: {e}"),
         }

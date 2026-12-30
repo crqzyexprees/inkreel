@@ -16,7 +16,7 @@ iced = { version = "0.14", features = ["image", "tokio", "advanced"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "avif-native"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "process", "io-util", "macros"] }
 raw-window-handle = "0.6"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 open = "5"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
@@ -25,6 +25,8 @@ roxmltree = "0.21"
 tar = "0.4"
 sha2 = "0.10"
 hex = "0.4"
+# Komikku's WebDAV sync talks to Inkreel (MIT OR Apache-2.0).
+base64 = "0.22"
 flate2.workspace = true
 compress-tools = "0.16"
 # Local dates for History (already in the tree through pdfium-render).
@@ -32,4 +34,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 tempfile = "3"
+# A stand-in WebDAV server in phone_client's tests.
+tiny_http = "0.12"
+prost.workspace = true
 tokio = { version = "1", features = ["net"] }

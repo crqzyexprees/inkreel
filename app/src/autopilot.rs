@@ -6,6 +6,7 @@
 //!   waitfor question              until "Use your phone's source settings?" shows (or the Profile opened)
 //!   phone-settings yes|no         answer it, and wait until the Profile opens
 //!   sync-folder <path> / sync-key <key>|new / sync-now   Settings → Sync
+//!   phone off|serve|dav|new-password   Settings → Sync → Phone (Komikku)
 //!   restore <backup-path>         Settings → Restore into the open Profile, and wait for it
 //!   profile <name>                open a Profile
 //!   theme dark|book               Settings → Appearance → Theme, for the open Profile
@@ -417,6 +418,19 @@ impl App {
                 }
                 ap.waiting = wait(Wait::Opened);
                 Task::done(Message::Profiles(profiles::Msg::UsePhoneSettings(matches!(arg.as_str(), "yes" | "on" | "true"))))
+            }
+            // Settings → Sync → Phone (Komikku).
+            "phone" => {
+                use crate::screens::settings::{Msg, PhoneMode};
+                let msg = match arg.as_str() {
+                    "serve" => Msg::PhoneMode(PhoneMode::Serve),
+                    "dav" => Msg::PhoneMode(PhoneMode::Dav),
+                    "new-password" => Msg::PhoneNewPassword,
+                    _ => Msg::PhoneMode(PhoneMode::Off),
+                };
+                let nav = if matches!(self.screen, Screen::Settings(_)) { Task::none() } else { self.navigate(Tab::Settings) };
+                let done = self.update_settings(msg);
+                Task::batch([nav, done])
             }
             // Settings → Sync: `sync-folder <path>`, `sync-key <key>|new`, `sync-now` (waits for it).
             "sync-folder" | "sync-key" | "sync-now" => {

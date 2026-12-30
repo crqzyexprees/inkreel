@@ -22,3 +22,5 @@ flate2.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+# The komikku_bridge example's stand-in phone talks WebDAV (already in the workspace).
+reqwest = { version = "0.12", default-features = false, features = ["blocking"] }

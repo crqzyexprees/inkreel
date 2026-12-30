@@ -13,6 +13,8 @@ mod library_search;
 mod mode;
 mod novel;
 mod pages;
+mod phone_client;
+mod phone_server;
 mod runner_handle;
 mod screens;
 mod ui;

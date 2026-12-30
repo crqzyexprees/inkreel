@@ -80,6 +80,14 @@ _Avoid_: Sync service, list site
 
 ## Portability
 
+**Sync**:
+Keeping one Profile the same on several computers through a folder they share, encrypted with that Profile's key. Each item takes the newest change.
+_Avoid_: Backup (a Backup is a file made once)
+
+**Phone sync**:
+Keeping one Profile the same as Komikku on a phone, through Komikku's own WebDAV sync: with Inkreel as the server, or through the person's own server. Its file is not encrypted.
+_Avoid_: Tracker
+
 **Backup**:
 A Mihon-format file containing exactly one Profile's data, which can be restored in Mihon on a phone or into a Profile in Inkreel.
 _Avoid_: Export, snapshot

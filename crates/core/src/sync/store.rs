@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use super::{Reg, SharedClock, Stamp, State, SyncKey, decode_file, encode_file};
 use crate::{Error, ProfileStore, Result, now_millis};
 
-const SEP: char = '\u{1f}';
+pub(crate) const SEP: char = '\u{1f}';
 /// Sync files end with this; anything else in the folder is left alone.
 pub const FILE_END: &str = ".inksync";
 
@@ -69,9 +69,67 @@ fn split(value: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
-fn parts(value: &[u8]) -> Option<(Value, Value)> {
+pub(crate) fn parts(value: &[u8]) -> Option<(Value, Value)> {
     let (c, r) = split(value);
     Some((serde_json::from_slice(c).ok()?, serde_json::from_slice(r).ok()?))
+}
+
+// Register keys and values, built in one place: what the Library notes and what the phone
+// bridge reads from Komikku's file must be the same bytes, or each would undo the other.
+
+pub(crate) fn manga_key(source: i64, url: &str) -> String {
+    format!("m{SEP}{source}{SEP}{url}")
+}
+
+pub(crate) fn chapter_key(source: i64, manga_url: &str, chapter_url: &str) -> String {
+    format!("c{SEP}{source}{SEP}{manga_url}{SEP}{chapter_url}")
+}
+
+pub(crate) fn category_key(name: &str) -> String {
+    format!("k{SEP}{name}")
+}
+
+pub(crate) fn member_key(source: i64, manga_url: &str, category: &str) -> String {
+    format!("g{SEP}{source}{SEP}{manga_url}{SEP}{category}")
+}
+
+/// `cmp`: read, bookmark, page reached, last read (ms), Reading Time (ms). The rest rides
+/// along so another device can make the row.
+pub(crate) fn chapter_value(cmp: [i64; 5], name: &str, scanlator: Option<&str>, number: f64, date_upload: i64, source_order: i64) -> Vec<u8> {
+    value(&json!(cmp), &json!([name, scanlator, number, date_upload, source_order]))
+}
+
+/// What rides along with a manga's Library state, so another device can show it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MangaRide {
+    pub title: String,
+    pub artist: Option<String>,
+    pub author: Option<String>,
+    pub description: Option<String>,
+    pub genre: String,
+    pub status: i64,
+    pub thumbnail_url: Option<String>,
+    pub date_added: i64,
+}
+
+pub(crate) fn manga_value(favorite: bool, r: &MangaRide) -> Vec<u8> {
+    value(
+        &json!([favorite as i64]),
+        &json!([r.title, r.artist, r.author, r.description, r.genre, r.status, r.thumbnail_url, r.date_added]),
+    )
+}
+
+pub(crate) fn category_value(sort: i64, flags: i64, hidden: bool) -> Vec<u8> {
+    value(&json!([sort, flags, hidden as i64]), &json!([]))
+}
+
+pub(crate) fn member_value() -> Vec<u8> {
+    value(&json!([]), &json!([]))
+}
+
+/// The compared part of a register's value.
+pub(crate) fn cmp_of(value: &[u8]) -> Option<Value> {
+    serde_json::from_slice(split(value).0).ok()
 }
 
 impl ProfileStore {
@@ -132,6 +190,12 @@ impl ProfileStore {
 
     /// Notes every change made to the Library since the last call, stamped `now_ms` (or the
     /// time the Library itself recorded for it). Returns how many, and the state.
+    /// Rows written through this connection since it was opened: the same number again means
+    /// nothing was done through it meanwhile (cheap to ask, unlike [`Self::sync_capture`]).
+    pub fn writes(&self) -> u64 {
+        self.db.total_changes()
+    }
+
     pub fn sync_capture(&self, wall_ms: u64) -> Result<(usize, State)> {
         let tx = self.write_tx()?;
         let mut clock = self.sync_clock()?;
@@ -162,7 +226,7 @@ impl ProfileStore {
             url: String,
             favorite: bool,
             fav_at: Option<i64>,
-            ride: Value,
+            ride: MangaRide,
         }
         let mut manga: HashMap<i64, M> = HashMap::new();
         {
@@ -172,11 +236,16 @@ impl ProfileStore {
             )?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
-                let ride = json!([
-                    r.get::<_, String>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<String>>(8)?, r.get::<_, String>(9)?, r.get::<_, i64>(10)?,
-                    r.get::<_, Option<String>>(11)?, r.get::<_, i64>(12)?
-                ]);
+                let ride = MangaRide {
+                    title: r.get(5)?,
+                    artist: r.get(6)?,
+                    author: r.get(7)?,
+                    description: r.get(8)?,
+                    genre: r.get(9)?,
+                    status: r.get(10)?,
+                    thumbnail_url: r.get(11)?,
+                    date_added: r.get(12)?,
+                };
                 manga.insert(r.get(0)?, M { source: r.get(1)?, url: r.get(2)?, favorite: r.get(3)?, fav_at: r.get(4)?, ride });
             }
         }
@@ -193,15 +262,22 @@ impl ProfileStore {
             while let Some(r) = rows.next()? {
                 let Some(m) = manga.get(&r.get::<_, i64>(0)?) else { continue };
                 let (read, mark, page, last, dur): (i64, i64, i64, i64, i64) = (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?);
-                let key = format!("c{SEP}{}{SEP}{}{SEP}{}", m.source, m.url, r.get_ref(1)?.as_str().unwrap_or_default());
+                let key = chapter_key(m.source, &m.url, r.get_ref(1)?.as_str().unwrap_or_default());
                 let held = state.regs.get(&key);
                 if held.is_none() && read == 0 && mark == 0 && page == 0 && last == 0 && dur == 0 {
                     continue;
                 }
                 touched_manga.insert(r.get(0)?);
-                let cmp = json!([read, mark, page, last, dur]).to_string();
+                let v = chapter_value(
+                    [read, mark, page, last, dur],
+                    &r.get::<_, String>(7)?,
+                    r.get::<_, Option<String>>(8)?.as_deref(),
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                );
                 let held_cmp = held.and_then(|h| h.value.as_deref()).map(|v| split(v).0);
-                if held_cmp == Some(cmp.as_bytes()) {
+                if held_cmp == Some(split(&v).0) {
                     continue;
                 }
                 // The Library's own time of reading is the time of the change, when the change
@@ -211,11 +287,6 @@ impl ProfileStore {
                     .and_then(|v| v.get(3).and_then(Value::as_i64))
                     .unwrap_or(0);
                 let at = if last > held_last && shared(last) <= real_now { shared(last) } else { now_ms };
-                let ride = json!([
-                    r.get::<_, String>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, f64>(9)?,
-                    r.get::<_, i64>(10)?, r.get::<_, i64>(11)?
-                ]);
-                let v = format!("{cmp}\n{ride}").into_bytes();
                 if state.set_local(&key, Some(v), at, dev) {
                     changed.push(key);
                 }
@@ -223,17 +294,17 @@ impl ProfileStore {
         }
 
         for (id, m) in &manga {
-            let key = format!("m{SEP}{}{SEP}{}", m.source, m.url);
+            let key = manga_key(m.source, &m.url);
             let held = state.regs.get(&key);
             if held.is_none() && !m.favorite && !touched_manga.contains(id) {
                 continue;
             }
-            let cmp = json!([m.favorite as i64]).to_string();
-            if held.and_then(|h| h.value.as_deref()).map(|v| split(v).0) == Some(cmp.as_bytes()) {
+            let v = manga_value(m.favorite, &m.ride);
+            if held.and_then(|h| h.value.as_deref()).map(|v| split(v).0) == Some(split(&v).0) {
                 continue;
             }
             let at = m.fav_at.filter(|&t| t > 0).map(shared).filter(|&t| t <= real_now).unwrap_or(now_ms);
-            if state.set_local(&key, Some(format!("{cmp}\n{}", m.ride).into_bytes()), at, dev) {
+            if state.set_local(&key, Some(v), at, dev) {
                 changed.push(key);
             }
         }
@@ -243,8 +314,8 @@ impl ProfileStore {
             let mut stmt = self.db.prepare("SELECT name, sort, flags, hidden FROM category")?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
-                let key = format!("k{SEP}{}", r.get::<_, String>(0)?);
-                let v = value(&json!([r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?]), &json!([]));
+                let key = category_key(&r.get::<_, String>(0)?);
+                let v = category_value(r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0);
                 if state.set_local(&key, Some(v), now_ms, dev) {
                     changed.push(key.clone());
                 }
@@ -256,8 +327,8 @@ impl ProfileStore {
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
                 let Some(m) = manga.get(&r.get::<_, i64>(0)?) else { continue };
-                let key = format!("g{SEP}{}{SEP}{}{SEP}{}", m.source, m.url, r.get::<_, String>(1)?);
-                if state.set_local(&key, Some(value(&json!([]), &json!([]))), now_ms, dev) {
+                let key = member_key(m.source, &m.url, &r.get::<_, String>(1)?);
+                if state.set_local(&key, Some(member_value()), now_ms, dev) {
                     changed.push(key.clone());
                 }
                 present.insert(key);
