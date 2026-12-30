@@ -1,6 +1,16 @@
 # Sync with the phone (Komikku over WebDAV)
 
-Draft 2026-12-30, not approved yet. Builder check done; the user chose A for changes the phone won't take. Next step of Sync in `docs/PROGRESS.md` ("Planned next" → 1. Sync → *Next: the phone*). Builds on the computer-to-computer sync (`docs/sync-design.md`) and the bridge code in `crates/core/src/sync/komikku.rs`.
+**Mostly already built:** phone sync was built on branch `phone-sync` on 2026-12-28 (its design: `docs/superpowers/specs/2026-12-28-komikku-phone-sync-design.md` on that branch), with both modes (Inkreel is the server, My own server). This draft was written on 2026-12-30 before that was noticed. What it adds to the branch:
+1. Edit info and saved searches travel to and from the phone (the branch carries Library, places, history and categories).
+2. My own server: a check every 5 minutes while a Profile is open.
+3. The first sync shows what it will do and waits for Go.
+4. More than 10 removals in one sync wait for Go.
+5. A part missing from the whole file (a Komikku sync option turned off) counts as not sent.
+6. A README section for running a WebDAV server on a Linux laptop.
+
+The user's choice A (keep Inkreel's change when the phone won't take it) is the branch's rule already.
+
+Draft 2026-12-30. Builder check done; the user chose A for changes the phone won't take. Next step of Sync in `docs/PROGRESS.md` ("Planned next" → 1. Sync → *Next: the phone*). Builds on the computer-to-computer sync (`docs/sync-design.md`) and the bridge code in `crates/core/src/sync/komikku.rs`.
 
 **Why.** The user reads on the phone in Komikku and on the laptop in Inkreel, and wants both to stay in step. Komikku can't read Inkreel's own sync folder, but it can sync one file over WebDAV, so Inkreel learns to read and write that file.
 
