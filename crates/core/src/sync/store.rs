@@ -690,8 +690,11 @@ impl ProfileStore {
             self.setting("sync_small")?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let pending: Vec<String> = {
             let mut stmt = self.db.prepare("SELECT key FROM sync_reg WHERE out = 1")?;
-            let rows = stmt.query_map([], |r| r.get(0))?;
-            rows.collect::<std::result::Result<_, _>>()?
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter(|k| state.regs.contains_key(k))
+                .collect()
         };
         let write = |path: &Path, state: &State| -> Result<u64> {
             use std::io::Write;
@@ -714,7 +717,9 @@ impl ProfileStore {
         } else if !pending.is_empty() {
             let mut part = State::default();
             for k in &pending {
-                part.regs.insert(k.clone(), state.regs[k].clone());
+                if let Some(r) = state.regs.get(k) {
+                    part.regs.insert(k.clone(), r.clone());
+                }
             }
             let mut b = [0u8; 16];
             OsRng.fill_bytes(&mut b);
@@ -725,7 +730,19 @@ impl ProfileStore {
             report.wrote_bytes = Some(write(&folder.join(name), &part)?);
         }
         if !pending.is_empty() {
-            self.db.execute("UPDATE sync_reg SET out = 0 WHERE out = 1", [])?;
+            // Clear only the exact (key, time, dev) written above so a concurrent writer
+            // (such as a phone upload) that updated a register while the file was written
+            // keeps `out = 1` for the next folder sync.
+            let tx = self.write_tx()?;
+            {
+                let mut stmt = self.db.prepare("UPDATE sync_reg SET out = 0 WHERE key = ?1 AND time = ?2 AND dev = ?3")?;
+                for k in &pending {
+                    if let Some(r) = state.regs.get(k) {
+                        stmt.execute(params![k, r.stamp.time as i64, r.stamp.dev as i64])?;
+                    }
+                }
+            }
+            tx.commit()?;
         }
         Ok(report)
     }
