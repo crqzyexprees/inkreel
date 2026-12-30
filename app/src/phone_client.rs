@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use inkreel_core::ProfileStore;
+use inkreel_core::sync::komikku::BridgePreview;
 use reqwest::{
     Method, StatusCode,
     blocking::{Client, RequestBuilder, Response},
@@ -13,23 +14,50 @@ use reqwest::{
 /// Where the file goes when the folder was never set: Komikku's own default.
 pub const DEFAULT_FOLDER: &str = "komikku";
 
+/// Result of syncing with the person's own WebDAV server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PhoneSyncOutcome {
+    Done(usize, usize),
+    NeedsGo(BridgePreview),
+}
+
 /// This Profile has "My own server" on, with an address.
 pub fn is_on(store: &ProfileStore) -> bool {
     let set = |k: &str| store.setting(k).ok().flatten().unwrap_or_default();
     set("phone_mode") == "dav" && !set("phone_dav_url").trim().is_empty()
 }
 
-/// Syncs with the server when [`is_on`].
-pub fn sync_auto(store: &ProfileStore) -> Option<Result<(usize, usize), String>> {
-    is_on(store).then(|| sync_with_server(store, inkreel_core::now_millis() as u64))
+/// Syncs with the server when [`is_on`]. Pauses with [`PhoneSyncOutcome::NeedsGo`] on a first
+/// sync or when more than 10 items would be removed.
+pub fn sync_auto(store: &ProfileStore) -> Option<Result<PhoneSyncOutcome, String>> {
+    is_on(store).then(|| sync_with_server_checked(store, inkreel_core::now_millis() as u64, false))
 }
 
 /// Syncs with the WebDAV server in this Profile's `phone_dav_*` settings, Komikku's file
 /// there being the phone's: changes taken from it, and changes told to it. The outcome is
 /// recorded in `phone_last`.
+#[cfg(test)]
 pub fn sync_with_server(store: &ProfileStore, wall_ms: u64) -> Result<(usize, usize), String> {
-    let out = Server::of(store).and_then(|server| server.sync(store, wall_ms));
-    if let Err(e) = store.phone_record(&out) {
+    match sync_with_server_checked(store, wall_ms, true)? {
+        PhoneSyncOutcome::Done(taken, told) => Ok((taken, told)),
+        PhoneSyncOutcome::NeedsGo(_) => unreachable!("confirmed sync never asks for Go"),
+    }
+}
+
+/// Like [`sync_with_server`], but when `confirmed` is false, previews the sync first and pauses
+/// with [`PhoneSyncOutcome::NeedsGo`] on a first sync or more than 10 removals.
+pub fn sync_with_server_checked(store: &ProfileStore, wall_ms: u64, confirmed: bool) -> Result<PhoneSyncOutcome, String> {
+    let out = Server::of(store).and_then(|server| server.sync(store, wall_ms, confirmed));
+    let recorded = match &out {
+        Ok(PhoneSyncOutcome::Done(taken, told)) => store.phone_record(&Ok((*taken, *told))),
+        Ok(PhoneSyncOutcome::NeedsGo(preview)) => {
+            let now = inkreel_core::now_millis();
+            let one_line = preview.summary().replace('\n', " · ").replace('|', "/");
+            store.set_setting("phone_last", &format!("wait|{now}|{one_line}"))
+        }
+        Err(e) => store.phone_record(&Err(e.clone())),
+    };
+    if let Err(e) = recorded {
         tracing::warn!("couldn't record the phone's sync: {e}");
     }
     out
@@ -108,7 +136,7 @@ impl Server {
         Ok(())
     }
 
-    fn sync(&self, store: &ProfileStore, wall_ms: u64) -> Result<(usize, usize), String> {
+    fn sync(&self, store: &ProfileStore, wall_ms: u64, confirmed: bool) -> Result<PhoneSyncOutcome, String> {
         let file = self.file();
         let (mut taken, mut told) = (0, 0);
         // Twice at most: once more when the phone uploads between the download and the upload.
@@ -121,6 +149,12 @@ impl Server {
                 StatusCode::OK => {
                     let tag = etag_of(&rsp);
                     let bytes = rsp.bytes().map_err(|e| format!("Couldn't download the phone's file: {}", e.without_url()))?.to_vec();
+                    if !confirmed {
+                        let preview = store.phone_preview(&bytes, wall_ms).map_err(|e| e.to_string())?;
+                        if preview.needs_go() {
+                            return Ok(PhoneSyncOutcome::NeedsGo(preview));
+                        }
+                    }
                     let (report, out) = store.phone_take(Some(&bytes), wall_ms).map_err(|e| e.to_string())?;
                     store.set_setting("phone_dav_etag", &tag).map_err(|e| e.to_string())?;
                     (report, out, Some(bytes), tag)
@@ -130,6 +164,12 @@ impl Server {
                     (report, out, kept, etag)
                 }
                 StatusCode::NOT_FOUND => {
+                    if !confirmed {
+                        let preview = store.phone_preview(&[], wall_ms).map_err(|e| e.to_string())?;
+                        if preview.needs_go() {
+                            return Ok(PhoneSyncOutcome::NeedsGo(preview));
+                        }
+                    }
                     let (report, out) = store.phone_take(None, wall_ms).map_err(|e| e.to_string())?;
                     (report, out, None, String::new())
                 }
@@ -142,7 +182,7 @@ impl Server {
                 None => out.bytes.is_empty(),
             };
             if same {
-                return Ok((taken, told));
+                return Ok(PhoneSyncOutcome::Done(taken, told));
             }
             if held.is_none() {
                 self.make_folders()?;
@@ -158,7 +198,7 @@ impl Server {
                     store.phone_keep(&out.bytes).map_err(|e| e.to_string())?;
                     // No tag in the answer: the next sync downloads the file whole.
                     store.set_setting("phone_dav_etag", &etag_of(&rsp)).map_err(|e| e.to_string())?;
-                    return Ok((taken, told));
+                    return Ok(PhoneSyncOutcome::Done(taken, told));
                 }
                 StatusCode::PRECONDITION_FAILED => continue,
                 st => return Err(format!("The server answered {st} to the upload")),
@@ -506,9 +546,64 @@ mod tests {
         let (_d, store) = profile(&dav);
         add_here(&store, 5);
         read_here(&store, 5, 0, 2);
-        let (_, sent) = crate::screens::settings::sync_now_all(&store).unwrap();
+        // First sync previews and waits for Go.
+        let (_, _, pending) = crate::screens::settings::sync_now_all(&store, false).unwrap();
+        let preview = pending.expect("first sync waits for Go");
+        assert!(preview.is_first && preview.adds_to_phone_manga == 1, "{preview:?}");
+        assert!(dav.file().is_none(), "nothing uploaded before Go");
+        // Pressing Go completes the upload.
+        let (_, sent, pending) = crate::screens::settings::sync_now_all(&store, true).unwrap();
+        assert!(pending.is_none());
         assert!(sent > 0);
         assert_eq!(page_in(&dav.file().unwrap(), 5, 0), Some(2));
+    }
+
+    #[test]
+    fn first_sync_from_phone_waits_for_go_then_runs_when_confirmed() {
+        let dav = Dav::start();
+        let (_d, store) = profile(&dav);
+        let mut phone = StandInPhone { now_ms: wall() as i64, ..Default::default() };
+        phone.add(phone_manga(1));
+        dav.phone_sync(&mut phone, &mut String::new());
+        let out = sync_with_server_checked(&store, wall(), false).unwrap();
+        let PhoneSyncOutcome::NeedsGo(preview) = out else { panic!("expected NeedsGo, got {out:?}") };
+        assert!(preview.is_first && preview.adds_to_inkreel_manga == 1, "{preview:?}");
+        assert!(!in_library_here(&store, 1), "nothing written before Go");
+        assert!(store.setting("phone_last").unwrap().unwrap().starts_with("wait|"));
+        let PhoneSyncOutcome::Done(taken, _) = sync_with_server_checked(&store, wall(), true).unwrap() else {
+            panic!("confirmed sync should finish");
+        };
+        assert!(taken > 0);
+        assert!(in_library_here(&store, 1));
+    }
+
+    #[test]
+    fn more_than_ten_removals_waits_for_go() {
+        let dav = Dav::start();
+        let (_d, store) = profile(&dav);
+        let mut phone = StandInPhone { now_ms: wall() as i64, ..Default::default() };
+        for n in 1..=12 {
+            phone.add(phone_manga(n));
+        }
+        let mut etag = String::new();
+        dav.phone_sync(&mut phone, &mut etag);
+        sync_with_server(&store, wall()).unwrap();
+        for n in 1..=12 {
+            assert!(in_library_here(&store, n));
+        }
+        // Remove 11 manga on the phone and upload.
+        for n in 1..=11 {
+            phone.set_favorite(42, &format!("/manga/{n}"), false);
+        }
+        dav.phone_sync(&mut phone, &mut etag);
+        let out = sync_with_server_checked(&store, wall(), false).unwrap();
+        let PhoneSyncOutcome::NeedsGo(preview) = out else { panic!("expected NeedsGo, got {out:?}") };
+        assert!(!preview.is_first && preview.has_large_removals() && preview.removals_library == 11, "{preview:?}");
+        assert!(in_library_here(&store, 1), "nothing removed before Go");
+        let PhoneSyncOutcome::Done(_, _) = sync_with_server_checked(&store, wall(), true).unwrap() else {
+            panic!("confirmed sync should finish");
+        };
+        assert!(!in_library_here(&store, 1) && in_library_here(&store, 12));
     }
 
     /// Opening, leaving and closing sync with the phone's server too.
@@ -533,7 +628,7 @@ mod tests {
         assert_eq!(crate::app::sync_auto_all(&store), Ok(Some(0)));
         assert!(store.setting("sync_last").unwrap().unwrap().starts_with("ok|"));
         assert!(store.setting("phone_last").unwrap().unwrap().starts_with("err|"));
-        let e = crate::screens::settings::sync_now_all(&store).unwrap_err();
+        let e = crate::screens::settings::sync_now_all(&store, false).unwrap_err();
         assert!(e.starts_with("phone: ") && e.contains("username or password"), "{e}");
     }
 

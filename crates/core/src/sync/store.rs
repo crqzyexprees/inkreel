@@ -93,6 +93,31 @@ pub(crate) fn member_key(source: i64, manga_url: &str, category: &str) -> String
     format!("g{SEP}{source}{SEP}{manga_url}{SEP}{category}")
 }
 
+pub(crate) fn edit_key(source: i64, manga_url: &str) -> String {
+    format!("e{SEP}{source}{SEP}{manga_url}")
+}
+
+pub(crate) fn edit_value(
+    title: Option<&str>,
+    author: Option<&str>,
+    artist: Option<&str>,
+    description: Option<&str>,
+    genre: Option<&str>,
+    status: Option<i64>,
+    cover_url: Option<&str>,
+) -> Vec<u8> {
+    value(&json!([title, author, artist, description, genre, status, cover_url]), &json!([]))
+}
+
+pub(crate) fn saved_search_key(source: i64, name: &str) -> String {
+    // ASCII only, as the table's COLLATE NOCASE: "Éxito" and "éxito" are two searches.
+    format!("s{SEP}{source}{SEP}{}", name.to_ascii_lowercase())
+}
+
+pub(crate) fn saved_search_value(name: &str, query: &str, filters_json: &str) -> Vec<u8> {
+    value(&json!([name, query, filters_json]), &json!([]))
+}
+
 /// `cmp`: read, bookmark, page reached, last read (ms), Reading Time (ms). The rest rides
 /// along so another device can make the row.
 pub(crate) fn chapter_value(cmp: [i64; 5], name: &str, scanlator: Option<&str>, number: f64, date_upload: i64, source_order: i64) -> Vec<u8> {
@@ -340,13 +365,17 @@ impl ProfileStore {
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
                 let Some(m) = manga.get(&r.get::<_, i64>(0)?) else { continue };
-                let key = format!("e{SEP}{}{SEP}{}", m.source, m.url);
-                let cmp = json!([
-                    r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<i64>>(6)?,
-                    r.get::<_, Option<String>>(7)?
-                ]);
-                if state.set_local(&key, Some(value(&cmp, &json!([]))), now_ms, dev) {
+                let key = edit_key(m.source, &m.url);
+                let v = edit_value(
+                    r.get::<_, Option<String>>(1)?.as_deref(),
+                    r.get::<_, Option<String>>(2)?.as_deref(),
+                    r.get::<_, Option<String>>(3)?.as_deref(),
+                    r.get::<_, Option<String>>(4)?.as_deref(),
+                    r.get::<_, Option<String>>(5)?.as_deref(),
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, Option<String>>(7)?.as_deref(),
+                );
+                if state.set_local(&key, Some(v), now_ms, dev) {
                     changed.push(key.clone());
                 }
                 present.insert(key);
@@ -355,10 +384,9 @@ impl ProfileStore {
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
                 let name: String = r.get(1)?;
-                // ASCII only, as the table's COLLATE NOCASE: "Éxito" and "éxito" are two searches.
-                let key = format!("s{SEP}{}{SEP}{}", r.get::<_, i64>(0)?, name.to_ascii_lowercase());
-                let cmp = json!([name, r.get::<_, String>(2)?, r.get::<_, String>(3)?]);
-                if state.set_local(&key, Some(value(&cmp, &json!([]))), now_ms, dev) {
+                let key = saved_search_key(r.get::<_, i64>(0)?, &name);
+                let v = saved_search_value(&name, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?);
+                if state.set_local(&key, Some(v), now_ms, dev) {
                     changed.push(key.clone());
                 }
                 present.insert(key);

@@ -432,13 +432,17 @@ impl App {
                 let done = self.update_settings(msg);
                 Task::batch([nav, done])
             }
-            // Settings → Sync: `sync-folder <path>`, `sync-key <key>|new`, `sync-now` (waits for it).
-            "sync-folder" | "sync-key" | "sync-now" => {
+            // Settings → Sync: `sync-folder <path>`, `sync-key <key>|new`, `sync-now`, `phone-go`.
+            "sync-folder" | "sync-key" | "sync-now" | "phone-go" => {
                 use crate::screens::settings::Msg;
                 let msg = match (cmd, arg.as_str()) {
                     ("sync-folder", _) => Msg::SyncFolder(arg.clone()),
                     ("sync-key", "new") => Msg::SyncNewKey,
                     ("sync-key", _) => Msg::SyncKey(arg.clone()),
+                    ("phone-go", _) => {
+                        ap.waiting = wait(Wait::Restored);
+                        Msg::PhoneConfirmGo
+                    }
                     _ => {
                         ap.waiting = wait(Wait::Restored);
                         Msg::SyncNow

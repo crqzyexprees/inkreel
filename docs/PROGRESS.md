@@ -176,10 +176,15 @@ New autopilot commands (2026-12-01): `search-all`, `source-settings`, `pref`, `b
 
 Repo: **https://github.com/crqzyexprees/inkreel** (public, created 2026-12-01; CI builds + tests on Ubuntu 24.04, ~2 min since apt skips recommends and caches the .debs).
 
-**Start here (2026-12-30): phone sync (Komikku) is merged to `main` and verified on the real phone.** Settings → Sync → Phone (Komikku): Inkreel is the server, or My own server (details under "Planned next" → Sync, and `docs/sync-design.md` → "Phone (Komikku)"). All 10 plan tasks done, final review findings fixed test-first, `dev/phone-e2e/run.sh` clean, and verified over Wi-Fi against Komikku v1.14.3 on the user's Pixel 10 Pro (baseline sync, Phone → Inkreel read+bookmark, Inkreel → Phone bookmark, and all three choice-A cases — removed bookmark, removed last category, Remove from History — settling at 0 taken / 0 sent with zero bounce-back).
+**Start here (2026-12-30): phone sync (Komikku) + all six extras merged to `main` and verified.** Settings → Sync → Phone (Komikku): Inkreel is the server, or My own server (details under "Planned next" → Sync, and `docs/sync-design.md` → "Phone (Komikku)"). All 10 plan tasks done, final review findings fixed test-first, `dev/phone-e2e/run.sh` clean, and verified over Wi-Fi against Komikku v1.14.3 on the user's Pixel 10 Pro (baseline sync, Phone → Inkreel read+bookmark, Inkreel → Phone bookmark, and all three choice-A cases — removed bookmark, removed last category, Remove from History — settling at 0 taken / 0 sent with zero bounce-back). All six extras from `docs/superpowers/specs/2026-12-30-phone-sync-komikku-design.md` also done and verified (268 workspace tests + virtual-display `dev/phone-e2e/run.sh` with first-sync preview & Go):
+1. Edit info (`602/603/800–805`) and saved searches (`600`) travel both ways with Choice-A all-blank Edit info reset settling.
+2. My own server: automatic 5-minute WebDAV check while a Profile is open.
+3. First sync shows a preview in Settings → Sync → Phone and waits for **Go**.
+4. More than 10 removals in one sync pause and wait for **Go**.
+5. Absent parts in Komikku's file (a sync option turned off) never count as removals.
+6. `README.md` section "Sync with your phone (Komikku)" with `rclone serve webdav` systemd user service, Fedora firewall, Apache `mod_deflate` warning, and Komikku setup.
 
 What to do next:
-- The six extras in `docs/superpowers/specs/2026-12-30-phone-sync-komikku-design.md`.
 - The 1.4 order below, from item 5: reader (automatic webtoon detection, page-matched background, two-page spreads), Feed tab, Suggestions, merging one manga from several Sources, Cloudflare without FlareSolverr.
 - Big-bets branches still open (`docs/big-bets/README.md`): job 4 Windows and macOS (real CI first ran 2026-12-28, results with the cloud session; needs signing accounts and a font decision); job 1 translator (`big-bets/job-01`, online mode takes any API) and job 6 read-aloud stay on their branches until the user decides (job 1: run the fine-tune, find a human Japanese reader; job 6: local model or opt-in paid service for picture descriptions); job 7 parked.
 - Sync, left for later from its review: see "Planned next" → Sync.
