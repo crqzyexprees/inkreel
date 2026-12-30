@@ -204,7 +204,7 @@ Order (one design each, approved before code):
 2. ~~Edit manga info~~ **done 2026-12-22** merged to `main` (see "Edit info" above; spec `docs/superpowers/specs/2026-12-22-edit-manga-info-design.md`)
 3. ~~Library search operators + hidden categories~~ **done 2026-12-22** merged to `main` (see "Library search and hidden categories" above; spec `docs/superpowers/specs/2026-12-22-library-search-hidden-categories-design.md`)
 4. ~~Source settings both ways, Repo question, Install all after a Restore~~ **done 2026-12-22** merged to `main` 2026-12-28 (see above; spec `docs/superpowers/specs/2026-12-22-source-settings-repos-install-all-design.md`)
-5. Reader: automatic webtoon detection, page-matched background, manga two-page spreads
+5. ~~Reader: automatic webtoon detection, page-matched background, manga two-page spreads~~ **done 2026-12-30** on branch `reader-1.4`: automatic Webtoon switching on tall strips (`h/w >= 3.0` or 3+ pages median `>= 2.2`, skipped when a manga/series has an explicit mode override; setting `reader_auto_webtoon`), page-matched canvas background via worker-thread margin-color sampling (`sample_border_color`; setting `reader_bg_match`), and manga two-page spreads in horizontal paged modes (`SpreadMode`: Auto / 1 page / 2 pages, top-bar chip + Settings, single cover page, automatic wide-page solo handling, RTL/LTR spine-hugging layout; setting `reader_spread`). Verified with 100 app unit tests + virtual-display screenshots (`r0-settings`, `r1-cover`, `r2-spread`, `r3-wide`, `r4-webtoon`).
 6. Feed tab
 7. Suggestions
 8. Merge one manga from several Sources

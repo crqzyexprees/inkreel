@@ -13,7 +13,10 @@ use crate::{
     app::{App, Message, RunnerState, Screen},
     mode::ReadingMode,
     downloads::DELETE_AFTER_READ_KEY,
-    screens::{profiles::{PhoneSettings, restore_summary}, reader::DEFAULT_MODE_KEY},
+    screens::{
+        profiles::{PhoneSettings, restore_summary},
+        reader::{AUTO_WEBTOON_KEY, BG_MATCH_KEY, DEFAULT_MODE_KEY, SPREAD_KEY, SpreadMode},
+    },
     ui,
     update::{INTERVAL_CHOICES, INTERVAL_KEY, UpdateState},
 };
@@ -28,6 +31,9 @@ fn category_name_box() -> iced::widget::Id {
 
 pub struct State {
     pub mode: ReadingMode,
+    pub spread: SpreadMode,
+    pub auto_webtoon: bool,
+    pub bg_match: bool,
     pub interval: Interval,
     pub new_category: String,
     /// The category being renamed and the name typed so far.
@@ -112,6 +118,9 @@ impl State {
     pub fn load(store: &ProfileStore) -> Self {
         Self {
             mode: crate::screens::reader::effective_mode(store, None),
+            spread: crate::screens::reader::spread_mode(store),
+            auto_webtoon: crate::screens::reader::auto_webtoon_enabled(store),
+            bg_match: crate::screens::reader::bg_match_enabled(store),
             interval: Interval(UpdateState::interval_hours(store)),
             new_category: String::new(),
             renaming: None,
@@ -145,6 +154,9 @@ impl State {
 #[derive(Clone, Debug)]
 pub enum Msg {
     Mode(ReadingMode),
+    Spread(SpreadMode),
+    AutoWebtoon(bool),
+    BgMatch(bool),
     DeleteAfterRead(bool),
     CheckUpdates(bool),
     NovelEmbed(bool),
@@ -404,6 +416,18 @@ impl App {
             Msg::Mode(m) => {
                 state.mode = m;
                 let _ = s.store.set_setting(DEFAULT_MODE_KEY, m.key());
+            }
+            Msg::Spread(sp) => {
+                state.spread = sp;
+                let _ = s.store.set_setting(SPREAD_KEY, sp.key());
+            }
+            Msg::AutoWebtoon(on) => {
+                state.auto_webtoon = on;
+                let _ = s.store.set_setting(AUTO_WEBTOON_KEY, if on { "1" } else { "0" });
+            }
+            Msg::BgMatch(on) => {
+                state.bg_match = on;
+                let _ = s.store.set_setting(BG_MATCH_KEY, if on { "1" } else { "0" });
             }
             Msg::DeleteAfterRead(on) => {
                 state.delete_after_read = on;
@@ -740,6 +764,19 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             ]
             .align_y(Alignment::Center),
             ui::muted("Each manga can override this from its page or inside the reader."),
+            row![
+                ui::muted("Pages per screen (paged)").width(220),
+                pick_list(&SpreadMode::ALL[..], Some(state.spread), |sp| Message::Settings(Msg::Spread(sp))).style(ui::select).font(ui::look().font).text_size(14),
+            ]
+            .align_y(Alignment::Center),
+            checkbox(state.auto_webtoon)
+                .font(ui::look().font)
+                .label("Automatically switch to Webtoon for long-strip chapters")
+                .on_toggle(|on| Message::Settings(Msg::AutoWebtoon(on))),
+            checkbox(state.bg_match)
+                .font(ui::look().font)
+                .label("Match reader background to the page")
+                .on_toggle(|on| Message::Settings(Msg::BgMatch(on))),
             novel_window(),
         ]
         .spacing(10),

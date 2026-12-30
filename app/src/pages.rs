@@ -25,6 +25,9 @@ pub struct DecodedPage {
     pub slices: Vec<Slice>,
     pub width: u32,
     pub height: u32,
+    /// Dominant color along the page's left/right margins (`None` when the edges have no
+    /// uniform border, e.g. full-bleed color illustrations).
+    pub bg_color: Option<[u8; 3]>,
 }
 
 /// Cache key for one page of a chapter (shared by the reader and Downloads).
@@ -99,6 +102,7 @@ pub fn from_image(img: image::DynamicImage, max_width: u32) -> DecodedPage {
     };
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
+    let bg_color = sample_border_color(&rgba);
     let mut slices = Vec::new();
     let mut y = 0;
     while y < h {
@@ -107,7 +111,45 @@ pub fn from_image(img: image::DynamicImage, max_width: u32) -> DecodedPage {
         slices.push(Slice { handle: Handle::from_rgba(w, sh, part.into_raw()), width: w, height: sh });
         y += sh;
     }
-    DecodedPage { slices, width: w, height: h }
+    DecodedPage { slices, width: w, height: h, bg_color }
+}
+
+/// Samples the left and right edges of a page to find its dominant margin color.
+/// Returns `None` when the edges are too varied (no uniform margin).
+pub fn sample_border_color(rgba: &image::RgbaImage) -> Option<[u8; 3]> {
+    let (w, h) = rgba.dimensions();
+    if w < 2 || h < 2 {
+        return None;
+    }
+    let left_x = if w >= 4 { 1 } else { 0 };
+    let right_x = if w >= 4 { w - 2 } else { w - 1 };
+    let steps = h.min(48);
+    let mut buckets: std::collections::HashMap<(u8, u8, u8), (u32, u32, u32, u32)> = std::collections::HashMap::new();
+    let mut total = 0u32;
+    for s in 0..steps {
+        let y = (s * (h - 1)) / (steps - 1).max(1);
+        for x in [left_x, right_x] {
+            let p = rgba.get_pixel(x, y).0;
+            if p[3] < 128 {
+                continue;
+            }
+            let key = (p[0] >> 4, p[1] >> 4, p[2] >> 4);
+            let entry = buckets.entry(key).or_default();
+            entry.0 += 1;
+            entry.1 += p[0] as u32;
+            entry.2 += p[1] as u32;
+            entry.3 += p[2] as u32;
+            total += 1;
+        }
+    }
+    if total == 0 {
+        return None;
+    }
+    let (_, (count, sr, sg, sb)) = buckets.into_iter().max_by_key(|(_, v)| v.0)?;
+    if count * 100 < total * 35 {
+        return None;
+    }
+    Some([(sr / count) as u8, (sg / count) as u8, (sb / count) as u8])
 }
 
 /// Keep the page cache under `max_bytes`, deleting least-recently-read pages first.
@@ -190,5 +232,31 @@ mod tests {
         }
         trim_cache(dir.path(), 250);
         assert_eq!(files(dir.path()), vec!["mid", "new"]);
+    }
+
+    #[test]
+    fn sample_border_color_finds_dominant_margin_and_skips_noisy_edges() {
+        // White page with a dark panel bleeding onto 20% of the edge -> still picks white.
+        let mut white = image::RgbaImage::from_pixel(40, 100, image::Rgba([250, 248, 244, 255]));
+        for y in 0..20 {
+            white.put_pixel(1, y, image::Rgba([15, 15, 15, 255]));
+            white.put_pixel(38, y, image::Rgba([15, 15, 15, 255]));
+        }
+        assert_eq!(sample_border_color(&white), Some([250, 248, 244]));
+
+        // Black-margined night chapter -> picks black.
+        let dark = image::RgbaImage::from_pixel(40, 100, image::Rgba([12, 12, 14, 255]));
+        assert_eq!(sample_border_color(&dark), Some([12, 12, 14]));
+
+        // Rainbow full-bleed illustration -> no dominant margin -> None.
+        let mut noisy = image::RgbaImage::new(40, 48);
+        for y in 0..48 {
+            let r = ((y * 37) % 256) as u8;
+            let g = ((y * 83) % 256) as u8;
+            let b = ((y * 131) % 256) as u8;
+            noisy.put_pixel(1, y, image::Rgba([r, g, b, 255]));
+            noisy.put_pixel(38, y, image::Rgba([b, r, g, 255]));
+        }
+        assert_eq!(sample_border_color(&noisy), None);
     }
 }
