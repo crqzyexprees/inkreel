@@ -66,14 +66,24 @@ impl ProfileStore {
         self.set_setting("phone_dav_etag", "")
     }
 
-    /// Keeps the phone's upload as its last file (written whole, then put in place).
+    /// Keeps the phone's upload as its last file (written whole and to the disk, then put in
+    /// place, so a crash leaves the old one or the new one).
     pub fn phone_keep(&self, bytes: &[u8]) -> Result<()> {
+        use std::io::Write;
         let path = self.phone_path();
         let dir = path.parent().expect("a folder");
         std::fs::create_dir_all(dir)?;
-        let part = dir.join("backup.proto.part");
-        std::fs::write(&part, bytes)?;
-        std::fs::rename(&part, &path)?;
+        // A name of its own: two syncs of this Profile at once (leaving it while Sync now runs,
+        // say) don't write into one file.
+        let part = dir.join(format!("backup.proto.{}.part", random_text(8, LOWER_DIGITS)));
+        let written = std::fs::File::create(&part).and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        });
+        if let Err(e) = written.and_then(|()| std::fs::rename(&part, &path)) {
+            let _ = std::fs::remove_file(&part);
+            return Err(e.into());
+        }
         Ok(())
     }
 

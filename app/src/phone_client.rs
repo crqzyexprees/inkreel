@@ -54,7 +54,9 @@ impl Server {
             return Err("Enter the server's address, starting with http:// or https://".into());
         }
         let folder = store.setting("phone_dav_folder").map_err(|e| e.to_string())?.unwrap_or_else(|| DEFAULT_FOLDER.into());
+        // A redirect isn't followed: reqwest would turn the upload into a download.
         let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
             .build()
@@ -85,6 +87,10 @@ impl Server {
         let rsp = with(rq).send().map_err(|e| format!("Couldn't reach the server: {}", e.without_url()))?;
         if matches!(rsp.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
             return Err("The server didn't accept the username or password".into());
+        }
+        if rsp.status().is_redirection() && rsp.status() != StatusCode::NOT_MODIFIED {
+            let to = rsp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()).unwrap_or("somewhere else").to_owned();
+            return Err(format!("The server sends Inkreel to another address ({to}): check the address in Settings (https:// rather than http://?)"));
         }
         Ok(rsp)
     }
@@ -549,6 +555,29 @@ mod tests {
         let st = store.sync_state().unwrap();
         let (_, r) = st.regs.iter().find(|(k, _)| k.ends_with("/manga/1/ch/1")).expect("the bookmark noted");
         assert!((before..=after).contains(&r.stamp.time), "{before} {} {after}", r.stamp.time);
+    }
+
+    #[test]
+    fn a_redirect_isnt_followed() {
+        use std::io::{Read, Write};
+        let dav = Dav::start();
+        let (_d, store) = profile(&dav);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(0));
+        let count = seen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { break };
+                let _ = c.read(&mut [0; 4096]);
+                *count.lock().unwrap() += 1;
+                let _ = write!(c, "HTTP/1.1 301 Moved Permanently\r\nLocation: http://{addr}/elsewhere/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        store.set_setting("phone_dav_url", &format!("http://{addr}/dav")).unwrap();
+        let e = sync_with_server(&store, wall()).unwrap_err();
+        assert!(e.contains("another address"), "{e}");
+        assert_eq!(*seen.lock().unwrap(), 1, "not followed");
     }
 
     #[test]
