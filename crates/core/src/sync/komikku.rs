@@ -87,10 +87,44 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
         put(manga_key(source, url), fav_at, Some(manga_value(m.is_favorite(), &ride)), !fav_changed);
         for c in &m.chapters {
             let Some(curl) = c.url.as_deref() else { continue };
-            let h = m.history.iter().find(|h| h.url.as_deref() == Some(curl));
-            let (last, dur) = h.map_or((0, 0), |h| (h.last_read.unwrap_or(0), h.read_duration));
+            let place = |m: &tachibk::BackupManga, c: &tachibk::BackupChapter| -> [i64; 5] {
+                let h = m.history.iter().find(|h| h.url.as_deref() == Some(curl));
+                let (last, dur) = h.map_or((0, 0), |h| (h.last_read.unwrap_or(0), h.read_duration));
+                [c.read as i64, c.bookmark as i64, c.last_page_read, last, dur]
+            };
+            let mut cmp = place(m, c);
+            let last = cmp[3];
+            // A field as the phone had it in its last file wasn't changed there: this Profile's
+            // value stands (Komikku keeps a bookmark either side has and the later reading
+            // time, so its copy of one taken off or removed from History here isn't news).
+            // And when every field the phone changed was as this Profile has it, the phone changed
+            // it after seeing this Profile's value: its change is the later one, whatever its
+            // clock (Komikku keeps a chapter's time in seconds).
+            let key = chapter_key(source, url, curl);
+            let mut after_ours = false;
+            if let Some(b) = was
+                && let Some(bc) = b.chapters.iter().find(|bc| bc.url.as_deref() == Some(curl))
+                && let Some(ours) = held.regs.get(&key).and_then(|r| r.value.as_deref()).and_then(cmp_of)
+            {
+                let before = place(b, bc);
+                let (mut changed, mut clash) = (false, false);
+                for i in 0..5 {
+                    let o = num(&ours, i);
+                    if cmp[i] == before[i] {
+                        cmp[i] = o;
+                    } else {
+                        changed = true;
+                        clash |= o != before[i] && o != cmp[i];
+                    }
+                }
+                after_ours = changed && !clash;
+            }
+            let mut stamp = at((c.last_modified_at.saturating_mul(1000)).max(last));
+            if let Some(h) = held.regs.get(&key).filter(|_| after_ours) {
+                stamp.time = stamp.time.max(h.stamp.time.saturating_add(1));
+            }
             let v = chapter_value(
-                [c.read as i64, c.bookmark as i64, c.last_page_read, last, dur],
+                cmp,
                 c.name.as_deref().unwrap_or(curl),
                 c.scanlator.as_deref(),
                 c.chapter_number as f64,
@@ -100,7 +134,7 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
             let unchanged = was.is_some_and(|b| {
                 b.chapters.iter().any(|bc| bc.url.as_deref() == Some(curl) && bc.version >= c.version) && last_read(b, curl) >= last
             });
-            put(chapter_key(source, url, curl), at((c.last_modified_at.saturating_mul(1000)).max(last)), Some(v), unchanged);
+            put(key, stamp, Some(v), unchanged);
         }
         let had = was.map(|b| member_names(b, &base_names)).unwrap_or_default();
         let has = member_names(m, &file_names);
@@ -162,8 +196,14 @@ fn history_entry(url: &str, last: i64, dur: i64) -> tachibk::BackupHistory {
 
 /// What `file` must be told so that Komikku's merge ends at `merged` (this Profile's state once
 /// it has taken the phone's changes), as edits to the phone's own file. Only what differs is
-/// edited, with Komikku's `version` and `favoriteModifiedAt` set so its merge takes it. A
-/// category removed here isn't sent: Komikku's sync never removes one.
+/// edited, with Komikku's `version` and `favoriteModifiedAt` set so its merge takes it.
+///
+/// What Komikku's restore won't take isn't sent, so the file doesn't differ from this Profile
+/// at every sync (and the phone's copy isn't then taken for a change made there): a category
+/// removed here (its sync never removes one), a manga's last category taken away (an empty
+/// list is ignored), a bookmark taken off (it keeps a bookmark either side has), a reading
+/// time made earlier or removed from History (it keeps the later one). Those stay as they are
+/// on the phone. Nor is a chapter the phone dropped put back, unless it was changed here.
 pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachibk::raw::FileEdits {
     use tachibk::raw::{ChapterPatch, FileEdits, MangaPatch};
     let phone_ms = |t: u64| (t as i128 - offset as i128).clamp(0, i64::MAX as i128) as i64;
@@ -212,7 +252,7 @@ pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachib
             file_chapters.insert(curl);
             let Some(reg) = merged.regs.get(&chapter_key(source, url, curl)) else { continue };
             let Some(cmp) = reg.value.as_deref().and_then(cmp_of) else { continue };
-            let (read, bookmark, page) = (num(&cmp, 0) != 0, num(&cmp, 1) != 0, num(&cmp, 2));
+            let (read, bookmark, page) = (num(&cmp, 0) != 0, num(&cmp, 1) != 0 || c.bookmark, num(&cmp, 2));
             if (read, bookmark, page) != (c.read, c.bookmark, c.last_page_read) {
                 let last_modified_at = phone_ms(reg.stamp.time) / 1000;
                 e.chapters.push(ChapterPatch { manga: mi, chapter: ci, read, bookmark, last_page_read: page, last_modified_at, version: c.version + 1 });
@@ -229,13 +269,18 @@ pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachib
         let mut history = file_history.clone();
         for (curl, reg) in under(merged, chapter_key(source, url, "")) {
             let Some((cmp, ride)) = reg.value.as_deref().and_then(parts) else { continue };
-            let (last, dur) = (num(&cmp, 3), num(&cmp, 4));
-            if last != 0 || dur != 0 {
-                history.insert(curl.to_owned(), (last, dur));
-            } else {
+            // Only chapters read, bookmarked or marked on some computer go to the phone (its
+            // Source gives it the rest); one from the phone that it no longer has, it dropped.
+            let add = !file_chapters.contains(curl) && reg.stamp.dev != KOMIKKU_DEV && (0..5).any(|i| num(&cmp, i) != 0);
+            if !file_chapters.contains(curl) && !add {
+                continue;
+            }
+            let h = history.entry(curl.to_owned()).or_insert((0, 0));
+            *h = (h.0.max(num(&cmp, 3)), h.1.max(num(&cmp, 4)));
+            if *h == (0, 0) {
                 history.remove(curl);
             }
-            if !file_chapters.contains(curl) {
+            if add {
                 e.add_chapters.push((mi, chapter_from(curl, &cmp, &ride, phone_ms(reg.stamp.time))));
             }
         }
@@ -250,7 +295,8 @@ pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachib
         let favorite = fav.as_ref().map_or(m.is_favorite(), |(c, _)| num(c, 0) != 0);
         let file_members: BTreeSet<String> = m.categories.iter().filter_map(|o| Some(file_names.get(o)?.to_string())).collect();
         let (names, member_at) = members(source, url);
-        if favorite != m.is_favorite() || names != file_members {
+        let move_to = (!names.is_empty() && names != file_members).then(|| order_of(&names));
+        if favorite != m.is_favorite() || move_to.is_some() {
             // Komikku keeps it in seconds; one past the phone's so its merge takes this.
             let at = phone_ms(mreg.map_or(0, |r| r.stamp.time).max(member_at));
             patch.favorite = Some(favorite);
@@ -258,7 +304,7 @@ pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachib
             if favorite && !m.is_favorite() {
                 patch.date_added = Some(fav.as_ref().map(|(_, r)| num(r, 7)).filter(|&d| d > 0).unwrap_or(at));
             }
-            patch.categories = Some(order_of(&names));
+            patch.categories = move_to;
         }
         if patch != (MangaPatch { manga: mi, ..Default::default() }) {
             e.manga.push(patch);
@@ -660,7 +706,7 @@ mod file_edits_tests {
         let e = file_edits(&file, &merged, OFFSET);
         assert_eq!(
             e.manga,
-            vec![MangaPatch { manga: 0, favorite: Some(false), favorite_modified_at: Some(3_000), date_added: None, categories: Some(vec![]), version: None, history: None }]
+            vec![MangaPatch { manga: 0, favorite: Some(false), favorite_modified_at: Some(3_000), date_added: None, categories: None, version: None, history: None }]
         );
     }
 
@@ -723,6 +769,45 @@ mod file_edits_tests {
         let e = file_edits(&file, &merged, OFFSET);
         assert_eq!(e.add_categories, vec![BackupCategory { name: Some("Later".into()), order: 4, hidden: true, ..Default::default() }]);
         assert_eq!((e.manga[0].categories.clone(), e.manga[0].favorite), (Some(vec![3, 4]), Some(true)));
+    }
+
+    #[test]
+    fn a_mangas_last_category_taken_away_isnt_sent() {
+        let file = phone();
+        let mut merged = same_as(&file);
+        put(&mut merged, member_key(42, "/m/1", "Reading"), 2_000_005, None);
+        assert!(file_edits(&file, &merged, OFFSET).is_empty());
+    }
+
+    #[test]
+    fn a_bookmark_taken_off_isnt_sent() {
+        let mut file = phone();
+        file.manga[0].chapters[0].bookmark = true;
+        let mut merged = same_as(&file);
+        put(&mut merged, chapter_key(42, "/m/1", "/m/1/c/1"), 2_000_005, Some(place(3, 0, 0)));
+        assert!(file_edits(&file, &merged, OFFSET).is_empty());
+        put(&mut merged, chapter_key(42, "/m/1", "/m/1/c/1"), 2_000_005, Some(place(5, 0, 0)));
+        assert!(file_edits(&file, &merged, OFFSET).chapters[0].bookmark, "kept with a new place");
+    }
+
+    #[test]
+    fn a_reading_time_is_never_made_earlier() {
+        let mut file = phone();
+        file.manga[0].history = vec![BackupHistory { url: Some("/m/1/c/1".into()), last_read: Some(900_000), read_duration: 60 }];
+        let mut merged = same_as(&file);
+        put(&mut merged, chapter_key(42, "/m/1", "/m/1/c/1"), 2_000_005, Some(place(3, 0, 60)));
+        assert!(file_edits(&file, &merged, OFFSET).is_empty(), "removed from History here");
+    }
+
+    #[test]
+    fn a_chapter_the_phone_dropped_isnt_added_back() {
+        let file = phone();
+        let mut merged = same_as(&file);
+        let key = chapter_key(42, "/m/1", "/m/1/c/2");
+        merged.regs.insert(key.clone(), Reg { stamp: Stamp { time: 2_000_005, dev: KOMIKKU_DEV }, value: Some(chapter_value([1, 0, 0, 7, 9], "Two", None, 2.0, 0, 1)) });
+        assert!(file_edits(&file, &merged, OFFSET).is_empty(), "not its history either");
+        put(&mut merged, key, 2_000_005, Some(chapter_value([0, 0, 0, 0, 0], "Two", None, 2.0, 0, 1)));
+        assert!(file_edits(&file, &merged, OFFSET).is_empty(), "nothing done to it here");
     }
 
     /// Komikku's sync never removes a category: a removal here isn't sent.
@@ -1011,20 +1096,124 @@ mod bridge_tests {
         assert!(!in_library_here(&b.store, 1));
     }
 
+    fn last_read_here(store: &ProfileStore, n: i64, c: i64) -> i64 {
+        store
+            .db
+            .query_row(
+                "SELECT COALESCE(MAX(h.last_read), 0) FROM history h JOIN manga m ON m.id = h.manga_id WHERE m.url = ?1 AND h.chapter_url = ?2",
+                [format!("/manga/{n}"), format!("/manga/{n}/ch/{c}")],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
     /// Komikku keeps a bookmark either side has: one removed here stays on the phone, but the
-    /// phone's copy isn't a change made there, so it stays removed here.
+    /// phone's copy isn't a change made there, so it stays removed here, and the two settle.
     #[test]
     fn bookmark_removed_here_stays_removed_here() {
         let mut b = paired();
         b.phone.bookmark(42, "/manga/1", "/manga/1/ch/0", true);
-        b.round();
+        b.settle(4);
         let ch = chapter_here(&b.store, 1, 0);
         assert!(ch.bookmark);
         b.store.set_bookmark(ch.id, false).unwrap();
-        for _ in 0..3 {
-            b.round();
-        }
+        b.settle(6);
         assert!(!chapter_here(&b.store, 1, 0).bookmark);
+        // Reading that chapter on the phone doesn't put the bookmark back.
+        b.phone.read(42, "/manga/1", "/manga/1/ch/0", 5, false);
+        b.settle(6);
+        let ch = chapter_here(&b.store, 1, 0);
+        assert_eq!((ch.bookmark, ch.last_page_read), (false, 5));
+        // Taking it off and putting it back on the phone does.
+        b.phone.bookmark(42, "/manga/1", "/manga/1/ch/0", false);
+        b.settle(6);
+        b.phone.bookmark(42, "/manga/1", "/manga/1/ch/0", true);
+        b.settle(6);
+        assert!(chapter_here(&b.store, 1, 0).bookmark);
+    }
+
+    /// Komikku ignores an empty category list: a manga taken out of its only category here
+    /// stays out here (the phone keeps it in), and the two settle.
+    #[test]
+    fn only_category_removed_here_stays_removed_here() {
+        let mut b = paired();
+        b.phone.set_categories(42, "/manga/1", &["Reading"]);
+        b.settle(4);
+        assert_eq!(categories_here(&b.store, 1), ["Reading"]);
+        let m = b.store.find_manga(42, "/manga/1").unwrap().unwrap();
+        b.store.set_manga_categories(m, &[]).unwrap();
+        b.settle(6);
+        assert!(categories_here(&b.store, 1).is_empty());
+        b.phone.read(42, "/manga/1", "/manga/1/ch/0", 2, false);
+        b.settle(6);
+        assert!(categories_here(&b.store, 1).is_empty(), "reading on the phone isn't putting it back");
+        // Moving it on the phone is a change made there.
+        b.phone.set_categories(42, "/manga/1", &["Later"]);
+        b.settle(6);
+        assert_eq!(categories_here(&b.store, 1), ["Later"]);
+    }
+
+    #[test]
+    fn category_deleted_here_settles() {
+        let mut b = paired();
+        b.phone.set_categories(42, "/manga/1", &["Reading"]);
+        b.settle(4);
+        let id = b.store.categories().unwrap().into_iter().find(|c| c.name == "Reading").unwrap().id;
+        b.store.delete_category(id).unwrap();
+        b.settle(6);
+        assert!(categories_here(&b.store, 1).is_empty());
+        assert!(!b.store.categories().unwrap().iter().any(|c| c.name == "Reading"));
+    }
+
+    /// Komikku keeps the later of two reading times: one removed from History here stays on
+    /// the phone, and stays removed here until the chapter is read again.
+    #[test]
+    fn removed_from_history_here_stays_removed_here() {
+        let mut b = paired();
+        b.phone.read(42, "/manga/1", "/manga/1/ch/1", 4, false);
+        b.settle(4);
+        assert!(last_read_here(&b.store, 1, 1) > 0);
+        let m = b.store.find_manga(42, "/manga/1").unwrap().unwrap();
+        b.store.remove_from_history(m).unwrap();
+        b.settle(6);
+        assert_eq!(last_read_here(&b.store, 1, 1), 0);
+        b.phone.bookmark(42, "/manga/1", "/manga/1/ch/1", true);
+        b.settle(6);
+        assert!(chapter_here(&b.store, 1, 1).bookmark);
+        assert_eq!(last_read_here(&b.store, 1, 1), 0, "a bookmark isn't a reading");
+        b.phone.read(42, "/manga/1", "/manga/1/ch/1", 6, false);
+        b.settle(6);
+        assert!(last_read_here(&b.store, 1, 1) > 0, "reading it again is");
+    }
+
+    /// Komikku's merge brings back a chapter the phone deleted from the server's copy (with any
+    /// server), but its upload after a 304 is its own copy: a chapter missing there that came
+    /// from the phone isn't put back by Inkreel.
+    #[test]
+    fn chapter_missing_from_the_phones_upload_isnt_put_back() {
+        let b = paired();
+        let mut up = b.phone.backup();
+        up.manga[0].chapters.retain(|c| c.url.as_deref() != Some("/manga/1/ch/2"));
+        let (r, out) = bridge(&b.store, &up.encode_to_vec(), b.base.as_deref(), wall()).unwrap();
+        assert_eq!(r.told, 0, "{r:?}");
+        let out = Backup::decode_bytes(&out).unwrap();
+        assert!(!out.manga[0].chapters.iter().any(|c| c.url.as_deref() == Some("/manga/1/ch/2")));
+    }
+
+    /// A change made here while the two were apart, noted when it was made: the phone's later
+    /// reading of the same chapter wins over it (the app notes changes early for this).
+    #[test]
+    fn a_change_noted_here_early_loses_to_a_later_reading_on_the_phone() {
+        let mut b = paired();
+        b.phone.read(42, "/manga/1", "/manga/1/ch/0", 4, false);
+        b.settle(4);
+        let ch = chapter_here(&b.store, 1, 0);
+        b.store.set_chapters_read(&[ch.id], true).unwrap();
+        b.store.sync_capture(wall()).unwrap();
+        b.tick();
+        b.phone.read(42, "/manga/1", "/manga/1/ch/0", 8, false);
+        b.settle(6);
+        assert_eq!(chapter_here(&b.store, 1, 0).last_page_read, 8);
     }
 
     #[test]
