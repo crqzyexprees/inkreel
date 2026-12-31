@@ -13,6 +13,7 @@
 pub mod backup;
 pub mod chapter_view;
 pub mod edit;
+pub mod feed;
 pub mod library;
 pub mod local;
 pub mod migrate;
