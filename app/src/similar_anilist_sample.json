@@ -1,0 +1,10 @@
+{"data":{"Media":{"id":30013,"isAdult":false,"siteUrl":"https://anilist.co/manga/30013","title":{"romaji":"ONE PIECE","english":"One Piece","native":"ONE PIECE"},"recommendations":{"nodes":[
+{"rating":704,"mediaRecommendation":{"id":30026,"isAdult":false,"format":"MANGA","siteUrl":"https://anilist.co/manga/30026","title":{"romaji":"HUNTER×HUNTER","english":"Hunter x Hunter","native":"HUNTER×HUNTER"},"coverImage":{"large":"https://s4.anilist.co/file/anilistcdn/media/manga/cover/medium/bx30026-uCvXMudMzmwI.jpg"}}},
+{"rating":400,"mediaRecommendation":null},
+{"rating":354,"mediaRecommendation":{"id":30042,"isAdult":false,"format":"MANGA","siteUrl":"https://anilist.co/manga/30042","title":{"romaji":"Dragon Ball","english":"Dragon Ball","native":"ドラゴンボール"},"coverImage":{"large":"https://s4.anilist.co/file/anilistcdn/media/manga/cover/medium/bx30042-4SetGiEbGc9x.jpg"}}},
+{"rating":300,"mediaRecommendation":{"id":30013,"isAdult":false,"format":"MANGA","siteUrl":"https://anilist.co/manga/30013","title":{"romaji":"ONE PIECE","english":"One Piece","native":"ONE PIECE"},"coverImage":{"large":"https://example.invalid/self.jpg"}}},
+{"rating":120,"mediaRecommendation":{"id":99001,"isAdult":true,"format":"MANGA","siteUrl":"https://anilist.co/manga/99001","title":{"romaji":"Otona Dake","english":"Adults Only","native":null},"coverImage":{"large":"https://example.invalid/adult.jpg"}}},
+{"rating":90,"mediaRecommendation":{"id":30026,"isAdult":false,"format":"MANGA","siteUrl":"https://anilist.co/manga/30026","title":{"romaji":"HUNTER×HUNTER","english":"Hunter x Hunter","native":"HUNTER×HUNTER"},"coverImage":{"large":"https://example.invalid/repeat.jpg"}}},
+{"rating":50,"mediaRecommendation":{"id":30031,"isAdult":false,"format":"MANGA","siteUrl":"https://anilist.co/manga/30031","title":{"romaji":"FAIRY TAIL","english":null,"native":"FAIRY TAIL"},"coverImage":{"large":null}}},
+{"rating":0,"mediaRecommendation":{"id":30011,"isAdult":false,"format":"MANGA","siteUrl":"https://anilist.co/manga/30011","title":{"romaji":"NARUTO","english":"Naruto","native":"NARUTO -ナルト-"},"coverImage":{"large":"https://example.invalid/unrated.jpg"}}}
+]}}}}

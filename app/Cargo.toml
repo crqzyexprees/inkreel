@@ -11,6 +11,7 @@ inkreel-runner.workspace = true
 tachibk.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 iced = { version = "0.14", features = ["image", "tokio", "advanced"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "avif-native"] }
