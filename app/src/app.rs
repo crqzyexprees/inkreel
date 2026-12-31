@@ -251,6 +251,7 @@ pub enum Message {
     Reader(reader::Msg),
     Browse(browse::Msg),
     Feed(crate::screens::feed::Msg),
+    Similar(crate::similar::Msg),
     Extensions(extensions::Msg),
     Settings(settings::Msg),
     Local(local::Msg),
@@ -303,6 +304,7 @@ impl Message {
             Message::Reader(_) => "Reader",
             Message::Browse(_) => "Browse",
             Message::Feed(_) => "Feed",
+            Message::Similar(_) => "Similar",
             Message::Extensions(_) => "Extensions",
             Message::Settings(_) => "Settings",
             Message::Local(_) => "Local",
@@ -886,6 +888,7 @@ impl App {
             Message::Reader(msg) => self.update_reader(msg),
             Message::Browse(msg) => self.update_browse(msg),
             Message::Feed(msg) => self.update_feed(msg),
+            Message::Similar(msg) => self.update_similar(msg),
             Message::Migrate(msg) => self.update_migrate(msg),
             Message::SourceSettings(msg) => self.update_source_settings(msg),
             Message::Found(generation, source, result) => {
@@ -1000,6 +1003,7 @@ impl App {
             Screen::Downloads(_) => self.update_downloads(crate::downloads::Msg::Back),
             Screen::Reader(_) => self.update_reader(reader::Msg::Back),
             Screen::UpdateFailures(_) => self.update_failures(crate::screens::update_failures::Msg::Back),
+            Screen::Browse(b) if b.global_back.is_some() => self.update_browse(browse::Msg::CloseGlobal),
             _ => Task::none(),
         }
     }
@@ -1181,6 +1185,8 @@ impl App {
                         .or_else(|| b.global.as_ref()?.manga(rid))
                         .or_else(|| s.feed.manga(rid)),
                     Screen::Migrate(m) => m.search.manga(rid),
+                    // "Similar titles" on a manga's page.
+                    Screen::Manga(m) => m.similar.manga(rid),
                     _ => None,
                 };
                 let Some(m) = found else { return Task::none() };
@@ -1541,7 +1547,14 @@ impl Session {
     pub fn keep_tab_states(&mut self, left: Screen) {
         match tab_under(left) {
             Some(Screen::Library(st)) => self.library_view = Some(st),
-            Some(Screen::Browse(st)) => self.browse_view = Some(st),
+            // A Search all run from a manga's page goes with that page: Browse as the person
+            // left it is what's kept.
+            Some(Screen::Browse(mut st)) => {
+                self.browse_view = Some(match st.global_back.take() {
+                    Some(back) => *back.browse,
+                    None => st,
+                })
+            }
             _ => {}
         }
     }

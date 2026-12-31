@@ -49,6 +49,17 @@ pub struct State {
     pub pending_saved: Option<i64>,
     /// The Source list shows the Feed page instead (its rows are on the `Session`).
     pub show_feed: bool,
+    /// This is a Search all run from a manga's page: where its Back goes.
+    pub global_back: Option<GlobalBack>,
+}
+
+/// A Search all opened from a manga's page (a suggested title, or an author's name).
+pub struct GlobalBack {
+    /// The manga's title, for "← Back to …".
+    pub title: String,
+    pub page: Box<Screen>,
+    /// Browse as the person left it, put back when the search is closed.
+    pub browse: Box<State>,
 }
 
 /// A question shown under the saved searches.
@@ -85,6 +96,7 @@ impl Default for State {
             saved_note: None,
             pending_saved: None,
             show_feed: false,
+            global_back: None,
         }
     }
 }
@@ -364,7 +376,42 @@ pub fn source_icon<'a>(s: &'a Session, url: &str, name: &str, size: f32) -> Elem
 }
 
 impl App {
+    /// Search every Source for `query` from a manga's page, with a way back to it. Browse as
+    /// the person left it is kept aside and put back when the search is closed.
+    pub fn search_all_from(&mut self, query: String) -> Task<Message> {
+        let query = query.trim().to_owned();
+        let (Screen::Manga(m), Some(s)) = (&self.screen, &mut self.session) else { return Task::none() };
+        if query.is_empty() {
+            return Task::none();
+        }
+        let title = m.entry.title.clone();
+        let kept = Box::new(s.browse_view.take().unwrap_or_default());
+        let page = Box::new(std::mem::replace(&mut self.screen, Screen::Library(Default::default())));
+        let mut state = State { global_query: query.clone(), global_back: Some(GlobalBack { title, page, browse: kept }), ..State::default() };
+        let task = state.global.get_or_insert_with(Default::default).start(s, &query, None);
+        self.screen = Screen::Browse(state);
+        task
+    }
+
+    /// Close a Search all that came from a manga's page: back to that page, Browse as it was.
+    fn close_search_all_from(&mut self) -> Task<Message> {
+        let Screen::Browse(state) = &mut self.screen else { return Task::none() };
+        let Some(back) = state.global_back.take() else { return Task::none() };
+        if let Some(s) = &mut self.session {
+            s.browse_view = Some(*back.browse);
+            s.reload_library();
+        }
+        self.screen = *back.page;
+        if let (Screen::Manga(m), Some(s)) = (&mut self.screen, &self.session) {
+            m.reload(&s.store);
+        }
+        Task::none()
+    }
+
     pub fn update_browse(&mut self, msg: Msg) -> Task<Message> {
+        if matches!(msg, Msg::CloseGlobal) && matches!(&self.screen, Screen::Browse(b) if b.global_back.is_some()) {
+            return self.close_search_all_from();
+        }
         if let (Msg::Settings(id), Some(s)) = (&msg, &self.session) {
             // Every language of this Source, so the settings screen can switch between them.
             let name = s.sources.iter().find(|x| x.id == *id).map(|x| x.name.to_lowercase()).unwrap_or_default();
@@ -820,7 +867,12 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
                     ui::text(format!("Results for “{}”", g.query)).size(18),
                     ui::muted(if waiting > 0 { format!("{found} Sources with matches · {waiting} still searching") } else { format!("{found} of {} Sources have matches", g.rows.len()) }),
                     space().width(Length::Fill),
-                    button(ui::text("× Back to Sources")).on_press(Message::Browse(Msg::CloseGlobal)).style(ui::ghost),
+                    button(ui::text(match &state.global_back {
+                        Some(b) => format!("← Back to {}", short_title(&b.title)),
+                        None => "× Back to Sources".to_owned(),
+                    }))
+                    .on_press(Message::Browse(Msg::CloseGlobal))
+                    .style(ui::ghost),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
@@ -862,6 +914,14 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         scrollable(container(below).padding([0, 20])).height(Length::Fill),
     ]
     .into()
+}
+
+/// A title short enough for a button.
+fn short_title(title: &str) -> String {
+    match title.char_indices().nth(40) {
+        Some((i, _)) => format!("{}…", title[..i].trim_end()),
+        None => title.to_owned(),
+    }
 }
 
 /// The search results tab: the saved search last run, else what was searched.

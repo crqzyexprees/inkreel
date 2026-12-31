@@ -30,7 +30,7 @@ Readers also liked · from AniList's "Chainsaw Man"
 [cover][cover][cover][cover] …
 ```
 
-- **Where**: on a manga's page, under the description and above the chapters, a header "Similar titles ▸". Clicking it opens the section and loads both rows. Closed again, it keeps what it loaded while the page is open. Not shown for Local Library items. (Our call: collapsed by default; see Settings.)
+- **Where**: on a manga's page, under the buttons and reading progress and above the tags and description (moved up while building: under a long description it was a screen or two down), a header "Similar titles ▸". Clicking it opens the section and loads both rows. Closed again, it keeps what it loaded while the page is open. Not shown for Local Library items. (Our call: collapsed by default; see Settings.)
 - **On this Source** (A):
   - Searches the manga's own Source: once for the whole title, then once for each of up to 4 keywords. Keywords as Komikku makes them (punctuation to spaces, split on spaces, lowercased, numbers dropped, at least 2 characters), minus a short list of filler words (the, of, and, to, in, a, an, no, wa, ni, ga, wo, de, na), longest first. Komikku searches every keyword; 5 searches at most is our call, to spare the Source.
   - The Source's title is used (not an Edit info title), first page only, 3 searches at a time, 40 s each.

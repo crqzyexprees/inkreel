@@ -4,8 +4,19 @@
 //! Nothing here is stored. Nothing is asked for until the section is opened (or the person
 //! chose automatic loading), and nothing goes to AniList when its switch is off.
 
-use inkreel_runner::RunnerManga;
+use iced::{
+    Alignment, Element, Length, Task,
+    widget::{button, column, container, row, scrollable, sensor, space},
+};
+use inkreel_core::{LibraryEntry, ProfileStore};
+use inkreel_runner::{Listing, RunnerManga};
 use serde::Deserialize;
+
+use crate::{
+    app::{App, CoverKey, Message, Screen, Session, icon_key},
+    screens::library::cover_view,
+    ui,
+};
 
 /// Searches by keyword on top of the whole-title one. Komikku searches every keyword; this
 /// spares the Source.
@@ -264,6 +275,343 @@ pub async fn anilist(title: String, show_adult: bool) -> Result<AniList, AniList
     }
 }
 
+// ---- The section on a manga's page -------------------------------------------------------
+
+/// Profile setting: "1" loads the section when a manga's page opens (default: when it's opened).
+pub const AUTO_KEY: &str = "similar_auto";
+/// Profile setting: "0" never asks AniList, and its row isn't shown.
+pub const ANILIST_KEY: &str = "similar_anilist";
+
+/// Same-Source searches running at once, and how long each may take.
+const AT_ONCE: usize = 3;
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(40);
+
+pub fn auto_load(store: &ProfileStore) -> bool {
+    store.setting(AUTO_KEY).ok().flatten().as_deref() == Some("1")
+}
+
+pub fn anilist_on(store: &ProfileStore) -> bool {
+    store.setting(ANILIST_KEY).ok().flatten().as_deref() != Some("0")
+}
+
+/// Tickets are never reused, so an answer for a page left behind can't be taken by another.
+static TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub enum Row<T> {
+    Idle,
+    Loading,
+    Done(T),
+    /// What went wrong, and whether asking again could help.
+    Failed(String, bool),
+}
+
+pub struct Section {
+    pub open: bool,
+    /// The request the rows are waiting for (0: none).
+    pub ticket: u64,
+    pub source: Row<Vec<RunnerManga>>,
+    /// `None`: AniList is switched off.
+    pub anilist: Option<Row<AniList>>,
+}
+
+impl Default for Section {
+    fn default() -> Self {
+        Self { open: false, ticket: 0, source: Row::Idle, anilist: None }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    /// Open the section (loading it the first time) or close it.
+    Toggle,
+    Refresh,
+    RetrySource,
+    RetryAniList,
+    /// The manga's id and the request's ticket, then the answer.
+    Source(i64, u64, Result<Vec<RunnerManga>, String>),
+    AniList(i64, u64, Result<AniList, AniListError>),
+    /// A cover in "On this Source" (the runner's manga id).
+    Open(i64),
+    /// Search every Source for a title or a name.
+    Find(String),
+}
+
+impl Section {
+    pub fn take_source(&mut self, ticket: u64, result: Result<Vec<RunnerManga>, String>) {
+        if ticket != self.ticket || ticket == 0 || !matches!(self.source, Row::Loading) {
+            return;
+        }
+        self.source = match result {
+            Ok(list) => Row::Done(list),
+            Err(e) => Row::Failed(e, true),
+        };
+    }
+
+    pub fn take_anilist(&mut self, ticket: u64, result: Result<AniList, AniListError>) {
+        if ticket != self.ticket || ticket == 0 || !matches!(self.anilist, Some(Row::Loading)) {
+            return;
+        }
+        self.anilist = Some(match result {
+            Ok(a) => Row::Done(a),
+            Err(e) => Row::Failed(e.to_string(), e.can_retry()),
+        });
+    }
+
+    pub fn manga(&self, runner_id: i64) -> Option<&RunnerManga> {
+        match &self.source {
+            Row::Done(list) => list.iter().find(|m| m.id == runner_id),
+            _ => None,
+        }
+    }
+
+    /// Whether an answer is still on its way.
+    pub fn waiting(&self) -> bool {
+        matches!(self.source, Row::Loading) || matches!(self.anilist, Some(Row::Loading))
+    }
+
+    /// Mark the rows as asked for under a new ticket. `source`/`anilist`: which to ask.
+    fn begin(&mut self, source: bool, anilist: Option<bool>) -> u64 {
+        if self.ticket == 0 || !self.waiting() {
+            self.ticket = TICKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if source {
+            self.source = Row::Loading;
+        }
+        match anilist {
+            Some(true) => self.anilist = Some(Row::Loading),
+            Some(false) => {}
+            None => self.anilist = None,
+        }
+        self.ticket
+    }
+}
+
+/// Search the manga's own Source for its title and keywords, a few at a time.
+fn ask_source(s: &Session, entry: &LibraryEntry, ticket: u64) -> Task<Message> {
+    let (runner, source, id, own_url) = (s.runner.clone(), entry.source, entry.id, entry.url.clone());
+    let queries = queries(&entry.source_title);
+    Task::perform(
+        async move {
+            let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
+            let mut set = tokio::task::JoinSet::new();
+            for (i, q) in queries.into_iter().enumerate() {
+                let (runner, gate) = (runner.clone(), gate.clone());
+                set.spawn(async move {
+                    let found: Result<Vec<RunnerManga>, String> = async {
+                        let _permit = gate.acquire().await.map_err(|e| e.to_string())?;
+                        let c = runner.client().await?;
+                        let page = tokio::time::timeout(TIMEOUT, c.browse(source, Listing::Search, 1, Some(&q)))
+                            .await
+                            .map_err(|_| "took too long".to_owned())?
+                            .map_err(|e| e.to_string())?;
+                        Ok(page.mangas)
+                    }
+                    .await;
+                    (i, found)
+                });
+            }
+            let mut found: Vec<Vec<RunnerManga>> = Vec::new();
+            let (mut worked, mut error) = (false, None);
+            while let Some(done) = set.join_next().await {
+                let Ok((i, result)) = done else { continue };
+                match result {
+                    Ok(list) => {
+                        worked = true;
+                        if found.len() <= i {
+                            found.resize_with(i + 1, Vec::new);
+                        }
+                        found[i] = list;
+                    }
+                    Err(e) => error = Some(e),
+                }
+            }
+            // One search that failed doesn't spoil the others'.
+            match (worked, error) {
+                (false, Some(e)) => Err(e),
+                _ => Ok(rank(found, &own_url)),
+            }
+        },
+        move |r| Message::Similar(Msg::Source(id, ticket, r)),
+    )
+}
+
+fn ask_anilist(s: &Session, entry: &LibraryEntry, ticket: u64) -> Task<Message> {
+    let (id, title, adult) = (entry.id, entry.source_title.clone(), s.show_nsfw);
+    Task::perform(anilist(title, adult), move |r| Message::Similar(Msg::AniList(id, ticket, r)))
+}
+
+/// Ask for the rows named (`source`, `anilist`), or say why a row can't be asked for.
+fn ask(section: &mut Section, s: &Session, entry: &LibraryEntry, source: bool, anilist: bool) -> Task<Message> {
+    let anilist_wanted = anilist_on(&s.store);
+    let ticket = section.begin(source, if anilist_wanted { Some(anilist) } else { None });
+    let mut tasks = Vec::new();
+    if source {
+        if !s.sources_loaded {
+            section.source = Row::Failed("Sources are still starting.".to_owned(), true);
+        } else if !s.sources.iter().any(|x| x.id == entry.source) {
+            section.source = Row::Failed("Its Extension isn't installed.".to_owned(), false);
+        } else {
+            tasks.push(ask_source(s, entry, ticket));
+        }
+    }
+    if anilist && anilist_wanted {
+        tasks.push(ask_anilist(s, entry, ticket));
+    }
+    Task::batch(tasks)
+}
+
+impl App {
+    pub fn update_similar(&mut self, msg: Msg) -> Task<Message> {
+        if let Msg::Find(text) = msg {
+            return self.search_all_from(text);
+        }
+        let (Screen::Manga(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
+        let section = &mut state.similar;
+        match msg {
+            Msg::Find(_) => {}
+            Msg::Toggle => {
+                section.open = !section.open;
+                if section.open && matches!(section.source, Row::Idle) {
+                    return ask(section, s, &state.entry, true, true);
+                }
+            }
+            Msg::Refresh => return ask(section, s, &state.entry, true, true),
+            Msg::RetrySource => return ask(section, s, &state.entry, true, false),
+            Msg::RetryAniList => return ask(section, s, &state.entry, false, true),
+            // Only for the manga whose page this is: another page's late answer is dropped.
+            Msg::Source(id, ticket, result) if id == state.entry.id => section.take_source(ticket, result),
+            Msg::AniList(id, ticket, result) if id == state.entry.id => {
+                if let Ok(a) = &result {
+                    // Its covers are plain pictures on the web, loaded like Source icons.
+                    s.remember_icons(a.list.iter().filter_map(|r| r.cover.as_deref()));
+                }
+                section.take_anilist(ticket, result);
+            }
+            Msg::Source(..) | Msg::AniList(..) => {}
+            Msg::Open(runner_id) => {
+                let Some(m) = section.manga(runner_id).cloned() else { return Task::none() };
+                return self.open_found(m);
+            }
+        }
+        Task::none()
+    }
+}
+
+/// A row's heading, with what it's waiting for or what went wrong.
+fn row_head<'a>(title: String, note: Option<String>, retry: Option<Msg>) -> Element<'a, Message> {
+    let mut r = row![ui::text(title).size(15).font(ui::look().semibold)].spacing(10).align_y(Alignment::Center);
+    if let Some(n) = note {
+        r = r.push(ui::muted(n));
+    }
+    if let Some(m) = retry {
+        r = r.push(button(ui::text("Retry").size(13)).on_press(Message::Similar(m)).padding([3, 10]).style(ui::secondary));
+    }
+    r.into()
+}
+
+fn strip<'a>(cards: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    scrollable(row(cards).spacing(6).padding(iced::Padding { bottom: 12.0, ..Default::default() }))
+        .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(6).scroller_width(6)))
+        .width(Length::Fill)
+        .into()
+}
+
+fn card<'a>(s: &'a Session, key: CoverKey, title: &'a str, note: Option<&'static str>, on_press: Message) -> Element<'a, Message> {
+    let mut c = column![
+        container(cover_view(s.cover(key), title)).width(130).height(190),
+        container(ui::card_title(title)).width(130),
+    ]
+    .spacing(6);
+    if let Some(n) = note {
+        c = c.push(ui::muted(n).size(12));
+    }
+    sensor(button(c).on_press(on_press).padding(6).style(ui::ghost))
+        .key(key)
+        .on_show(move |_| Message::WantCover(key))
+        .anticipate(300)
+        .into()
+}
+
+/// The "Similar titles" section of a manga's page.
+pub fn view<'a>(section: &'a Section, entry: &'a LibraryEntry, s: &'a Session) -> Element<'a, Message> {
+    let mut head = row![
+        button(ui::text(if section.open { "Similar titles ▾" } else { "Similar titles ▸" }).size(18))
+            .on_press(Message::Similar(Msg::Toggle))
+            .padding([4, 8])
+            .style(ui::ghost),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    if !section.open {
+        return head.into();
+    }
+    head = head.push(space().width(Length::Fill)).push(
+        button(ui::text("Refresh").size(13))
+            .on_press_maybe((!section.waiting()).then_some(Message::Similar(Msg::Refresh)))
+            .padding([4, 12])
+            .style(ui::secondary),
+    );
+    let mut col = column![head].spacing(10);
+
+    let source_name = s.source_name(entry.source);
+    let on_source = "On this Source".to_owned();
+    match &section.source {
+        Row::Idle | Row::Loading => col = col.push(row_head(on_source, Some("Searching…".to_owned()), None)),
+        Row::Failed(e, retry) => {
+            let note = if *retry { format!("Couldn't search: {}", first_line(e)) } else { e.clone() };
+            col = col.push(row_head(on_source, Some(note), retry.then_some(Msg::RetrySource)));
+        }
+        Row::Done(list) if list.is_empty() => {
+            col = col.push(row_head(on_source, Some(format!("Nothing similar on {source_name}")), None));
+        }
+        Row::Done(list) => {
+            let in_library: std::collections::HashSet<(i64, &str)> =
+                s.library.iter().filter(|m| m.favorite).map(|m| (m.source, m.url.as_str())).collect();
+            let cards = list
+                .iter()
+                .map(|m| {
+                    let owned = in_library.contains(&(m.source_id, m.url.as_str()));
+                    card(s, CoverKey::Runner(m.id), &m.title, owned.then_some("In Library"), Message::Similar(Msg::Open(m.id)))
+                })
+                .collect();
+            col = col.push(row_head(on_source, Some(source_name), None)).push(strip(cards));
+        }
+    }
+
+    let also = "Readers also liked".to_owned();
+    match &section.anilist {
+        None => {}
+        Some(Row::Idle | Row::Loading) => col = col.push(row_head(also, Some("Asking AniList…".to_owned()), None)),
+        Some(Row::Failed(e, retry)) => col = col.push(row_head(also, Some(e.clone()), retry.then_some(Msg::RetryAniList))),
+        Some(Row::Done(a)) if a.list.is_empty() => {
+            col = col.push(row_head(also, Some(format!("AniList has no suggestions for “{}”", a.matched)), None));
+        }
+        Some(Row::Done(a)) => {
+            let cards = a
+                .list
+                .iter()
+                .map(|r| {
+                    // No picture: a key nothing answers, so the title card shows.
+                    let key = icon_key(r.cover.as_deref().unwrap_or(&r.site_url));
+                    card(s, key, &r.title, None, Message::Similar(Msg::Find(r.title.clone())))
+                })
+                .collect();
+            col = col
+                .push(row_head(also, Some(format!("from AniList's “{}” · a click searches your Sources", a.matched)), None))
+                .push(strip(cards));
+        }
+    }
+    col.into()
+}
+
+fn first_line(e: &str) -> &str {
+    let line = e.lines().next().unwrap_or(e);
+    match line.char_indices().nth(90) {
+        Some((i, _)) => &line[..i],
+        None => line,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +709,62 @@ mod tests {
         let none = r#"{"data":{"Media":{"id":1,"title":{"romaji":"X"},"recommendations":{"nodes":[]}}}}"#;
         assert_eq!(parse_anilist(none, true), Ok(AniList { matched: "X".into(), list: vec![] }));
         assert!(!AniListError::Unknown.can_retry() && AniListError::TooMany.can_retry());
+    }
+
+    fn loading(anilist: bool) -> (Section, u64) {
+        let mut sec = Section::default();
+        let ticket = sec.begin(true, anilist.then_some(true));
+        (sec, ticket)
+    }
+
+    #[test]
+    fn a_late_answer_for_another_request_is_dropped() {
+        let (mut sec, first) = loading(true);
+        sec.take_source(first, Ok(vec![manga(1, "/a")]));
+        sec.take_anilist(first, Err(AniListError::TooMany));
+        // Refresh: a new request; the old one's answers arrive after.
+        sec.source = Row::Idle;
+        let second = sec.begin(true, Some(true));
+        assert_ne!(first, second);
+        sec.take_source(first, Ok(vec![manga(9, "/late")]));
+        sec.take_anilist(first, Ok(AniList { matched: "Late".into(), list: vec![] }));
+        assert!(matches!(sec.source, Row::Loading) && matches!(sec.anilist, Some(Row::Loading)));
+        sec.take_source(second, Ok(vec![manga(2, "/b")]));
+        assert!(sec.manga(2).is_some() && sec.manga(9).is_none());
+        // A section nothing was asked of takes nothing.
+        let mut idle = Section::default();
+        idle.take_source(0, Ok(vec![manga(1, "/a")]));
+        assert!(matches!(idle.source, Row::Idle));
+        // Another page's section never shares a ticket.
+        let (mut other, t) = loading(false);
+        assert_ne!(t, second);
+        other.take_source(second, Ok(vec![manga(3, "/c")]));
+        assert!(other.manga(3).is_none());
+    }
+
+    #[test]
+    fn the_anilist_row_is_absent_when_switched_off() {
+        let (mut sec, ticket) = loading(false);
+        assert!(sec.anilist.is_none());
+        sec.take_anilist(ticket, Ok(AniList { matched: "X".into(), list: vec![] }));
+        assert!(sec.anilist.is_none(), "an answer nobody asked for isn't shown");
+    }
+
+    #[test]
+    fn waiting_is_over_when_both_rows_have_answered() {
+        let (mut sec, ticket) = loading(true);
+        assert!(sec.waiting());
+        sec.take_source(ticket, Err("no connection".into()));
+        assert!(sec.waiting());
+        sec.take_anilist(ticket, Err(AniListError::Unknown));
+        assert!(!sec.waiting());
+        assert!(matches!(&sec.source, Row::Failed(e, true) if e == "no connection"));
+        assert!(matches!(&sec.anilist, Some(Row::Failed(_, false))), "an unknown title can't be retried");
+        // Retrying one row keeps the other's answer and its ticket.
+        let again = sec.begin(true, Some(false));
+        assert!(matches!(sec.source, Row::Loading) && matches!(sec.anilist, Some(Row::Failed(..))));
+        sec.take_source(again, Ok(vec![]));
+        assert!(!sec.waiting());
     }
 
     #[tokio::test]

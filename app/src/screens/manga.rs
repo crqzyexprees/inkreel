@@ -36,6 +36,8 @@ pub struct State {
     pub bookmarks: Vec<(i64, String, i64)>,
     /// The Edit info form, while it's open (it takes the page's place).
     pub edit: Option<edit_info::State>,
+    /// The "Similar titles" section.
+    pub similar: crate::similar::Section,
 }
 
 impl State {
@@ -62,6 +64,7 @@ impl State {
             page_counts,
             bookmarks,
             edit: None,
+            similar: Default::default(),
         }
     }
 
@@ -94,6 +97,7 @@ impl State {
             page_counts: Default::default(),
             bookmarks: Vec::new(),
             edit: None,
+            similar: Default::default(),
         }
     }
 
@@ -453,6 +457,39 @@ fn failure_block<'a>(f: &'a inkreel_core::UpdateFailure, loading: bool) -> Eleme
     .into()
 }
 
+/// Author, artist, Source and status under the title. A name searches every Source for it
+/// (as in Komikku), except on Local Library items.
+fn people_line<'a>(e: &'a LibraryEntry, s: &'a crate::app::Session) -> Element<'a, Message> {
+    let names: Vec<&String> = [e.author.as_ref(), e.artist.as_ref().filter(|a| e.author.as_ref() != Some(*a))]
+        .into_iter()
+        .flatten()
+        .filter(|x| !x.trim().is_empty())
+        .collect();
+    let rest = [s.source_name(e.source), ui::status_label(e.status).to_owned()]
+        .into_iter()
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join("  ·  ");
+    if e.source == 0 {
+        let all = names.iter().map(|n| n.as_str()).chain(std::iter::once(rest.as_str())).collect::<Vec<_>>().join("  ·  ");
+        return ui::muted(all).into();
+    }
+    let mut line = row![].spacing(6).align_y(Alignment::Center);
+    for name in names {
+        line = line.push(
+            iced::widget::tooltip(
+                button(ui::text(name.as_str()).size(14))
+                    .on_press(Message::Similar(crate::similar::Msg::Find(name.trim().to_owned())))
+                    .padding([1, 6])
+                    .style(ui::chip(false)),
+                container(ui::text("Search all sources for this name").size(13)).padding([4, 8]).style(ui::surface),
+                iced::widget::tooltip::Position::Bottom,
+            ),
+        );
+    }
+    line.push(ui::muted(rest)).wrap().into()
+}
+
 pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Message> {
     let e = &state.entry;
     if let Some(edit) = &state.edit {
@@ -479,14 +516,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
 
     let mut meta = column![
         ui::text(&e.title).size(26),
-        ui::muted(
-            [e.author.clone(), e.artist.clone().filter(|a| e.author.as_ref() != Some(a)), Some(s.source_name(e.source)), Some(ui::status_label(e.status).to_owned())]
-                .into_iter()
-                .flatten()
-                .filter(|x| !x.is_empty())
-                .collect::<Vec<_>>()
-                .join("  ·  ")
-        ),
+        people_line(e, s),
         row![
             button(ui::text(continue_label).size(15))
                 .on_press_maybe(state.next_to_read().map(|_| Message::Manga(Msg::Continue)))
@@ -533,6 +563,11 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             );
         }
         meta = meta.push(ui::card(cats));
+    }
+    // Above the tags and the description, which can be long. Not for Local Library items:
+    // there's no Source to search and no title AniList would know.
+    if e.source != 0 {
+        meta = meta.push(crate::similar::view(&state.similar, e, s));
     }
     if !e.genre.is_empty() {
         meta = meta.push(ui::muted(e.genre.join(" · ")));
