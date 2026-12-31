@@ -288,6 +288,15 @@ pub enum Msg {
     CycleSpread,
 }
 
+/// The chapter's Download. On a merged manga, failing that, the Download of a copy hidden
+/// behind it (the same chapter from another of its Sources), so what the list calls
+/// downloaded can be read offline.
+pub fn download_of(store: &ProfileStore, manga: &manga::State, chapter: i64) -> Option<PathBuf> {
+    std::iter::once(chapter)
+        .chain(manga.copies.get(&chapter).into_iter().flatten().copied())
+        .find_map(|id| store.download_path(id).ok().flatten())
+}
+
 /// Where a chapter's pages come from: its Source, its manga's address there and its title
 /// there. On a merged manga that's the chapter's own Source, not the page's manga (which has
 /// none): `chapter_manga` is the chapter's `manga_id`.
@@ -476,7 +485,7 @@ impl State {
                 }
             }
         } else {
-            s.store.download_path(self.chapter.id).ok().flatten().map(Book::Cbz)
+            download_of(&s.store, &self.manga, self.chapter.id).map(Book::Cbz)
         };
         if let Some(book) = self.archive.clone() {
             let generation = self.generation;
@@ -522,7 +531,7 @@ impl State {
             return Task::none();
         }
         // A downloaded chapter opens from its CBZ, which is quick already.
-        if s.store.download_path(next).ok().flatten().is_some() {
+        if download_of(&s.store, &self.manga, next).is_some() {
             return Task::none();
         }
         let Some((chapter_url, chapter_manga)) = self.manga.chapters.iter().find(|c| c.id == next).map(|c| (c.url.clone(), c.manga_id)) else {
@@ -676,14 +685,23 @@ impl State {
         };
     }
 
-    fn newer_chapter(&self) -> Option<i64> {
-        let i = self.manga.chapters.iter().position(|c| c.id == self.chapter.id)?;
-        i.checked_sub(1).and_then(|j| self.manga.chapters.get(j)).map(|c| c.id)
+    /// Where the chapter being read is in the list. On a merged manga it can have left the
+    /// list while open (a refresh, and another Source's copy is shown instead): the chapter
+    /// of its number stands for it then.
+    fn place(&self) -> Option<usize> {
+        let list = &self.manga.chapters;
+        list.iter().position(|c| c.id == self.chapter.id).or_else(|| {
+            let n = self.chapter.chapter_number;
+            list.iter().position(|c| n >= 0.0 && c.chapter_number == n)
+        })
     }
 
-    fn older_chapter(&self) -> Option<i64> {
-        let i = self.manga.chapters.iter().position(|c| c.id == self.chapter.id)?;
-        self.manga.chapters.get(i + 1).map(|c| c.id)
+    pub(crate) fn newer_chapter(&self) -> Option<i64> {
+        self.place()?.checked_sub(1).and_then(|j| self.manga.chapters.get(j)).map(|c| c.id)
+    }
+
+    pub(crate) fn older_chapter(&self) -> Option<i64> {
+        self.manga.chapters.get(self.place()? + 1).map(|c| c.id)
     }
 
     fn page_height(&self, slot: &Slot, width: f32) -> f32 {
@@ -1381,7 +1399,7 @@ impl App {
         };
         let mut old = old;
         // Listed ahead of time near the end of the last chapter: open it straight away.
-        let preloaded = if s.store.download_path(target).ok().flatten().is_none() { old.take_preloaded(target) } else { None };
+        let preloaded = if download_of(&s.store, &old.manga, target).is_none() { old.take_preloaded(target) } else { None };
         let (mut new, task) = match old.local {
             Some(l) => State::open_local(&l.series, target, l.back, s, window),
             None => {

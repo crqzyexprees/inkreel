@@ -137,6 +137,23 @@ struct Target {
     title: String,
     /// The Source's own, to find it in the runner.
     source_title: String,
+    /// The merged manga it's a Source of: its new chapters are counted on that one's list.
+    merged: Option<i64>,
+}
+
+/// The chapters on each of these merged manga's lists right now.
+fn shown_now(store: &ProfileStore, merged: &[i64]) -> Vec<(i64, HashSet<i64>)> {
+    merged.iter().map(|m| (*m, store.chapters_shown(*m).unwrap_or_default().into_iter().map(|c| c.id).collect())).collect()
+}
+
+/// How many chapters each merged manga's list has that it didn't have `before` (those with
+/// any). A chapter one Source only caught up on isn't new, and one new on two Sources is one.
+fn gained(store: &ProfileStore, before: &[(i64, HashSet<i64>)]) -> Vec<(i64, usize)> {
+    before
+        .iter()
+        .map(|(m, had)| (*m, store.chapters_shown(*m).unwrap_or_default().iter().filter(|c| !had.contains(&c.id)).count()))
+        .filter(|(_, n)| *n > 0)
+        .collect()
 }
 
 /// The manga to check: every Library manga that isn't finished and whose Source is installed
@@ -155,13 +172,13 @@ fn targets(store: &ProfileStore, library_all: &[inkreel_core::LibraryEntry], ins
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for m in library_all.iter().chain(&outside).filter(|m| m.source != inkreel_core::MERGED_SOURCE) {
-        let (shown, title) = match sources.iter().find(|(id, ..)| *id == m.id) {
+        let (shown, title, merged) = match sources.iter().find(|(id, ..)| *id == m.id) {
             Some((_, _, false)) => continue,
-            Some((_, merged, true)) => (*merged, library_all.iter().find(|x| x.id == *merged).map_or(&m.title, |x| &x.title)),
-            None => (m.id, &m.title),
+            Some((_, merged, true)) => (*merged, library_all.iter().find(|x| x.id == *merged).map_or(&m.title, |x| &x.title), Some(*merged)),
+            None => (m.id, &m.title, None),
         };
         if only.is_none_or(|ids| ids.contains(&m.id) || ids.contains(&shown)) && checked(m) && installed.contains(&m.source) && seen.insert(m.id) {
-            out.push(Target { manga_id: m.id, source: m.source, url: m.url.clone(), title: title.clone(), source_title: m.source_title.clone() });
+            out.push(Target { manga_id: m.id, source: m.source, url: m.url.clone(), title: title.clone(), source_title: m.source_title.clone(), merged });
         }
     }
     out
@@ -268,6 +285,19 @@ async fn run(
 ) -> Result<Report, String> {
     let client = runner.client().await?;
     let total = targets.len();
+    // Merged manga checked this time, and what their lists show before it.
+    let mut merged_titles: Vec<(i64, String)> = Vec::new();
+    for t in &targets {
+        if let Some(m) = t.merged.filter(|m| !merged_titles.iter().any(|x| x.0 == *m)) {
+            merged_titles.push((m, t.title.clone()));
+        }
+    }
+    let before = {
+        let (data, ids) = (data.clone(), merged_titles.iter().map(|x| x.0).collect::<Vec<_>>());
+        tokio::task::spawn_blocking(move || ProfileStore::open(&data, profile).map(|st| shown_now(&st, &ids)).map_err(|e| e.to_string()))
+            .await
+            .map_err(|e| e.to_string())??
+    };
 
     // Introduce every manga the runner doesn't know yet in one go (e.g. a Library restored from a phone).
     let mut unknown = Vec::new();
@@ -336,7 +366,8 @@ async fn run(
                     Ok((st, outcome)) => {
                         store = Some(st);
                         match outcome {
-                            Ok(new) if new > 0 => {
+                            // A merged manga's are counted on its list, once all its Sources are in.
+                            Ok(new) if new > 0 && t.merged.is_none() => {
                                 report.new_chapters += new;
                                 report.manga_with_new.push(t.title);
                             }
@@ -356,6 +387,13 @@ async fn run(
     let mut report = Report::default();
     for r in reports {
         report.merge(r);
+    }
+    let new_on_merged = tokio::task::spawn_blocking(move || ProfileStore::open(&data, profile).map(|st| gained(&st, &before)).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())??;
+    for (m, n) in new_on_merged {
+        report.new_chapters += n;
+        report.manga_with_new.extend(merged_titles.iter().find(|x| x.0 == m).map(|x| x.1.clone()));
     }
     Ok(report)
 }
@@ -389,7 +427,7 @@ mod tests {
     use crate::app::App;
 
     fn t(id: i64, source: i64) -> Target {
-        Target { manga_id: id, source, url: format!("/{id}"), title: format!("M{id}"), source_title: format!("M{id}") }
+        Target { manga_id: id, source, url: format!("/{id}"), title: format!("M{id}"), source_title: format!("M{id}"), merged: None }
     }
 
     #[test]
@@ -437,6 +475,30 @@ mod tests {
         let mut report = Report { new_chapters: 1, manga_with_new: vec!["A".into()], failed: vec![] };
         report.merge(Report { new_chapters: 2, manga_with_new: vec!["A".into(), "Plain".into()], failed: vec![] });
         assert_eq!((report.new_chapters, report.manga_with_new), (3, vec!["A".to_owned(), "Plain".to_owned()]));
+    }
+
+    #[test]
+    fn a_merged_manga_only_reports_chapters_its_list_gained() {
+        use inkreel_core::library::SourceChapter;
+        let (_dir, app, [_plain, a, b, m]) = merged_library();
+        let store = &app.session.as_ref().unwrap().store;
+        let ch = |manga: i64, numbers: &[f64]| {
+            let list: Vec<SourceChapter> = numbers
+                .iter()
+                .map(|n| SourceChapter { url: format!("/{manga}/{n}"), name: format!("{n}"), chapter_number: *n, ..Default::default() })
+                .collect();
+            store.sync_chapters(manga, &list).unwrap();
+        };
+        ch(a, &[2.0, 1.0]);
+        ch(b, &[1.0]);
+        let before = shown_now(store, &[m]);
+        // The slower Source catches up with a chapter the list already has: nothing new.
+        ch(b, &[2.0, 1.0]);
+        assert_eq!(gained(store, &before), []);
+        // A chapter nobody had yet, on both: one new chapter.
+        ch(a, &[3.0, 2.0, 1.0]);
+        ch(b, &[3.0, 2.0, 1.0]);
+        assert_eq!(gained(store, &before), [(m, 1)]);
     }
 
     #[test]

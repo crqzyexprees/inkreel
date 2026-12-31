@@ -751,7 +751,10 @@ impl ProfileStore {
         m.total_chapters = g.shown.len() as i64;
         m.unread_chapters = g.shown.iter().filter(|c| !c.read).count() as i64;
         m.bookmarked_chapters = g.shown.iter().filter(|c| c.bookmark).count() as i64;
-        m.downloaded_chapters = g.shown.iter().filter(|c| any(c, &|x| downloaded.contains(&x.id))).count() as i64;
+        // Each Download once, though a copy's may stand behind two versions of its chapter.
+        let in_list: std::collections::HashSet<i64> =
+            g.shown.iter().flat_map(|c| std::iter::once(c.id).chain(g.copies.get(&c.id).into_iter().flatten().map(|x| x.id))).collect();
+        m.downloaded_chapters = in_list.intersection(&downloaded).count() as i64;
         m.started = g.shown.iter().any(|c| any(c, &|x| x.read || x.last_page_read > 0));
         m.last_read = self.db.query_row(
             &format!("SELECT COALESCE(MAX(last_read), 0) FROM history WHERE manga_id IN {OWNERS}"),

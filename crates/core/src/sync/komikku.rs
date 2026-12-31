@@ -123,6 +123,11 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
         base.iter().flat_map(|b| &b.manga).filter_map(|m| Some(((m.source_id(), m.url.as_deref()?), m))).collect();
     for m in &file.manga {
         let (source, Some(url)) = (m.source_id(), m.url.as_deref()) else { continue };
+        // The phone's merged manga are left alone until Sync carries merges: taken in as
+        // plain manga they'd arrive without their Sources, and overwrite a merge made here.
+        if source == crate::MERGED_SOURCE {
+            continue;
+        }
         let was = base_manga.get(&(source, url)).copied();
         let fav_s = m.favorite_modified_at.unwrap_or(0);
         let fav_at = at(fav_s.saturating_mul(1000));
@@ -358,6 +363,10 @@ pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachib
     for (mi, m) in file.manga.iter().enumerate() {
         let (source, Some(url)) = (m.source_id(), m.url.as_deref()) else { continue };
         in_file.insert((source, url));
+        // Nothing here is said about the phone's merged manga (see `phone_state`).
+        if source == crate::MERGED_SOURCE {
+            continue;
+        }
         let mut patch = MangaPatch { manga: mi, ..Default::default() };
 
         let mut file_chapters = HashSet::new();
@@ -438,7 +447,7 @@ pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachib
     // Library manga only this Profile has.
     for (rest, reg) in under(merged, format!("m{SEP}")) {
         let Some((source, url)) = rest.split_once(SEP).and_then(|(s, u)| Some((s.parse::<i64>().ok()?, u))) else { continue };
-        if in_file.contains(&(source, url)) {
+        if in_file.contains(&(source, url)) || source == crate::MERGED_SOURCE {
             continue;
         }
         let Some((cmp, ride)) = reg.value.as_deref().and_then(parts) else { continue };
@@ -1253,6 +1262,36 @@ mod bridge_tests {
             .prepare("SELECT c.name FROM manga_category mc JOIN manga m ON m.id = mc.manga_id JOIN category c ON c.id = mc.category_id WHERE m.url = ?1 ORDER BY 1")
             .unwrap();
         st.query_map([format!("/manga/{n}")], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Until Sync carries merged manga, the phone's are left alone: nothing of theirs is made,
+    /// changed or removed here, and nothing of theirs is taken off the phone.
+    #[test]
+    fn the_phones_merged_manga_are_left_as_they_are() {
+        let mut b = bench();
+        // Here: manga 1 merged with manga 2.
+        let (m1, m2) = (add_here(&b.store, 1, 2), add_here(&b.store, 2, 2));
+        let merged = b.store.merge_manga(m1, m2).unwrap().id();
+        // On the phone: its own merged manga at the same address, out of its Library, and
+        // another one in its Library, in a category, with an edited title.
+        b.phone.add(phone_manga(1, 2));
+        let gone = BackupManga { source: Some(6969), url: Some("/manga/1".into()), title: "Phone's old merge".into(), favorite: Some(false), version: 3, ..Default::default() };
+        b.phone.add(gone);
+        b.phone.db.manga.last_mut().unwrap().favorite = Some(false);
+        b.phone.add(BackupManga { source: Some(6969), url: Some("/manga/9".into()), title: "Phone's merge".into(), version: 1, ..Default::default() });
+        b.phone.set_categories(6969, "/manga/9", &["Reading"]);
+        b.settle(5);
+        // The merge made here is as it was.
+        let e = b.store.manga(merged).unwrap().unwrap();
+        assert!(e.favorite, "the phone's entry at the same address took it out of the Library");
+        assert_eq!(e.title, "Manga 1");
+        assert_eq!(b.store.duplicates(merged).unwrap(), crate::Duplicates::ByPriority);
+        assert!(b.store.find_manga(6969, "/manga/9").unwrap().is_none(), "the phone's merged manga isn't half-made here");
+        // Later the phone adds a category: the first one must not be taken off it.
+        b.phone.set_categories(6969, "/manga/9", &["Reading", "Later"]);
+        b.settle(5);
+        assert_eq!(b.phone.categories_of(6969, "/manga/9"), ["Later", "Reading"]);
+        assert!(b.phone.is_favorite(6969, "/manga/9"));
     }
 
     /// The phone has manga 1 (3 chapters), and both sides have synced.

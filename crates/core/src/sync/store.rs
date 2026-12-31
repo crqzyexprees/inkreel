@@ -82,6 +82,12 @@ pub(crate) fn manga_key(source: i64, url: &str) -> String {
     format!("m{SEP}{source}{SEP}{url}")
 }
 
+/// A register about a merged manga (Source 6969): its Library state, a chapter, a category
+/// it's in, or its Edit info.
+fn of_a_merged_manga(key: &str) -> bool {
+    key.starts_with(['m', 'c', 'g', 'e']) && key.split(SEP).nth(1) == Some("6969")
+}
+
 pub(crate) fn chapter_key(source: i64, manga_url: &str, chapter_url: &str) -> String {
     format!("c{SEP}{source}{SEP}{manga_url}{SEP}{chapter_url}")
 }
@@ -437,6 +443,9 @@ impl ProfileStore {
             .regs
             .iter()
             .filter(|(k, r)| k.starts_with(['k', 'g', 'e', 's', 'f']) && r.value.is_some() && !present.contains(*k))
+            // Merged manga aren't captured yet (see above), so what's held about one, from
+            // a sync before that was so, isn't something removed here.
+            .filter(|(k, _)| !of_a_merged_manga(k))
             // A Feed whose saved search hasn't arrived yet (its file is still being copied) was
             // never made here: that's not a Feed removed here.
             .filter(|(k, _)| !feed_waits_for_its_search(k, &state))
@@ -505,7 +514,8 @@ impl ProfileStore {
             .collect();
         // Feeds after saved searches: a Feed points at one.
         for kind in ['m', 'k', 'c', 'g', 'e', 's', 'f'] {
-            for key in changed.iter().chain(&waiting).filter(|k| k.starts_with(kind)) {
+            // Nothing is made or changed here for a merged manga that another device told of.
+            for key in changed.iter().chain(&waiting).filter(|k| k.starts_with(kind) && !of_a_merged_manga(k)) {
                 let reg = &state.regs[key];
                 let mut it = key.splitn(4, SEP).skip(1);
                 match kind {

@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 pub use chapter_view::{ChapterFilter, ChapterSort, ChapterView};
 pub use edit::{CustomCover, MangaEdit};
 pub use library::{Category, ChapterInfo, LibraryEntry, ProfileStore};
-pub use merge::{Duplicates, MERGED_SOURCE, MergeSource, Merged};
+pub use merge::{Duplicates, Earlier, MERGED_SOURCE, MergeSource, Merged};
 pub use profiles::{Profile, Profiles};
 pub use watch::UpdateFailure;
 

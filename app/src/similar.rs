@@ -392,8 +392,9 @@ impl Section {
 }
 
 /// Search the manga's own Source for its title and keywords, a few at a time.
-fn ask_source(s: &Session, entry: &LibraryEntry, ticket: u64) -> Task<Message> {
-    let (runner, source, id, own_url) = (s.runner.clone(), entry.source, entry.id, entry.url.clone());
+/// `entry` is the manga whose Source is asked; `id` the page's manga, which the answer is for.
+fn ask_source(s: &Session, entry: &LibraryEntry, id: i64, ticket: u64) -> Task<Message> {
+    let (runner, source, own_url) = (s.runner.clone(), entry.source, entry.url.clone());
     let queries = queries(&entry.source_title);
     Task::perform(
         async move {
@@ -453,10 +454,21 @@ fn ask(section: &mut Section, s: &Session, entry: &LibraryEntry, source: bool, a
     if source {
         if !s.sources_loaded {
             section.source = Row::Failed("Sources are still starting.".to_owned(), true);
-        } else if !s.sources.iter().any(|x| x.id == entry.source) {
-            section.source = Row::Failed("Its Extension isn't installed.".to_owned(), false);
         } else {
-            tasks.push(ask_source(s, entry, ticket));
+            // A merged manga's own Source is its Info Source.
+            let info = (entry.source == inkreel_core::MERGED_SOURCE)
+                .then(|| {
+                    let sources = s.store.merge_sources(entry.id).unwrap_or_default();
+                    let of = sources.iter().find(|x| x.info && x.manga_id.is_some()).or(sources.iter().find(|x| x.manga_id.is_some()))?;
+                    s.store.manga(of.manga_id?).ok().flatten()
+                })
+                .flatten();
+            let from = info.as_ref().unwrap_or(entry);
+            if s.sources.iter().any(|x| x.id == from.source) {
+                tasks.push(ask_source(s, from, entry.id, ticket));
+            } else {
+                section.source = Row::Failed("Its Extension isn't installed.".to_owned(), false);
+            }
         }
     }
     if anilist && anilist_wanted {

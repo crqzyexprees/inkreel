@@ -75,7 +75,12 @@ fn resume_target(entry: &HistoryEntry, chapters: &[inkreel_core::ChapterInfo]) -
     if !last.read {
         return Some(last.id);
     }
-    let i = chapters.iter().position(|c| c.id == last.id);
+    // On a merged manga the one read may be a copy the list doesn't show: the chapter of
+    // that number stands for it.
+    let i = chapters
+        .iter()
+        .position(|c| c.id == last.id)
+        .or_else(|| chapters.iter().position(|c| last.chapter_number >= 0.0 && c.chapter_number == last.chapter_number));
     Some(i.and_then(|i| i.checked_sub(1)).and_then(|j| chapters.get(j)).map_or(last.id, |c| c.id))
 }
 
@@ -185,6 +190,15 @@ mod tests {
         assert_eq!(resume_target(&entry(Some(ch(2, true))), &list), Some(3), "finished: the next one");
         assert_eq!(resume_target(&entry(Some(ch(3, true))), &list), Some(3), "latest finished: open it again");
         assert_eq!(resume_target(&entry(None), &list), None);
+    }
+
+    #[test]
+    fn resume_goes_by_chapter_number_when_the_one_read_is_a_hidden_copy() {
+        // A merged manga's list, newest first: 3, 2, 1. Chapter 2 was read on another Source's
+        // copy (id 20), which the list doesn't show.
+        let list = [ch(3, false), ch(2, true), ch(1, true)];
+        let copy = ChapterInfo { id: 20, manga_id: 2, ..ch(2, true) };
+        assert_eq!(resume_target(&entry(Some(copy)), &list), Some(3), "finished: the next one, not chapter 2 again");
     }
 
     #[test]

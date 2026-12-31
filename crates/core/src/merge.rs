@@ -10,7 +10,14 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, params};
 
-use crate::{ChapterInfo, Error, Result, library::ProfileStore, migrate::key, now_millis};
+use crate::{ChapterInfo, Error, Result, library::ProfileStore, now_millis};
+
+/// A chapter's number, for telling copies apart; `None` when the Source gave none (the runner
+/// says -1 then). Komikku's rule: 0 and up is a number, so a "chapter 0" on two Sources is one
+/// chapter.
+fn key(n: f64) -> Option<i64> {
+    (n >= 0.0).then(|| (n * 1000.0).round() as i64)
+}
 
 /// Komikku's `MERGED_SOURCE_ID`.
 pub const MERGED_SOURCE: i64 = 6969;
@@ -92,6 +99,15 @@ impl Merged {
     }
 }
 
+/// A merged manga already at the address a new merge would use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Earlier {
+    /// In the Library: the merge goes into it.
+    Reused,
+    /// Out of the Library: it's deleted and made afresh; how many Sources go with it.
+    Replaced(usize),
+}
+
 struct Row {
     id: i64,
     source: i64,
@@ -136,6 +152,27 @@ impl ProfileStore {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// What merging from this (plain) manga would meet: a merged manga made from it before.
+    pub fn earlier_merge(&self, into: i64) -> Result<Option<Earlier>> {
+        let a = self.merge_row(into)?;
+        if a.source == MERGED_SOURCE || self.merged_for(into)?.is_some() {
+            return Ok(None);
+        }
+        let old: Option<(i64, bool)> = self
+            .db
+            .query_row("SELECT id, favorite FROM manga WHERE source = ?1 AND url = ?2", params![MERGED_SOURCE, a.url], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(match old {
+            None => None,
+            Some((id, favorite)) => match (self.merge_sources(id)?.len(), favorite) {
+                // One that arrived bare is replaced without a word: there's nothing in it.
+                (0, _) => None,
+                (_, true) => Some(Earlier::Reused),
+                (n, false) => Some(Earlier::Replaced(n)),
+            },
+        })
     }
 
     /// Merge `other` with `into`: a plain manga (a merged manga is made of the two) or a merged
@@ -183,6 +220,12 @@ impl ProfileStore {
                     Ok((r.get(0)?, r.get(1)?))
                 })
                 .optional()?;
+            // One that arrived without its Sources (an older sync or restore knew nothing of
+            // them) is nothing to reuse: it's made afresh.
+            let old = match old {
+                Some((id, true)) if self.merge_sources(id)?.is_empty() => Some((id, false)),
+                other => other,
+            };
             match old {
                 Some((id, true)) => {
                     if self.reference(id, b.source, &b.url)?.is_some() && self.reference(id, a.source, &a.url)?.is_some() {
@@ -238,7 +281,12 @@ impl ProfileStore {
         self.db.execute(
             "INSERT OR IGNORE INTO merged (info_manga, get_chapter_updates, chapter_sort_mode, chapter_priority, download_chapters,
                                            merge_id, merge_url, manga_id, manga_url, manga_source)
-             VALUES (?1, 1, 0, ?2, 1, ?3, (SELECT url FROM manga WHERE id = ?3), ?4, ?5, ?6)",
+             VALUES (?1, 1, 0,
+                     -- Last in the order. Komikku gives every Source 0 (they then go by age), so
+                     -- that's kept until the order has been changed.
+                     (SELECT CASE WHEN COALESCE(MAX(chapter_priority), 0) = 0 THEN ?2 ELSE MAX(chapter_priority) + 1 END
+                      FROM merged WHERE merge_id = ?3 AND manga_source != 6969),
+                     1, ?3, (SELECT url FROM manga WHERE id = ?3), ?4, ?5, ?6)",
             params![info, priority, merged, m.id, m.url, m.source],
         )?;
         Ok(())
@@ -363,7 +411,14 @@ impl ProfileStore {
     }
 
     /// Bring the merged manga's details up to date with its Info Source's (after a Refresh).
+    /// Should it have none (the one it had left), the first Source becomes it.
     pub fn copy_merge_info(&self, merged: i64) -> Result<()> {
+        let sources = self.merge_sources(merged)?;
+        if !sources.iter().any(|s| s.info)
+            && let Some(first) = sources.iter().find(|s| s.manga_id.is_some()).or(sources.first())
+        {
+            self.db.execute("UPDATE merged SET info_manga = 1 WHERE id = ?1", [first.ref_id])?;
+        }
         self.db.execute(
             "UPDATE manga SET (title, artist, author, description, genre, status, thumbnail_url) =
                (SELECT s.title, s.artist, s.author, s.description, s.genre, s.status, s.thumbnail_url
@@ -510,13 +565,13 @@ pub fn gather(mut lists: Vec<(i64, i64, Vec<ChapterInfo>)>, mode: Duplicates) ->
     }
     shown.extend(rest);
 
-    // What was read on a hidden copy is read: the first shown chapter of that number, from
-    // another manga, stands for it.
+    // What was read on a hidden copy is read: every shown chapter of that number from
+    // another manga stands for it (a Source can have two versions of one chapter).
     let mut copies: HashMap<i64, Vec<ChapterInfo>> = HashMap::new();
     for h in hidden {
         let Some(k) = key(h.chapter_number) else { continue };
-        if let Some(s) = shown.iter().find(|s| s.manga_id != h.manga_id && key(s.chapter_number) == Some(k)) {
-            copies.entry(s.id).or_default().push(h);
+        for s in shown.iter().filter(|s| s.manga_id != h.manga_id && key(s.chapter_number) == Some(k)) {
+            copies.entry(s.id).or_default().push(h.clone());
         }
     }
     for (i, c) in shown.iter_mut().enumerate() {
@@ -811,7 +866,7 @@ mod tests {
 
     use crate::library::SourceChapter;
 
-    /// Give a manga chapters: (number, scanlator), newest first. 0 = no recognised number.
+    /// Give a manga chapters: (number, scanlator), newest first. -1 = no recognised number.
     fn chapters(store: &ProfileStore, manga: i64, list: &[(f64, &str)]) {
         let list: Vec<SourceChapter> = list
             .iter()
@@ -820,7 +875,7 @@ mod tests {
                 url: format!("/{manga}/{n}/{scan}"),
                 name: format!("{manga}:{n}{scan}"),
                 scanlator: (!scan.is_empty()).then(|| scan.to_string()),
-                date_upload: (*n * 1000.0) as i64 + if *n == 0.0 { 3500 } else { 0 },
+                date_upload: if *n < 0.0 { 3500 } else { (*n * 1000.0) as i64 },
                 chapter_number: *n,
                 source_order: i as i64,
             })
@@ -840,7 +895,7 @@ mod tests {
     fn two(store: &ProfileStore) -> (i64, i64, i64) {
         let (a, b) = (manga(store, 1, "A", true), manga(store, 2, "B", true));
         chapters(store, a, &[(3.0, "x"), (3.0, "y"), (2.0, ""), (1.0, "")]);
-        chapters(store, b, &[(4.0, ""), (0.0, ""), (3.0, "")]);
+        chapters(store, b, &[(4.0, ""), (-1.0, ""), (3.0, "")]);
         let m = store.merge_manga(a, b).unwrap().id();
         (m, a, b)
     }
@@ -852,11 +907,12 @@ mod tests {
         let g = store.gathered(m).unwrap();
         // Newest first; A's two versions of 3 both stay, B's 3 is behind them; the chapter
         // without a number (dated between 3 and 4) is kept.
-        assert_eq!(names(&g.shown), [format!("{b}:4"), format!("{b}:0"), format!("{a}:3x"), format!("{a}:3y"), format!("{a}:2"), format!("{a}:1")]);
+        assert_eq!(names(&g.shown), [format!("{b}:4"), format!("{b}:-1"), format!("{a}:3x"), format!("{a}:3y"), format!("{a}:2"), format!("{a}:1")]);
         assert_eq!(g.shown.iter().map(|c| c.source_order).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
         let a3 = chapter(&store, a, &format!("{a}:3x")).id;
+        // B's 3 is behind both of A's versions of it.
         assert_eq!(names(&g.copies[&a3]), [format!("{b}:3")]);
-        assert_eq!(g.copies.len(), 1);
+        assert_eq!(g.copies.len(), 2);
         assert_eq!(store.chapters_shown(m).unwrap(), g.shown);
         assert!(g.shown.iter().all(|c| c.manga_id == a || c.manga_id == b), "each chapter stays its own manga's");
 
@@ -864,7 +920,7 @@ mod tests {
         let b_ref = store.merge_sources(m).unwrap()[1].ref_id;
         store.move_merge_source(b_ref, true).unwrap();
         let g = store.gathered(m).unwrap();
-        assert_eq!(names(&g.shown), [format!("{b}:4"), format!("{b}:0"), format!("{b}:3"), format!("{a}:2"), format!("{a}:1")]);
+        assert_eq!(names(&g.shown), [format!("{b}:4"), format!("{b}:-1"), format!("{b}:3"), format!("{a}:2"), format!("{a}:1")]);
         assert_eq!(g.copies[&chapter(&store, b, &format!("{b}:3")).id].len(), 2);
     }
 
@@ -899,7 +955,7 @@ mod tests {
         let shown = store.chapters_shown(m).unwrap();
         assert!(shown.iter().find(|c| c.id == a3).unwrap().read);
         let e = store.manga(m).unwrap().unwrap();
-        assert_eq!((e.total_chapters, e.unread_chapters, e.started), (6, 5, true));
+        assert_eq!((e.total_chapters, e.unread_chapters, e.started), (6, 4, true), "both of A's versions of 3 count as read");
         // Marking the shown one unread clears the copy too, and read marks it.
         store.set_chapters_read_with_copies(m, &[a3], false).unwrap();
         assert!(!chapter(&store, b, &format!("{b}:3")).read);
@@ -995,7 +1051,7 @@ mod tests {
         store.set_excluded_scanlators(a, &["x".to_owned()]).unwrap();
         store.set_excluded_scanlators(m, &["y".to_owned()]).unwrap();
         let g = store.gathered(m).unwrap();
-        assert_eq!(names(&g.shown), [format!("{b}:4"), format!("{b}:0"), format!("{b}:3"), format!("{a}:2"), format!("{a}:1")]);
+        assert_eq!(names(&g.shown), [format!("{b}:4"), format!("{b}:-1"), format!("{b}:3"), format!("{a}:2"), format!("{a}:1")]);
         assert!(g.copies.is_empty());
     }
 
@@ -1056,5 +1112,60 @@ mod tests {
         store.set_merge_updates(b_ref, false).unwrap();
         assert!(store.update_failures().unwrap().is_empty());
         assert_eq!(store.merged_update_sources().unwrap(), [(a, m, true), (b, m, false)]);
+    }
+
+    // ---- found by review ----------------------------------------------------------------------
+
+    #[test]
+    fn a_merged_manga_that_arrived_without_sources_is_set_up_as_new() {
+        let (_dir, store) = store();
+        let (a, b) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true));
+        // As an older sync or restore could leave it: the row, in the Library, nothing else.
+        let bare = store.upsert_manga(&MangaDetails { source: MERGED_SOURCE, url: "/1/A".into(), title: "From the phone".into(), ..Default::default() }).unwrap();
+        store.set_favorite(bare, true).unwrap();
+        let m = store.merge_manga(a, b).unwrap();
+        assert!(matches!(m, Merged::New(_)), "{m:?}");
+        assert_eq!(store.duplicates(m.id()).unwrap(), Duplicates::ByPriority);
+        assert_eq!(titles(&store, m.id()), ["A", "B"]);
+        assert_eq!(store.manga(m.id()).unwrap().unwrap().title, "A");
+    }
+
+    #[test]
+    fn a_read_copy_counts_for_every_version_shown_in_front_of_it() {
+        let (_dir, store) = store();
+        let (m, a, b) = two(&store);
+        // B's 3 was read; A (first) has two versions of 3: both count as read.
+        store.set_chapters_read(&[chapter(&store, b, &format!("{b}:3")).id], true).unwrap();
+        let shown = store.chapters_shown(m).unwrap();
+        let read: Vec<&str> = shown.iter().filter(|c| c.read).map(|c| c.name.as_str()).collect();
+        assert_eq!(read, [format!("{a}:3x"), format!("{a}:3y")]);
+        assert_eq!(store.manga(m).unwrap().unwrap().unread_chapters, 4);
+    }
+
+    #[test]
+    fn chapter_zero_is_a_number_and_minus_one_is_not() {
+        let (_dir, store) = store();
+        let (a, b) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true));
+        chapters(&store, a, &[(1.0, ""), (0.0, "p")]);
+        chapters(&store, b, &[(1.0, ""), (0.0, "p"), (-1.0, "extra")]);
+                let m = store.merge_manga(a, b).unwrap().id();
+        // The prologue (chapter 0) is on both: shown once. B's unnumbered extra is kept.
+        assert_eq!(names(&store.gathered(m).unwrap().shown), [format!("{b}:-1extra"), format!("{a}:1"), format!("{a}:0p")]);
+    }
+
+    #[test]
+    fn an_added_source_goes_last_and_a_merge_always_has_an_info_source() {
+        let (_dir, store) = store();
+        let (a, b, c) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true), manga(&store, 3, "C", true));
+        let m = store.merge_manga(a, b).unwrap().id();
+        let b_ref = store.merge_sources(m).unwrap()[1].ref_id;
+        store.move_merge_source(b_ref, true).unwrap();
+        store.merge_manga(m, c).unwrap();
+        assert_eq!(titles(&store, m), ["B", "A", "C"]);
+        // The Info Source (A) migrates onto C, which is a Source already: one of those left is it.
+        store.migrate_manga(a, c, crate::migrate::MigrateOptions::default()).unwrap();
+        let s = store.merge_sources(m).unwrap();
+        assert_eq!(s.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), ["B", "C"]);
+        assert_eq!(s.iter().filter(|x| x.info).count(), 1);
     }
 }

@@ -95,7 +95,7 @@ impl App {
             let mut taken: std::collections::HashSet<(i64, String)> = [(state.entry.source, state.entry.url.clone())].into();
             taken.extend(state.merge.iter().flat_map(|p| &p.sources).map(|x| (x.source, x.url.clone())));
             let query = state.entry.source_title.clone();
-            return self.search_all_for(query, Some(Merging { into, taken, pick: None }));
+            return self.search_all_for(query, Some(Merging { into, taken, pick: None, note: None }));
         }
         let merged = state.entry.id;
         let Some(panel) = &mut state.merge else { return Task::none() };
@@ -186,16 +186,29 @@ impl App {
     fn update_merge_pick(&mut self, msg: Msg) -> Task<Message> {
         let (Screen::Browse(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
         let Some(merging) = state.global_back.as_mut().and_then(|b| b.merging.as_mut()) else { return Task::none() };
+        let into = merging.into;
         match msg {
             Msg::Picked(m) => {
                 if !merging.taken.contains(&(m.source_id, m.url.clone())) {
                     merging.pick = Some(m);
+                    let title = state.global_back.as_ref().map(|b| b.title.clone()).unwrap_or_default();
+                    let earlier = s.store.earlier_merge(into).ok().flatten();
+                    let merging = state.global_back.as_mut().and_then(|b| b.merging.as_mut()).expect("checked above");
+                    merging.note = earlier.map(|e| match e {
+                        inkreel_core::Earlier::Reused => format!("{title} already has a merged manga in the Library: both are added to it."),
+                        inkreel_core::Earlier::Replaced(n) => format!(
+                            "An earlier merged manga of {title}, taken out of the Library, is replaced by this one: its {}, edits and categories go.",
+                            if n == 1 { "Source".to_owned() } else { format!("{n} Sources") }
+                        ),
+                    });
                 }
             }
-            Msg::Cancel => merging.pick = None,
+            Msg::Cancel => {
+                merging.pick = None;
+                merging.note = None;
+            }
             Msg::MergeConfirmed => {
                 let Some(m) = merging.pick.take() else { return Task::none() };
-                let into = merging.into;
                 // Keep the result as a manga, as opening it would.
                 let saved = s.store.upsert_manga(&inkreel_core::library::MangaDetails {
                     source: m.source_id,
@@ -259,7 +272,10 @@ pub fn picking<'a>(back: Option<&'a crate::screens::browse::GlobalBack>, s: &'a 
         None => ui::muted(format!("Pick the same manga on another Source to merge it with {}.", back.title)).into(),
         Some(m) => ui::card(
             row![
-                ui::text(format!("Merge {} ({}) into {}?", m.title, s.source_name(m.source_id), back.title)).size(15).width(Length::Fill),
+                column![ui::text(format!("Merge {} ({}) into {}?", m.title, s.source_name(m.source_id), back.title)).size(15)]
+                    .push(merging.note.as_ref().map(|note| ui::muted(note.as_str()).size(13)))
+                    .spacing(4)
+                    .width(Length::Fill),
                 button(ui::text("Merge").size(14)).on_press(Message::Merge(Msg::MergeConfirmed)).style(ui::primary),
                 button(ui::text("Cancel").size(14)).on_press(Message::Merge(Msg::Cancel)).style(ui::secondary),
             ]
@@ -627,5 +643,86 @@ mod tests {
         let _ = app.open_reader(b2);
         let Screen::Reader(r) = &app.screen else { panic!("the reader") };
         assert_eq!((r.chapter.id, r.manga.chapters.len()), (a2, 3));
+    }
+
+    // ---- found by review ----------------------------------------------------------------------
+
+    #[test]
+    fn similar_titles_on_a_merged_manga_asks_its_info_source() {
+        let (_dir, mut app) = App::for_test();
+        let (m, _a, _b) = merged(&mut app);
+        let _ = app.open_manga(m, None);
+        let _ = app.update_similar(crate::similar::Msg::Toggle);
+        // Source 6969 has no Extension; the Info Source (Source 1) has.
+        assert!(matches!(page(&app).similar.source, crate::similar::Row::Loading), "it asked the Info Source");
+    }
+
+    #[test]
+    fn next_and_previous_hold_when_the_chapter_being_read_becomes_a_hidden_copy() {
+        let (_dir, mut app) = App::for_test();
+        let (m, a, b) = merged(&mut app);
+        let s = app.session.as_ref().unwrap();
+        let of = |manga: i64, n: f64| s.store.chapters(manga).unwrap().into_iter().find(|c| c.chapter_number == n).unwrap().id;
+        let (b3, b2, a2, a1) = (of(b, 3.0), of(b, 2.0), of(a, 2.0), of(a, 1.0));
+        // B first: B's 2 is the one shown, and it's opened.
+        let b_ref = s.store.merge_sources(m).unwrap()[1].ref_id;
+        s.store.move_merge_source(b_ref, true).unwrap();
+        let _ = app.open_manga(m, None);
+        let _ = app.open_reader(b2);
+        // While it's read the order changes (as a refresh can change the list): A's 2 is shown now.
+        let s = app.session.as_ref().unwrap();
+        s.store.move_merge_source(b_ref, false).unwrap();
+        let Screen::Reader(r) = &mut app.screen else { panic!("the reader") };
+        r.manga.chapters = s.store.chapters_shown(m).unwrap();
+        assert_eq!(r.manga.chapters.iter().map(|c| c.id).collect::<Vec<_>>(), [b3, a2, a1]);
+        assert_eq!((r.newer_chapter(), r.older_chapter()), (Some(b3), Some(a1)));
+    }
+
+    #[test]
+    fn a_download_of_a_hidden_copy_is_what_the_reader_opens() {
+        let (dir, mut app) = App::for_test();
+        let (m, a, b) = merged(&mut app);
+        let s = app.session.as_ref().unwrap();
+        let of = |manga: i64, n: f64| s.store.chapters(manga).unwrap().into_iter().find(|c| c.chapter_number == n).unwrap().id;
+        let (a2, b2, b3) = (of(a, 2.0), of(b, 2.0), of(b, 3.0));
+        let file = dir.path().join("b2.cbz");
+        std::fs::write(&file, b"cbz").unwrap();
+        s.store.record_download(b2, &file, 3, 10).unwrap();
+        let _ = app.open_manga(m, None);
+        let s = app.session.as_ref().unwrap();
+        // A's 2 is shown, B's downloaded 2 is behind it.
+        assert_eq!(crate::screens::reader::download_of(&s.store, page(&app), a2), Some(file));
+        assert_eq!(crate::screens::reader::download_of(&s.store, page(&app), b3), None);
+    }
+
+    #[test]
+    fn the_question_says_when_an_earlier_merged_manga_is_reused_or_replaced() {
+        let (_dir, mut app) = App::for_test();
+        let a = picking_for_a(&mut app);
+        let _ = app.update_merge(Msg::Picked(found(2, "A on two")));
+        assert_eq!(merging(&app).note, None);
+        let _ = app.update_merge(Msg::MergeConfirmed);
+        // A is taken out of its merged manga (which lives on with the other Source).
+        let m = page(&app).entry.id;
+        let a_ref = page(&app).merge.as_ref().unwrap().sources[0].ref_id;
+        let s = app.session.as_mut().unwrap();
+        // (a third Source, so A can be removed)
+        let c = s.store.upsert_manga(&inkreel_core::library::MangaDetails { source: 3, url: "/C".into(), title: "C".into(), ..Default::default() }).unwrap();
+        s.store.merge_manga(m, c).unwrap();
+        assert!(s.store.remove_merge_source(a_ref).unwrap());
+        let _ = app.update_manga(manga::Msg::Back);
+        // Merging A again, while that one is in the Library: it's added to it.
+        let _ = app.open_manga(a, None);
+        let _ = app.update_merge(Msg::Add);
+        let _ = app.update_merge(Msg::Picked(found(4, "A on four")));
+        assert_eq!(merging(&app).note.as_deref(), Some("A already has a merged manga in the Library: both are added to it."));
+        // Out of the Library: it's replaced, and the question says what goes with it.
+        app.session.as_ref().unwrap().store.set_favorite(m, false).unwrap();
+        let _ = app.update_merge(Msg::Cancel);
+        let _ = app.update_merge(Msg::Picked(found(4, "A on four")));
+        assert_eq!(
+            merging(&app).note.as_deref(),
+            Some("An earlier merged manga of A, taken out of the Library, is replaced by this one: its 2 Sources, edits and categories go.")
+        );
     }
 }
