@@ -72,6 +72,10 @@ _Avoid_: Store, index
 A Source's search text and filters kept under a name, to run again with one click from Browse's Filters panel. Saved searches belong to one Profile and one Source, and travel in Backups in Komikku's format.
 _Avoid_: Preset, favourite search
 
+**Similar titles**:
+The section of a manga's page that suggests what to read next: "On this Source" (what the manga's own Source has under the words of its title) and "Readers also liked" (AniList's recommendations, each a title to search the Sources for). Nothing is stored; it loads when opened.
+_Avoid_: Recommendations, related manga, suggestions
+
 **Feed**:
 A row of covers on Browse's Feed page showing one Source's Latest list (Popular when the Source has no Latest) or one saved search. Feeds belong to one Profile, keep the order the person gives them, and travel in Backups in Komikku's format. Deleting a saved search removes its Feeds.
 _Avoid_: Subscription, channel, timeline

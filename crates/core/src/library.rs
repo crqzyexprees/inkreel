@@ -441,7 +441,7 @@ impl ProfileStore {
                  author = COALESCE(excluded.author, author),
                  description = COALESCE(excluded.description, description),
                  genre = CASE WHEN excluded.genre != '[]' THEN excluded.genre ELSE genre END,
-                 status = excluded.status,
+                 status = CASE WHEN excluded.status != 0 THEN excluded.status ELSE status END,
                  thumbnail_url = COALESCE(excluded.thumbnail_url, thumbnail_url),
                  initialized = 1"#,
             params![d.source, d.url, d.title, d.artist, d.author, d.description, genre, d.status, d.thumbnail_url],
@@ -794,6 +794,22 @@ pub fn safe_name(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::{Profiles, library::MangaDetails};
+
+    #[test]
+    fn a_listing_without_a_status_keeps_the_known_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path().join("data"));
+        let p = Profiles::open(data.clone()).unwrap().create("A", None).unwrap();
+        let store = ProfileStore::open(&data, p.id).unwrap();
+        let with = |status| MangaDetails { source: 1, url: "/a".into(), title: "A".into(), status, ..Default::default() };
+        let id = store.upsert_manga(&with(2)).unwrap();
+        // Opened again from a search result, which doesn't say (0: unknown).
+        store.upsert_manga(&with(0)).unwrap();
+        assert_eq!(store.manga(id).unwrap().unwrap().status, 2);
+        // A status the Source does give replaces it.
+        store.upsert_manga(&with(6)).unwrap();
+        assert_eq!(store.manga(id).unwrap().unwrap().status, 6);
+    }
 
     #[test]
     fn history_newest_first_one_per_manga() {

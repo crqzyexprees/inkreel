@@ -44,6 +44,11 @@
 //!   saved-name <text> / saved-cancel   type into the open name box and submit it / press Cancel
 //!   saved-search <name>           run a saved search
 //!   saved-rename <name>=<new> / saved-delete <name>   through a saved search's right-click menu
+//!   similar open|close|refresh|log   a manga's page: the Similar titles section
+//!   similar open-source <n> / similar open-anilist <n>   open the n-th manga "On this Source" /
+//!                                 search every Source for the n-th title AniList's readers liked
+//!   author                        a manga's page: click the first name under the title (Search all)
+//!   waitfor similar               until the Similar titles rows have their answers
 //!   feed open|sources|refresh     Browse: show the Feed page / the Source list / load every row again
 //!   feed add <source>[=<saved search>]   add that Source's Latest list, or one of its saved searches
 //!   feed add-open / feed add-source <source>   the Add Feed panel, left open
@@ -137,6 +142,8 @@ enum Wait {
     Browse,
     /// Every Feed row has its answer.
     Feed,
+    /// A manga's Similar titles rows have their answers.
+    Similar,
     Settings,
     Screenshot,
     /// The novel reader has the book on screen (or gave up).
@@ -292,6 +299,7 @@ impl App {
                     && (r.error.is_some() || r.slots.get(r.current).is_some_and(|s| !matches!(s, reader::Slot::Pending | reader::Slot::Loading)))),
                 Wait::Downloads => self.session.as_ref().is_some_and(|s| !s.downloads.is_busy()),
                 Wait::Browse => matches!(&self.screen, Screen::Browse(b) if !b.loading && (b.source.is_none() || b.filters.is_some() || b.filter_error.is_some() || !b.results.is_empty() || b.error.is_some())),
+                Wait::Similar => !matches!(&self.screen, Screen::Manga(m) if m.similar.waiting()),
                 Wait::Feed => self.session.as_ref().is_some_and(|s| s.sources_loaded && s.feed.waiting() == 0),
                 Wait::Settings => matches!(&self.screen, Screen::SourceSettings(st) if !st.loading && !st.saving),
                 Wait::Screenshot => false,
@@ -356,6 +364,7 @@ impl App {
                     "downloads" => Wait::Downloads,
                     "browse" => Wait::Browse,
                     "feed" => Wait::Feed,
+                    "similar" => Wait::Similar,
                     "settings" => Wait::Settings,
                     "novel" => Wait::Novel,
                     "question" => Wait::Question,
@@ -788,6 +797,8 @@ impl App {
                     self.update_source_settings(crate::screens::source_settings::Msg::Back)
                 }
                 Screen::Manga(_) => self.update_manga(manga::Msg::Back),
+                // A Search all run from a manga's page → that page.
+                Screen::Browse(b) if b.global_back.is_some() => self.update_browse(browse::Msg::CloseGlobal),
                 // A Source's page → the Source list (or the Feed).
                 Screen::Browse(_) => self.update_browse(browse::Msg::Sources),
                 _ => Task::none(),
@@ -1071,6 +1082,51 @@ impl App {
                 self.update_browse(browse::Msg::SubmitSavedName)
             }
             "saved-cancel" => self.update_browse(browse::Msg::CancelSaved),
+            // On a manga's page: the first name under the title → Search all sources.
+            "author" => match &self.screen {
+                Screen::Manga(m) => match m.entry.author.clone().or_else(|| m.entry.artist.clone()) {
+                    Some(name) => self.update_similar(crate::similar::Msg::Find(name)),
+                    None => Task::none(),
+                },
+                _ => Task::none(),
+            },
+            // On a manga's page: the Similar titles section. Cards are counted from 1.
+            "similar" => {
+                use crate::similar::{Msg as M, Row};
+                let (verb, rest) = arg.split_once(' ').unwrap_or((arg.as_str(), ""));
+                let n: usize = rest.trim().parse::<usize>().unwrap_or(1).max(1) - 1;
+                let Screen::Manga(m) = &self.screen else { return Task::none() };
+                match verb {
+                    "open" | "close" => self.update_similar(M::Toggle),
+                    "refresh" => self.update_similar(M::Refresh),
+                    "open-source" => match &m.similar.source {
+                        Row::Done(list) => list.get(n).map(|x| x.id).map_or_else(Task::none, |id| self.update_similar(M::Open(id))),
+                        _ => Task::none(),
+                    },
+                    "open-anilist" => match &m.similar.anilist {
+                        Some(Row::Done(a)) => a.list.get(n).map(|r| r.title.clone()).map_or_else(Task::none, |t| self.update_similar(M::Find(t))),
+                        _ => Task::none(),
+                    },
+                    "log" => {
+                        let source = match &m.similar.source {
+                            Row::Idle => "idle".to_owned(),
+                            Row::Loading => "loading".to_owned(),
+                            Row::Done(l) => format!("{} found: {:?}", l.len(), l.iter().take(5).map(|x| &x.title).collect::<Vec<_>>()),
+                            Row::Failed(e, retry) => format!("failed (retry {retry}): {e}"),
+                        };
+                        let anilist = match &m.similar.anilist {
+                            None => "off".to_owned(),
+                            Some(Row::Idle) => "idle".to_owned(),
+                            Some(Row::Loading) => "loading".to_owned(),
+                            Some(Row::Done(a)) => format!("matched {:?}, {}: {:?}", a.matched, a.list.len(), a.list.iter().take(5).map(|x| &x.title).collect::<Vec<_>>()),
+                            Some(Row::Failed(e, retry)) => format!("failed (retry {retry}): {e}"),
+                        };
+                        tracing::info!("similar: open {} | source: {source} | anilist: {anilist}", m.similar.open);
+                        Task::none()
+                    }
+                    _ => Task::none(),
+                }
+            }
             // Browse's Feed page. Rows are counted from 1.
             "feed" => {
                 use crate::screens::feed::{Msg as F, Status};

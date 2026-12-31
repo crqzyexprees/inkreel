@@ -34,6 +34,9 @@ pub struct State {
     pub spread: SpreadMode,
     pub auto_webtoon: bool,
     pub bg_match: bool,
+    /// Similar titles: load with the manga's page, and ask AniList.
+    pub similar_auto: bool,
+    pub similar_anilist: bool,
     pub interval: Interval,
     pub new_category: String,
     /// The category being renamed and the name typed so far.
@@ -121,6 +124,8 @@ impl State {
             spread: crate::screens::reader::spread_mode(store),
             auto_webtoon: crate::screens::reader::auto_webtoon_enabled(store),
             bg_match: crate::screens::reader::bg_match_enabled(store),
+            similar_auto: crate::similar::auto_load(store),
+            similar_anilist: crate::similar::anilist_on(store),
             interval: Interval(UpdateState::interval_hours(store)),
             new_category: String::new(),
             renaming: None,
@@ -157,6 +162,8 @@ pub enum Msg {
     Spread(SpreadMode),
     AutoWebtoon(bool),
     BgMatch(bool),
+    SimilarAuto(bool),
+    SimilarAniList(bool),
     DeleteAfterRead(bool),
     CheckUpdates(bool),
     NovelEmbed(bool),
@@ -428,6 +435,14 @@ impl App {
             Msg::BgMatch(on) => {
                 state.bg_match = on;
                 let _ = s.store.set_setting(BG_MATCH_KEY, if on { "1" } else { "0" });
+            }
+            Msg::SimilarAuto(on) => {
+                state.similar_auto = on;
+                let _ = s.store.set_setting(crate::similar::AUTO_KEY, if on { "1" } else { "0" });
+            }
+            Msg::SimilarAniList(on) => {
+                state.similar_anilist = on;
+                let _ = s.store.set_setting(crate::similar::ANILIST_KEY, if on { "1" } else { "0" });
             }
             Msg::DeleteAfterRead(on) => {
                 state.delete_after_read = on;
@@ -782,6 +797,25 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
         .spacing(10),
     );
 
+    let similar = ui::card(
+        column![
+            ui::text("Similar titles").size(16),
+            ui::muted(
+                "On a manga's page: what else its Source has under the words of its title, and what AniList's readers also liked. Clicking an author's name there searches every Source for it."
+            ),
+            checkbox(state.similar_auto)
+                .font(ui::look().font)
+                .label("Load Similar titles when a manga's page opens")
+                .on_toggle(|on| Message::Settings(Msg::SimilarAuto(on))),
+            checkbox(state.similar_anilist)
+                .font(ui::look().font)
+                .label("Ask AniList for what readers also liked")
+                .on_toggle(|on| Message::Settings(Msg::SimilarAniList(on))),
+            ui::muted("Sends the manga's title to AniList, and nothing else. Off: that row isn't shown and nothing is sent."),
+        ]
+        .spacing(10),
+    );
+
     let downloads = ui::card(
         column![
             ui::text("Downloads").size(16),
@@ -1051,6 +1085,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             appearance,
             ui::card(profile),
             reading,
+            similar,
             downloads,
             library,
             ui::card(cats),

@@ -237,8 +237,14 @@ impl App {
         let back = back.unwrap_or_else(|| {
             Box::new(std::mem::replace(&mut self.screen, Screen::Library(State::default())))
         });
+        let similar_now = entry.source != 0 && crate::similar::auto_load(&s.store);
         self.screen = Screen::Manga(manga::State::new(entry, back, &s.store));
-        Task::batch([self.update_manga(manga::Msg::Refresh(false)), Task::done(Message::WantCover(CoverKey::Manga(id)))])
+        let mut tasks = vec![self.update_manga(manga::Msg::Refresh(false)), Task::done(Message::WantCover(CoverKey::Manga(id)))];
+        // "Load Similar titles when a manga's page opens".
+        if similar_now {
+            tasks.push(self.update_similar(crate::similar::Msg::Toggle));
+        }
+        Task::batch(tasks)
     }
 }
 

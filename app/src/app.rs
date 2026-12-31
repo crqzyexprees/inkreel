@@ -251,6 +251,7 @@ pub enum Message {
     Reader(reader::Msg),
     Browse(browse::Msg),
     Feed(crate::screens::feed::Msg),
+    Similar(crate::similar::Msg),
     Extensions(extensions::Msg),
     Settings(settings::Msg),
     Local(local::Msg),
@@ -303,6 +304,7 @@ impl Message {
             Message::Reader(_) => "Reader",
             Message::Browse(_) => "Browse",
             Message::Feed(_) => "Feed",
+            Message::Similar(_) => "Similar",
             Message::Extensions(_) => "Extensions",
             Message::Settings(_) => "Settings",
             Message::Local(_) => "Local",
@@ -566,40 +568,7 @@ impl App {
             }
             crate::pages::trim_cache(&browse_covers, BROWSE_COVER_BYTES);
         });
-        let mut session = Session {
-            profile,
-            store,
-            runner: RunnerHandle::new(cfg),
-            runner_state: RunnerState::Starting,
-            covers: HashMap::new(),
-            library: Vec::new(),
-            library_text: Default::default(),
-            categories: Vec::new(),
-            sources: Vec::new(),
-            update: UpdateState::default(),
-            pending_repos: Vec::new(),
-            install_offer: None,
-            installing: None,
-            extension_updates: 0,
-            icon_urls: HashMap::new(),
-            source_lang: String::new(),
-            show_nsfw: true,
-            downloads: Default::default(),
-            novel: None,
-            library_filters: Default::default(),
-            library_view: None,
-            browse_view: None,
-            feed: Default::default(),
-            update_failures: Vec::new(),
-            sources_loaded: false,
-            noted_writes: 0,
-            phone_dav_on: false,
-        };
-        session.phone_dav_on = crate::phone_client::is_on(&session.store);
-        session.library_filters = crate::screens::library::Filters::load(&session.store);
-        session.source_lang = session.store.setting(browse::LANG_KEY).ok().flatten().unwrap_or_else(|| "en".into());
-        session.show_nsfw = session.store.setting(browse::NSFW_KEY).ok().flatten().as_deref() != Some("0");
-        session.reload_library();
+        let session = new_session(profile, store, cfg);
         let check_updates = !self.app_update_checked
             && session.store.setting(crate::app_update::CHECK_KEY).ok().flatten().as_deref() != Some("0");
         let home = home::State::load(&session.store, &session.library);
@@ -886,6 +855,7 @@ impl App {
             Message::Reader(msg) => self.update_reader(msg),
             Message::Browse(msg) => self.update_browse(msg),
             Message::Feed(msg) => self.update_feed(msg),
+            Message::Similar(msg) => self.update_similar(msg),
             Message::Migrate(msg) => self.update_migrate(msg),
             Message::SourceSettings(msg) => self.update_source_settings(msg),
             Message::Found(generation, source, result) => {
@@ -1000,6 +970,7 @@ impl App {
             Screen::Downloads(_) => self.update_downloads(crate::downloads::Msg::Back),
             Screen::Reader(_) => self.update_reader(reader::Msg::Back),
             Screen::UpdateFailures(_) => self.update_failures(crate::screens::update_failures::Msg::Back),
+            Screen::Browse(b) if b.global_back.is_some() => self.update_browse(browse::Msg::CloseGlobal),
             _ => Task::none(),
         }
     }
@@ -1181,6 +1152,8 @@ impl App {
                         .or_else(|| b.global.as_ref()?.manga(rid))
                         .or_else(|| s.feed.manga(rid)),
                     Screen::Migrate(m) => m.search.manga(rid),
+                    // "Similar titles" on a manga's page.
+                    Screen::Manga(m) => m.similar.manga(rid),
                     _ => None,
                 };
                 let Some(m) = found else { return Task::none() };
@@ -1539,10 +1512,25 @@ impl Session {
     /// Keep the Library's and Browse's state from a screen being left for another tab: the
     /// screen itself, or the one a manga page (or Migrate, Source settings…) would go back to.
     pub fn keep_tab_states(&mut self, left: Screen) {
-        match tab_under(left) {
-            Some(Screen::Library(st)) => self.library_view = Some(st),
-            Some(Screen::Browse(st)) => self.browse_view = Some(st),
-            _ => {}
+        let mut screen = left;
+        loop {
+            match tab_under(screen) {
+                Some(Screen::Library(st)) => self.library_view = Some(st),
+                Some(Screen::Browse(mut st)) => match st.global_back.take() {
+                    // A Search all run from a manga's page goes with that page. What's kept is
+                    // the Browse put aside for it, and the Library or Browse under the page.
+                    Some(back) => {
+                        if let Some(kept) = back.browse {
+                            self.browse_view = Some(*kept);
+                        }
+                        screen = *back.page;
+                        continue;
+                    }
+                    None => self.browse_view = Some(st),
+                },
+                _ => {}
+            }
+            return;
         }
     }
 
@@ -1589,6 +1577,149 @@ impl Session {
             .map(|s| s.display_name.clone())
             .or_else(|| self.store.source_name(id).ok().flatten())
             .unwrap_or_else(|| format!("Source {id}"))
+    }
+}
+
+/// A Profile's Session as it is when the Profile opens: its Library loaded, Sources not yet started.
+fn new_session(profile: Profile, store: ProfileStore, cfg: RunnerConfig) -> Session {
+    let mut session = Session {
+        profile,
+        store,
+        runner: RunnerHandle::new(cfg),
+        runner_state: RunnerState::Starting,
+        covers: HashMap::new(),
+        library: Vec::new(),
+        library_text: Default::default(),
+        categories: Vec::new(),
+        sources: Vec::new(),
+        update: UpdateState::default(),
+        pending_repos: Vec::new(),
+        install_offer: None,
+        installing: None,
+        extension_updates: 0,
+        icon_urls: HashMap::new(),
+        source_lang: String::new(),
+        show_nsfw: true,
+        downloads: Default::default(),
+        novel: None,
+        library_filters: Default::default(),
+        library_view: None,
+        browse_view: None,
+        feed: Default::default(),
+        update_failures: Vec::new(),
+        sources_loaded: false,
+        noted_writes: 0,
+        phone_dav_on: false,
+    };
+    session.phone_dav_on = crate::phone_client::is_on(&session.store);
+    session.library_filters = crate::screens::library::Filters::load(&session.store);
+    session.source_lang = session.store.setting(browse::LANG_KEY).ok().flatten().unwrap_or_else(|| "en".into());
+    session.show_nsfw = session.store.setting(browse::NSFW_KEY).ok().flatten().as_deref() != Some("0");
+    session.reload_library();
+    session
+}
+
+#[cfg(test)]
+impl App {
+    /// An App with one Profile open on its (empty) Library, in a folder of its own. Nothing
+    /// is started: the Tasks its updates return are never run.
+    pub fn for_test() -> (tempfile::TempDir, Self) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let profiles = Profiles::open(data.clone()).unwrap();
+        let profile = profiles.create("Test", None).unwrap();
+        let store = profiles.open_store(profile.id).unwrap();
+        let runtime = Runtime {
+            java: "java".into(),
+            jar: dir.path().join("none.jar"),
+            cds_archive: dir.path().join("none.jsa"),
+            browser_dir: dir.path().join("kcef"),
+        };
+        let cfg = RunnerConfig::new(runtime, store.runner_dir());
+        let session = new_session(profile, store, cfg);
+        let app = Self {
+            data,
+            profiles,
+            screen: Screen::Library(Default::default()),
+            session: Some(session),
+            toast: None,
+            window: Size::new(1280.0, 820.0),
+            fullscreen: false,
+            last_pointer: Instant::now(),
+            window_id: None,
+            modifiers: keyboard::Modifiers::default(),
+            autopilot: None,
+            app_update: None,
+            app_update_checked: true,
+            fx: Fx::default(),
+            profiles_return: None,
+            avatars: HashMap::new(),
+            phone_server: None,
+            phone_server_error: None,
+        };
+        (dir, app)
+    }
+
+    /// Put a manga in the open Profile and return its id.
+    pub fn test_manga(&mut self, title: &str) -> i64 {
+        let s = self.session.as_mut().unwrap();
+        let id = s
+            .store
+            .upsert_manga(&inkreel_core::library::MangaDetails {
+                source: 1,
+                url: format!("/{title}"),
+                title: title.to_owned(),
+                author: Some("An Author".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        s.reload_library();
+        id
+    }
+
+    /// As if the engine had started with one Source (id 1).
+    pub fn test_sources(&mut self) {
+        let s = self.session.as_mut().unwrap();
+        s.sources = vec![serde_json::from_value(serde_json::json!({
+            "id": "1", "name": "Test", "lang": "en", "displayName": "Test (EN)", "iconUrl": "",
+            "supportsLatest": true, "contentWarning": "",
+        }))
+        .unwrap()];
+        s.sources_loaded = true;
+    }
+}
+
+impl Screen {
+    /// The manga's page that `wanted` picks, whether it's showing or under what is (another
+    /// manga's page, the reader, a Search all run from it…): the nearest one first. An answer
+    /// to something a page asked for finds the page this way after it was covered.
+    pub fn find_manga_mut(&mut self, wanted: &dyn Fn(&manga::State) -> bool) -> Option<&mut manga::State> {
+        match self {
+            Screen::Manga(m) => {
+                if wanted(m) {
+                    Some(m)
+                } else {
+                    m.back.find_manga_mut(wanted)
+                }
+            }
+            Screen::Reader(r) => match &mut r.local {
+                Some(l) => l.back.find_manga_mut(wanted),
+                None => {
+                    if wanted(&r.manga) {
+                        Some(&mut r.manga)
+                    } else {
+                        r.manga.back.find_manga_mut(wanted)
+                    }
+                }
+            },
+            Screen::Browse(b) => b.global_back.as_mut()?.page.find_manga_mut(wanted),
+            Screen::Migrate(m) => m.back.find_manga_mut(wanted),
+            Screen::SourceSettings(st) => st.back.find_manga_mut(wanted),
+            Screen::Downloads(d) => d.back.as_mut()?.find_manga_mut(wanted),
+            Screen::UpdateFailures(f) => f.back.as_mut()?.find_manga_mut(wanted),
+            Screen::Novel(n) => n.back.find_manga_mut(wanted),
+            _ => None,
+        }
     }
 }
 
