@@ -53,9 +53,12 @@ pub struct Adding {
     pub saved: Vec<SavedSearch>,
 }
 
+/// Tickets are never reused, also not by another Profile's Feed page: a Profile left while
+/// its rows load still gets answers, and feed ids start at 1 in every Profile.
+static TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct State {
     pub rows: Vec<Row>,
-    next_ticket: u64,
     gate: Arc<tokio::sync::Semaphore>,
     pub adding: Option<Adding>,
     /// The Feed whose "Remove this Feed?" is showing.
@@ -66,7 +69,6 @@ impl Default for State {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
-            next_ticket: 1,
             gate: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
             adding: None,
             confirm_remove: None,
@@ -176,8 +178,7 @@ impl State {
     }
 
     fn take_ticket(&mut self) -> u64 {
-        self.next_ticket += 1;
-        self.next_ticket
+        TICKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -604,6 +605,21 @@ mod tests {
         assert!(matches!(st.rows[0].status, Status::Idle));
         st.loaded(1, 1, Ok((vec![manga(1, "/old")], None)));
         assert!(titles(&st, 1).is_none());
+    }
+
+    /// Feed ids start at 1 in every Profile, so the ticket alone has to tell a result for a
+    /// Profile left behind from this one's.
+    #[test]
+    fn another_profiles_late_result_is_not_taken() {
+        let (mut a, mut b) = (State::default(), State::default());
+        a.sync_rows(vec![feed(1, None)]);
+        b.sync_rows(vec![feed(1, None)]);
+        let (ta, tb) = (a.take_ticket(), b.take_ticket());
+        assert_ne!(ta, tb);
+        b.rows[0].status = Status::Loading;
+        b.rows[0].ticket = tb;
+        b.loaded(ta, 1, Ok((vec![manga(1, "/from-a")], None)));
+        assert!(titles(&b, 1).is_none());
     }
 
     #[test]

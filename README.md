@@ -28,6 +28,7 @@ It runs on x86_64 distributions with glibc 2.35 or newer (Ubuntu 22.04+, Debian 
 - **Library search**: words in any order, `"exact phrases"`, `-exclusions`, and `tag:` `author:` `artist:` `source:` `title:`, across titles, authors, tags, descriptions and Sources.
 - **Hidden categories**: take a category (and manga in no other) out of the Library; one click shows them again.
 - **Edit info**: give a manga your own title, author, artist, status, tags, description or cover; Refresh never overwrites it, one click brings the Source's back, and Backups carry it to and from Komikku.
+- **Feed**: in Browse, a row of covers for each Source's Latest list or saved search you add, so you see what's new without opening each Source. Feeds travel in Backups (Komikku's format).
 - **Downloads**: chapters saved as CBZ with `ComicInfo.xml`.
 - **Local Library**: read your own CBZ/ZIP, CBR, CB7, CBT, image folders, PDF and EPUB comics where they are. Inkreel never moves or edits them.
 - **EPUB novels**: shown as published (vertical Japanese text and ruby included) with [foliate-js](https://github.com/johnfactotum/foliate-js) in the system's web engine (WebKitGTK 4.1), in their own window; text size, theme, margins, font, pages or scrolling, table of contents, and your place is remembered. Without WebKitGTK everything else still works.

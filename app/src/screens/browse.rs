@@ -115,6 +115,8 @@ impl State {
     fn saved_changed(&mut self) {
         self.active_saved = None;
         self.saved_note = None;
+        // And one from a Feed's title that was still waiting for the filters isn't run on top.
+        self.pending_saved = None;
     }
 
     /// This Source's saved searches, read again (a Restore in Settings can add some).
@@ -143,6 +145,12 @@ impl State {
                 self.filters = (!list.is_empty()).then_some(list);
             }
             Ok(_) => {}
+            // A saved search waiting for these filters (from a Feed's title) isn't run without
+            // them: its name over unfiltered results would be wrong.
+            Err(e) if self.pending_saved.take().is_some() => {
+                self.loading = false;
+                self.error = Some(e);
+            }
             Err(e) => self.filter_error = Some(e),
         }
     }
@@ -381,6 +389,11 @@ impl App {
         let (Screen::Browse(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
         match msg {
             Msg::Settings(_) => {}
+            // Still waiting to run a saved search: only its filters are asked for again.
+            Msg::Reload if state.pending_saved.is_some() => {
+                state.loading = true;
+                return load_filters(state, s);
+            }
             Msg::Reload => {
                 let mut tasks = vec![fetch(state, s, 1)];
                 if state.filters.as_ref().is_none_or(|f| f.active() == 0) {
@@ -429,6 +442,7 @@ impl App {
                 return load_filters(state, s);
             }
             Msg::ApplyFilters => {
+                state.pending_saved = None;
                 state.listing = Listing::Search;
                 return fetch(state, s, 1);
             }
@@ -436,6 +450,11 @@ impl App {
                 // Back from a Source to the list, keeping any search-all results.
                 let (gq, g) = (std::mem::take(&mut state.global_query), state.global.take());
                 *state = State { global_query: gq, global: g, show_feed: state.show_feed, ..State::default() };
+                // Back on the Feed page: a saved search deleted or changed on the Source's
+                // page shows there at once.
+                if state.show_feed {
+                    return Task::done(Message::Feed(crate::screens::feed::Msg::Open));
+                }
             }
             Msg::GlobalQuery(q) => state.global_query = q,
             Msg::GlobalSearch => {
@@ -577,6 +596,7 @@ impl App {
                 if state.filters.is_none() {
                     return Task::none();
                 }
+                state.pending_saved = None;
                 return run_saved(state, s, saved);
             }
             Msg::SavedMenu(id) => {
@@ -1179,3 +1199,33 @@ fn tri_chip<'a>(name: &'a str, state: TriState, msg: Message) -> Element<'a, Mes
     b.on_press(msg).padding([4, 10]).into()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Source opened from a Feed's title, waiting for its filters to run saved search 5.
+    fn waiting() -> State {
+        State { source: Some(1), listing: Listing::Search, loading: true, pending_saved: Some(5), show_feed: true, ..State::default() }
+    }
+
+    #[test]
+    fn picking_something_else_drops_the_saved_search_waiting_to_run() {
+        let mut st = waiting();
+        st.saved_changed();
+        assert_eq!(st.pending_saved, None);
+    }
+
+    #[test]
+    fn filters_that_fail_to_load_fail_the_waiting_saved_search() {
+        let mut st = waiting();
+        st.filters_loaded(1, Err("no connection".into()));
+        assert_eq!(st.pending_saved, None, "not run without its filters");
+        assert!(!st.loading);
+        assert_eq!(st.error.as_deref(), Some("no connection"));
+        // Another Source's late answer changes nothing.
+        let mut st = waiting();
+        st.filters_loaded(2, Err("x".into()));
+        assert_eq!((st.pending_saved, st.loading, st.error), (Some(5), true, None));
+    }
+}
