@@ -284,8 +284,10 @@ impl ProfileStore {
         let mut manga: HashMap<i64, M> = HashMap::new();
         {
             let mut stmt = self.db.prepare(
+                // Merged manga (Source 6969) stay on this computer until Sync carries their
+                // Sources' places too: sent alone, one would arrive as an entry with no chapters.
                 "SELECT id, source, url, favorite, favorite_modified_at, title, artist, author, description, genre,
-                        status, thumbnail_url, date_added FROM manga",
+                        status, thumbnail_url, date_added FROM manga WHERE source != 6969",
             )?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {

@@ -76,6 +76,14 @@ _Avoid_: Preset, favourite search
 The section of a manga's page that suggests what to read next: "On this Source" (what the manga's own Source has under the words of its title) and "Readers also liked" (AniList's recommendations, each a title to search the Sources for). Nothing is stored; it loads when opened.
 _Avoid_: Recommendations, related manga, suggestions
 
+**Merged manga**:
+One Library entry that stands for the same manga on several **Sources**, with one chapter list made from theirs (Komikku's merged manga, kept the same way). Its Sources stay manga of their own, in the Library but not shown there while it is; each chapter is still read from, and marked on, its own Source. **Unmerge** undoes it and deletes nothing else.
+_Avoid_: Combined manga, linked manga, group; "reference" or "member" for one of its Sources
+
+**Info Source**:
+The one Source of a **Merged manga** whose title, cover and details the merged manga shows.
+_Avoid_: Main source, primary, master
+
 **Feed**:
 A row of covers on Browse's Feed page showing one Source's Latest list (Popular when the Source has no Latest) or one saved search. Feeds belong to one Profile, keep the order the person gives them, and travel in Backups in Komikku's format. Deleting a saved search removes its Feeds.
 _Avoid_: Subscription, channel, timeline

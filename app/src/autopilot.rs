@@ -48,6 +48,13 @@
 //!   similar open|close|refresh|log   a manga's page: the Similar titles section
 //!   similar open-source <n> / similar open-anilist <n>   open the n-th manga "On this Source" /
 //!                                 search every Source for the n-th title AniList's readers liked
+//!   library-toggle                a manga's page: put it in the Library / take it out
+//!   merge open                    a manga's page: Merge (or "Add a Source" on a merged manga's)
+//!   waitfor merge                 until every Source answered that search
+//!   merge pick <source name> / merge yes|cancel   click that Source's first result; answer the question
+//!   merge panel                   show / hide a merged manga's Sources
+//!   merge up|down|info|remove|open-source <n>   Source <n> (from 1); remove answers its question with yes
+//!   merge updates <n>=on|off / merge mode <0-3> / merge unmerge / merge log
 //!   author                        a manga's page: click the first name under the title (Search all)
 //!   waitfor similar               until the Similar titles rows have their answers
 //!   feed open|sources|refresh     Browse: show the Feed page / the Source list / load every row again
@@ -145,6 +152,8 @@ enum Wait {
     Feed,
     /// A manga's Similar titles rows have their answers.
     Similar,
+    /// A Search all (from a manga's page) has every Source's answer.
+    Merge,
     Settings,
     Screenshot,
     /// The novel reader has the book on screen (or gave up).
@@ -301,6 +310,7 @@ impl App {
                 Wait::Downloads => self.session.as_ref().is_some_and(|s| !s.downloads.is_busy()),
                 Wait::Browse => matches!(&self.screen, Screen::Browse(b) if !b.loading && (b.source.is_none() || b.filters.is_some() || b.filter_error.is_some() || !b.results.is_empty() || b.error.is_some())),
                 Wait::Similar => !matches!(&self.screen, Screen::Manga(m) if m.similar.waiting()),
+                Wait::Merge => !matches!(&self.screen, Screen::Browse(b) if b.global.as_ref().is_some_and(|g| g.waiting() > 0)),
                 Wait::Feed => self.session.as_ref().is_some_and(|s| s.sources_loaded && s.feed.waiting() == 0),
                 Wait::Settings => matches!(&self.screen, Screen::SourceSettings(st) if !st.loading && !st.saving),
                 Wait::Screenshot => false,
@@ -366,6 +376,7 @@ impl App {
                     "browse" => Wait::Browse,
                     "feed" => Wait::Feed,
                     "similar" => Wait::Similar,
+                    "merge" => Wait::Merge,
                     "settings" => Wait::Settings,
                     "novel" => Wait::Novel,
                     "question" => Wait::Question,
@@ -808,6 +819,7 @@ impl App {
                     self.update_source_settings(crate::screens::source_settings::Msg::Back)
                 }
                 Screen::Manga(_) => self.update_manga(manga::Msg::Back),
+                Screen::Reader(_) => self.update_reader(reader::Msg::Back),
                 // A Search all run from a manga's page → that page.
                 Screen::Browse(b) if b.global_back.is_some() => self.update_browse(browse::Msg::CloseGlobal),
                 // A Source's page → the Source list (or the Feed).
@@ -1101,6 +1113,89 @@ impl App {
                 },
                 _ => Task::none(),
             },
+            // A manga's page: "Add to Library" / "In Library ✓".
+            "library-toggle" => self.update_manga(manga::Msg::ToggleLibrary),
+            // Merged manga: merging from a manga's page, and the Sources panel.
+            "merge" => {
+                use crate::screens::{merge::Msg as M, search::Status};
+                let (verb, rest) = arg.split_once(' ').unwrap_or((arg.as_str(), ""));
+                let rest = rest.trim();
+                match (&self.screen, verb) {
+                    (Screen::Browse(b), "pick") => {
+                        let Some(s) = &self.session else { return Task::none() };
+                        let wanted = rest.to_lowercase();
+                        let found = b.global.as_ref().and_then(|g| {
+                            g.rows.iter().find_map(|r| match &r.status {
+                                Status::Done(list) if s.source_name(r.source).to_lowercase().contains(&wanted) => list.first().cloned(),
+                                _ => None,
+                            })
+                        });
+                        match found {
+                            Some(m) => self.update_merge(M::Picked(m)),
+                            None => {
+                                tracing::warn!("autopilot: no result from a Source called {rest:?}");
+                                Task::none()
+                            }
+                        }
+                    }
+                    (Screen::Browse(_), "yes") => self.update_merge(M::MergeConfirmed),
+                    (Screen::Browse(_), "cancel") => self.update_merge(M::Cancel),
+                    (Screen::Manga(_), "open") => self.update_merge(M::Add),
+                    (Screen::Manga(_), "panel") => self.update_merge(M::Toggle),
+                    (Screen::Manga(_), "unmerge") => {
+                        let _ = self.update_merge(M::AskUnmerge);
+                        self.update_merge(M::Confirmed)
+                    }
+                    (Screen::Manga(_), "mode") => self.update_merge(M::Mode(inkreel_core::Duplicates::from_i64(rest.parse().unwrap_or(0)))),
+                    (Screen::Manga(m), "log") => {
+                        let Some(s) = &self.session else { return Task::none() };
+                        match &m.merge {
+                            Some(p) => {
+                                let sources: Vec<String> = p
+                                    .sources
+                                    .iter()
+                                    .map(|x| format!("{}{} ({} ch, updates {})", s.source_name(x.source), if x.info { " [info]" } else { "" }, x.chapters, x.updates))
+                                    .collect();
+                                let from: Vec<String> =
+                                    m.chapters.iter().take(6).map(|c| format!("{} <{}>", c.name, p.source_of(c.manga_id).map_or_else(String::new, |id| s.source_name(id)))).collect();
+                                tracing::info!(
+                                    "merge: {:?} | mode {:?} | {} chapters, {} unread, {} with copies | first: {from:?} | loading {} | error {:?}",
+                                    sources,
+                                    p.mode,
+                                    m.chapters.len(),
+                                    m.chapters.iter().filter(|c| !c.read).count(),
+                                    m.copies.len(),
+                                    m.loading,
+                                    m.error
+                                );
+                            }
+                            None => tracing::info!("merge: not a merged manga ({}, in a merged manga: {})", m.entry.title, m.in_merged),
+                        }
+                        Task::none()
+                    }
+                    (Screen::Manga(m), _) => {
+                        let (n, value) = rest.split_once('=').unwrap_or((rest, ""));
+                        let Some(src) = m.merge.as_ref().and_then(|p| p.sources.get(n.trim().parse::<usize>().ok()?.checked_sub(1)?)) else {
+                            tracing::warn!("autopilot: no Source {rest:?} here");
+                            return Task::none();
+                        };
+                        let (reference, manga) = (src.ref_id, src.manga_id);
+                        match verb {
+                            "up" => self.update_merge(M::Up(reference)),
+                            "down" => self.update_merge(M::Down(reference)),
+                            "info" => self.update_merge(M::Info(reference)),
+                            "updates" => self.update_merge(M::Updates(reference, value.trim() != "off")),
+                            "open-source" => manga.map_or_else(Task::none, |id| self.update_merge(M::OpenSource(id))),
+                            "remove" => {
+                                let _ = self.update_merge(M::AskRemove(reference));
+                                self.update_merge(M::Confirmed)
+                            }
+                            _ => Task::none(),
+                        }
+                    }
+                    _ => Task::none(),
+                }
+            }
             // On a manga's page: the Similar titles section. Cards are counted from 1.
             "similar" => {
                 use crate::similar::{Msg as M, Row};

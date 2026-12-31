@@ -134,6 +134,13 @@ pub enum CoverKey {
 }
 
 /// Key for an icon URL (the URL itself is kept in [`Session::icon_urls`]).
+/// Where a Browse or search result's cover is kept: by the manga's Source and address. Not by
+/// the id the runner gave it, which the small engine hands out afresh each session (the cover
+/// kept under it would show for whatever manga gets that id next).
+pub fn browse_cover_file(covers_dir: &std::path::Path, source: i64, url: &str) -> std::path::PathBuf {
+    crate::pages::cache_file(&covers_dir.join("browse"), &format!("cover|{source}|{url}"))
+}
+
 pub fn icon_key(url: &str) -> CoverKey {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1177,7 +1184,7 @@ impl App {
                 };
                 let Some(m) = found else { return Task::none() };
                 CoverRequest {
-                    cache_file: s.store.covers_dir().join("browse").join(format!("{}-{rid}.jpg", m.source_id)),
+                    cache_file: browse_cover_file(&s.store.covers_dir(), m.source_id, &m.url),
                     thumbnail_url: m.thumbnail_url.clone(),
                     source: m.source_id,
                     url: m.url.clone(),
@@ -1914,6 +1921,16 @@ mod tests {
         let Some(Screen::Library(st)) = tab_under(covered) else { panic!("no Library") };
         assert_eq!((st.category, st.show_hidden, st.search.as_str()), (Some(3), true, "x"));
         assert!(tab_under(Screen::Downloads(Default::default())).is_none());
+    }
+
+    #[test]
+    fn a_browse_cover_is_kept_by_the_mangas_address() {
+        let dir = std::path::Path::new("/covers");
+        let a = browse_cover_file(dir, 7, "/manga/a");
+        assert_eq!(a, browse_cover_file(dir, 7, "/manga/a"));
+        assert!(a.starts_with("/covers/browse"));
+        assert_ne!(a, browse_cover_file(dir, 7, "/manga/b"));
+        assert_ne!(a, browse_cover_file(dir, 8, "/manga/a"));
     }
 
     #[test]
