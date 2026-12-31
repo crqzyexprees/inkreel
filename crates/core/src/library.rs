@@ -110,6 +110,9 @@ pub struct SourceChapter {
     pub source_order: i64,
 }
 
+/// Setting: "1" shows a merged manga's Sources in the Library next to it.
+pub const SHOW_MERGED_SOURCES_KEY: &str = "library_show_merged_sources";
+
 // Chapter counts leave out scanlators the manga hides (Mihon does the same).
 const LIBRARY_SELECT: &str = r#"
 SELECT m.id, m.source, m.url, COALESCE(e.title, m.title), COALESCE(e.author, m.author),
@@ -181,6 +184,13 @@ fn chapter_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChapterInfo> {
         source_order: r.get(10)?,
     })
 }
+
+/// The manga whose chapters are manga `?1`'s: itself, and for a merged manga its Sources.
+pub(crate) const OWNERS: &str =
+    "(SELECT ?1 UNION SELECT manga_id FROM merged WHERE merge_id = ?1 AND manga_source != 6969 AND manga_id IS NOT NULL)";
+
+/// The merged manga in the Library that manga `X` is a Source of, or NULL (`X` is replaced).
+pub(crate) const MERGED_OF: &str = "(SELECT r.merge_id FROM merged r JOIN manga mm ON mm.id = r.merge_id      WHERE r.manga_id = X AND r.manga_source != 6969 AND mm.favorite = 1 ORDER BY mm.date_added, mm.id LIMIT 1)";
 
 const CHAPTER_SELECT: &str = "SELECT id, manga_id, url, name, scanlator, read, bookmark, last_page_read, \
      date_upload, chapter_number, source_order FROM chapter";
@@ -297,7 +307,7 @@ impl ProfileStore {
     /// Chapter ids of this manga that are downloaded.
     pub fn downloaded_chapters(&self, manga_id: i64) -> Result<std::collections::HashSet<i64>> {
         let mut stmt = self.db.prepare(
-            "SELECT d.chapter_id FROM download d JOIN chapter c ON c.id = d.chapter_id WHERE c.manga_id = ?1",
+            &format!("SELECT d.chapter_id FROM download d JOIN chapter c ON c.id = d.chapter_id WHERE c.manga_id IN {OWNERS}"),
         )?;
         let ids = stmt.query_map([manga_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(ids)
@@ -409,16 +419,36 @@ impl ProfileStore {
     // ---- library ----------------------------------------------------------------------------
 
     /// Manga in the Library (favorites), newest first within the UI's chosen sort.
+    /// The Library as it's shown: a merged manga stands for its Sources, which are left out
+    /// (unless the person asked to see them too, setting [`SHOW_MERGED_SOURCES_KEY`]).
     pub fn library(&self) -> Result<Vec<LibraryEntry>> {
+        let mut all = self.library_all()?;
+        if self.setting(SHOW_MERGED_SOURCES_KEY)?.as_deref() != Some("1") {
+            let hidden = self.merged_sources_in_library()?;
+            all.retain(|m| !hidden.contains(&m.id));
+        }
+        Ok(all)
+    }
+
+    /// Every manga in the Library, the Sources of merged manga included.
+    pub fn library_all(&self) -> Result<Vec<LibraryEntry>> {
         let sql = format!("{} WHERE m.favorite = 1 ORDER BY COALESCE(e.title, m.title) COLLATE NOCASE", library_select());
         let mut stmt = self.db.prepare(&sql)?;
         let rows = stmt.query_map([], entry_from_row)?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut all: Vec<LibraryEntry> = rows.collect::<Result<_, _>>()?;
+        for m in all.iter_mut().filter(|m| m.source == crate::MERGED_SOURCE) {
+            self.fill_merged_counts(m)?;
+        }
+        Ok(all)
     }
 
     pub fn manga(&self, id: i64) -> Result<Option<LibraryEntry>> {
         let sql = format!("{} WHERE m.id = ?1", library_select());
-        Ok(self.db.query_row(&sql, [id], entry_from_row).optional()?)
+        let mut found = self.db.query_row(&sql, [id], entry_from_row).optional()?;
+        if let Some(m) = found.as_mut().filter(|m| m.source == crate::MERGED_SOURCE) {
+            self.fill_merged_counts(m)?;
+        }
+        Ok(found)
     }
 
     pub fn find_manga(&self, source: i64, url: &str) -> Result<Option<i64>> {
@@ -498,7 +528,12 @@ impl ProfileStore {
 
     /// [`Self::chapters`] without the scanlators this manga hides (Mihon's "Filter scanlators").
     /// This is the list to read from: Continue, the reader and Home all skip hidden ones.
+    ///
+    /// For a merged manga: its Sources' chapters as one list (see [`crate::merge::gather`]).
     pub fn chapters_shown(&self, manga_id: i64) -> Result<Vec<ChapterInfo>> {
+        if self.is_merged(manga_id)? {
+            return Ok(self.gathered(manga_id)?.shown);
+        }
         let hidden = self.excluded_scanlators(manga_id)?;
         let mut list = self.chapters(manga_id)?;
         if !hidden.is_empty() {
@@ -610,17 +645,21 @@ impl ProfileStore {
     pub fn history(&self, limit: i64) -> Result<Vec<HistoryEntry>> {
         // SQLite fills the bare columns from the row that has the MAX().
         let mut stmt = self.db.prepare(
-            "SELECT h.manga_id, COALESCE(e.title, m.title), h.chapter_url, MAX(h.last_read) AS t,
-                    c.id, c.manga_id, c.url, c.name, c.scanlator, c.read, c.bookmark, c.last_page_read,
-                    c.date_upload, c.chapter_number, c.source_order
-             FROM history h
-             JOIN manga m ON m.id = h.manga_id
-             LEFT JOIN manga_edit e ON e.manga_id = m.id
-             LEFT JOIN chapter c ON c.manga_id = h.manga_id AND c.url = h.chapter_url
-             WHERE h.last_read > 0
-             GROUP BY h.manga_id
-             ORDER BY t DESC
-             LIMIT ?1",
+            // What's read on a Source of a merged manga is listed under the merged manga.
+            &format!(
+                "WITH hh AS (SELECT h.*, COALESCE({merged}, h.manga_id) AS shown FROM history h WHERE h.last_read > 0)
+                 SELECT hh.shown, COALESCE(e.title, m.title), hh.chapter_url, MAX(hh.last_read) AS t,
+                        c.id, c.manga_id, c.url, c.name, c.scanlator, c.read, c.bookmark, c.last_page_read,
+                        c.date_upload, c.chapter_number, c.source_order
+                 FROM hh
+                 JOIN manga m ON m.id = hh.shown
+                 LEFT JOIN manga_edit e ON e.manga_id = m.id
+                 LEFT JOIN chapter c ON c.manga_id = hh.manga_id AND c.url = hh.chapter_url
+                 GROUP BY hh.shown
+                 ORDER BY t DESC
+                 LIMIT ?1",
+                merged = MERGED_OF.replace('X', "h.manga_id")
+            ),
         )?;
         let rows = stmt.query_map([limit], |r| {
             let chapter = match r.get::<_, Option<i64>>(4)? {
@@ -647,16 +686,20 @@ impl ProfileStore {
     /// Take a manga off the History screen. Like Mihon, this resets when it was read rather
     /// than deleting the rows, so its Reading Time stays in Stats.
     pub fn remove_from_history(&self, manga_id: i64) -> Result<()> {
-        self.db.execute("UPDATE history SET last_read = 0 WHERE manga_id = ?1", [manga_id])?;
+        self.db.execute(&format!("UPDATE history SET last_read = 0 WHERE manga_id IN {OWNERS}"), [manga_id])?;
         Ok(())
     }
 
     /// Total Reading Time per manga (millis), most-read first. Includes manga no longer in the Library.
     pub fn reading_time_by_manga(&self) -> Result<Vec<(i64, String, i64)>> {
         let mut stmt = self.db.prepare(
-            "SELECT m.id, COALESCE(e.title, m.title), SUM(h.read_duration) AS t
-             FROM history h JOIN manga m ON m.id = h.manga_id LEFT JOIN manga_edit e ON e.manga_id = m.id
-             GROUP BY m.id HAVING t > 0 ORDER BY t DESC",
+            &format!(
+                "WITH hh AS (SELECT h.read_duration, COALESCE({merged}, h.manga_id) AS shown FROM history h)
+                 SELECT m.id, COALESCE(e.title, m.title), SUM(hh.read_duration) AS t
+                 FROM hh JOIN manga m ON m.id = hh.shown LEFT JOIN manga_edit e ON e.manga_id = m.id
+                 GROUP BY m.id HAVING t > 0 ORDER BY t DESC",
+                merged = MERGED_OF.replace('X', "h.manga_id")
+            ),
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -673,18 +716,49 @@ impl ProfileStore {
 
     /// Recently read manga (history), newest first.
     pub fn recent(&self, limit: i64) -> Result<Vec<(LibraryEntry, i64)>> {
+        // A Source of a merged manga counts for the merged manga.
         let sql = format!(
-            "{} WHERE EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id AND h.last_read > 0)
-             ORDER BY (SELECT MAX(last_read) FROM history h WHERE h.manga_id = m.id) DESC LIMIT ?1",
-            library_select()
+            "SELECT COALESCE({merged}, h.manga_id) AS shown, MAX(h.last_read) AS t
+             FROM history h WHERE h.last_read > 0 GROUP BY shown ORDER BY t DESC LIMIT ?1",
+            merged = MERGED_OF.replace('X', "h.manga_id")
         );
         let mut stmt = self.db.prepare(&sql)?;
-        let rows = stmt.query_map([limit], |r| {
-            let e = entry_from_row(r)?;
-            let t = e.last_read;
-            Ok((e, t))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let rows: Vec<(i64, i64)> = stmt.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, t) in rows {
+            if let Some(e) = self.manga(id)? {
+                out.push((e, t));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Manga in the Library that a merged manga in the Library stands for.
+    pub fn merged_sources_in_library(&self) -> Result<std::collections::HashSet<i64>> {
+        let mut stmt = self.db.prepare(
+            "SELECT r.manga_id FROM merged r JOIN manga mm ON mm.id = r.merge_id
+             WHERE r.manga_id IS NOT NULL AND r.manga_source != 6969 AND mm.favorite = 1",
+        )?;
+        let ids = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// A merged manga's counts, from its one chapter list (it has no chapters of its own).
+    fn fill_merged_counts(&self, m: &mut LibraryEntry) -> Result<()> {
+        let g = self.gathered(m.id)?;
+        let downloaded = self.downloaded_chapters(m.id)?;
+        let any = |c: &ChapterInfo, f: &dyn Fn(&ChapterInfo) -> bool| f(c) || g.copies.get(&c.id).is_some_and(|l| l.iter().any(f));
+        m.total_chapters = g.shown.len() as i64;
+        m.unread_chapters = g.shown.iter().filter(|c| !c.read).count() as i64;
+        m.bookmarked_chapters = g.shown.iter().filter(|c| c.bookmark).count() as i64;
+        m.downloaded_chapters = g.shown.iter().filter(|c| any(c, &|x| downloaded.contains(&x.id))).count() as i64;
+        m.started = g.shown.iter().any(|c| any(c, &|x| x.read || x.last_page_read > 0));
+        m.last_read = self.db.query_row(
+            &format!("SELECT COALESCE(MAX(last_read), 0) FROM history WHERE manga_id IN {OWNERS}"),
+            [m.id],
+            |r| r.get(0),
+        )?;
+        Ok(())
     }
 
     // ---- page bookmarks & page counts ----------------------------------------------------------
@@ -711,9 +785,11 @@ impl ProfileStore {
     /// A manga's page bookmarks in reading order: (chapter id, chapter name, page).
     pub fn manga_page_bookmarks(&self, manga_id: i64) -> Result<Vec<(i64, String, i64)>> {
         let mut stmt = self.db.prepare(
-            "SELECT c.id, c.name, b.page FROM page_bookmark b JOIN chapter c ON c.id = b.target
-             WHERE b.kind = 'chapter' AND c.manga_id = ?1
-             ORDER BY c.source_order DESC, c.chapter_number ASC, b.page ASC",
+            &format!(
+                "SELECT c.id, c.name, b.page FROM page_bookmark b JOIN chapter c ON c.id = b.target
+                 WHERE b.kind = 'chapter' AND c.manga_id IN {OWNERS}
+                 ORDER BY c.source_order DESC, c.chapter_number ASC, b.page ASC"
+            ),
         )?;
         let rows = stmt.query_map([manga_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -730,9 +806,11 @@ impl ProfileStore {
     /// Known page counts of a manga's chapters (from reading or downloading them).
     pub fn chapter_page_counts(&self, manga_id: i64) -> Result<std::collections::HashMap<i64, i64>> {
         let mut stmt = self.db.prepare(
-            "SELECT c.id, COALESCE(p.pages, d.pages) FROM chapter c
-             LEFT JOIN chapter_pages p ON p.chapter_id = c.id LEFT JOIN download d ON d.chapter_id = c.id
-             WHERE c.manga_id = ?1 AND COALESCE(p.pages, d.pages) > 0",
+            &format!(
+                "SELECT c.id, COALESCE(p.pages, d.pages) FROM chapter c
+                 LEFT JOIN chapter_pages p ON p.chapter_id = c.id LEFT JOIN download d ON d.chapter_id = c.id
+                 WHERE c.manga_id IN {OWNERS} AND COALESCE(p.pages, d.pages) > 0"
+            ),
         )?;
         let rows = stmt.query_map([manga_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)

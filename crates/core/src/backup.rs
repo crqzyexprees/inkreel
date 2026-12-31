@@ -390,9 +390,12 @@ pub fn create(store: &ProfileStore) -> Result<Backup> {
                   favorite, favorite_modified_at, viewer_flags, chapter_flags, update_strategy,
                   excluded_scanlators, notes, initialized, memo, next_update
            FROM manga m
-           WHERE favorite = 1
+           WHERE (favorite = 1
               OR EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id)
-              OR EXISTS (SELECT 1 FROM tracking t WHERE t.manga_id = m.id)
+              OR EXISTS (SELECT 1 FROM tracking t WHERE t.manga_id = m.id))
+             -- Merged manga wait for their references to be written too: without them Komikku
+             -- would get an entry with no Sources. Their Sources go as the plain manga they are.
+             AND source != 6969
            ORDER BY id"#,
     )?;
     let mut rows = stmt.query([])?;

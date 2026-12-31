@@ -35,7 +35,7 @@ pub struct MigrateReport {
 }
 
 /// Same chapter number (ignores float noise). Number ≤ 0 means "unknown" and never matches.
-fn key(n: f64) -> Option<i64> {
+pub(crate) fn key(n: f64) -> Option<i64> {
     (n > 0.0).then(|| (n * 1000.0).round() as i64)
 }
 

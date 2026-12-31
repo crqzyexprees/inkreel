@@ -6,9 +6,11 @@
 //! one to the merged manga itself, where the duplicates mode lives. It has no chapters of its
 //! own: its list is its Sources' own chapters, gathered.
 
+use std::collections::{HashMap, HashSet};
+
 use rusqlite::{OptionalExtension, params};
 
-use crate::{Error, Result, library::ProfileStore, now_millis};
+use crate::{ChapterInfo, Error, Result, library::ProfileStore, migrate::key, now_millis};
 
 /// Komikku's `MERGED_SOURCE_ID`.
 pub const MERGED_SOURCE: i64 = 6969;
@@ -414,6 +416,126 @@ impl ProfileStore {
     }
 }
 
+/// A merged manga's one chapter list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gathered {
+    /// The list as shown, newest first by chapter number. A chapter here is read (or
+    /// bookmarked) when it or a hidden copy of it is; `source_order` is its place in this list.
+    pub shown: Vec<ChapterInfo>,
+    /// The copies hidden behind a shown chapter (same chapter number, another of the Sources).
+    pub copies: HashMap<i64, Vec<ChapterInfo>>,
+}
+
+/// Gather the Sources' chapter lists into one. `lists`: each Source's (priority, reference id,
+/// chapters); a lower priority comes first, the reference id settles a tie.
+///
+/// By priority is Komikku's rule exactly: going through the Sources in order, a chapter with
+/// a recognised number is skipped when a Source before it already gave that number. So two
+/// scanlators' versions on one Source both stay, and chapters without a number are all shown.
+pub fn gather(mut lists: Vec<(i64, i64, Vec<ChapterInfo>)>, mode: Duplicates) -> Gathered {
+    lists.sort_by_key(|(priority, reference, _)| (*priority, *reference));
+    let lists: Vec<Vec<ChapterInfo>> = lists.into_iter().map(|(_, _, l)| l).collect();
+    let (mut shown, mut hidden): (Vec<ChapterInfo>, Vec<ChapterInfo>) = (Vec::new(), Vec::new());
+    match mode {
+        Duplicates::All => shown = lists.into_iter().flatten().collect(),
+        Duplicates::ByPriority => {
+            for list in lists {
+                // Numbers the Sources before this one gave.
+                let taken: HashSet<i64> = shown.iter().filter_map(|c| key(c.chapter_number)).collect();
+                for c in list {
+                    if key(c.chapter_number).is_some_and(|k| taken.contains(&k)) { hidden.push(c) } else { shown.push(c) }
+                }
+            }
+        }
+        Duplicates::MostChapters | Duplicates::HighestChapter => {
+            let score = |l: &Vec<ChapterInfo>| match mode {
+                Duplicates::MostChapters => l.len() as f64,
+                _ => l.iter().map(|c| c.chapter_number).fold(f64::MIN, f64::max),
+            };
+            // The first of the best, in the Sources' order.
+            let mut best: Option<(usize, f64)> = None;
+            for (i, l) in lists.iter().enumerate() {
+                if !l.is_empty() && best.is_none_or(|(_, s)| score(l) > s) {
+                    best = Some((i, score(l)));
+                }
+            }
+            for (i, l) in lists.into_iter().enumerate() {
+                if Some(i) == best.map(|(b, _)| b) { shown = l } else { hidden.extend(l) }
+            }
+        }
+    }
+
+    // Newest first by number. A chapter without one goes by its date among the numbered.
+    let (mut numbered, mut rest): (Vec<ChapterInfo>, Vec<ChapterInfo>) = shown.into_iter().partition(|c| key(c.chapter_number).is_some());
+    numbered.sort_by(|a, b| b.chapter_number.total_cmp(&a.chapter_number));
+    rest.sort_by_key(|c| std::cmp::Reverse(c.date_upload));
+    let mut shown = Vec::with_capacity(numbered.len() + rest.len());
+    let mut rest = rest.into_iter().peekable();
+    for c in numbered {
+        while rest.peek().is_some_and(|r| r.date_upload > c.date_upload) {
+            shown.extend(rest.next());
+        }
+        shown.push(c);
+    }
+    shown.extend(rest);
+
+    // What was read on a hidden copy is read: the first shown chapter of that number, from
+    // another manga, stands for it.
+    let mut copies: HashMap<i64, Vec<ChapterInfo>> = HashMap::new();
+    for h in hidden {
+        let Some(k) = key(h.chapter_number) else { continue };
+        if let Some(s) = shown.iter().find(|s| s.manga_id != h.manga_id && key(s.chapter_number) == Some(k)) {
+            copies.entry(s.id).or_default().push(h);
+        }
+    }
+    for (i, c) in shown.iter_mut().enumerate() {
+        if let Some(l) = copies.get(&c.id) {
+            c.read |= l.iter().any(|x| x.read);
+            c.bookmark |= l.iter().any(|x| x.bookmark);
+        }
+        c.source_order = i as i64;
+    }
+    Gathered { shown, copies }
+}
+
+impl ProfileStore {
+    /// A merged manga's chapter list: each Source's chapters without the scanlators that Source
+    /// hides, then without the ones the merged manga hides, then duplicates handled.
+    pub fn gathered(&self, merged: i64) -> Result<Gathered> {
+        let own_hidden = self.excluded_scanlators(merged)?;
+        let mut lists = Vec::new();
+        for s in self.merge_sources(merged)? {
+            // A reference whose manga isn't here has nothing to show.
+            let Some(id) = s.manga_id else { continue };
+            let mut list = self.chapters_shown(id)?;
+            if !own_hidden.is_empty() {
+                list.retain(|c| c.scanlator.as_ref().is_none_or(|x| !own_hidden.contains(x)));
+            }
+            lists.push((s.priority, s.ref_id, list));
+        }
+        Ok(gather(lists, self.duplicates(merged)?))
+    }
+
+    /// The manga whose chapters are this manga's: a merged manga's Sources, else itself.
+    pub fn chapter_owners(&self, manga_id: i64) -> Result<Vec<i64>> {
+        if !self.is_merged(manga_id)? {
+            return Ok(vec![manga_id]);
+        }
+        Ok(self.merge_sources(manga_id)?.into_iter().filter_map(|s| s.manga_id).collect())
+    }
+
+    /// Mark chapters of a merged manga's list read or unread, and the copies hidden behind
+    /// them with them, so a change of order doesn't bring them back as unread.
+    pub fn set_chapters_read_with_copies(&self, merged: i64, chapter_ids: &[i64], read: bool) -> Result<()> {
+        let g = self.gathered(merged)?;
+        let mut ids = chapter_ids.to_vec();
+        for id in chapter_ids {
+            ids.extend(g.copies.get(id).into_iter().flatten().map(|c| c.id));
+        }
+        self.set_chapters_read(&ids, read)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,5 +760,206 @@ mod tests {
         store.db.execute("DELETE FROM manga WHERE id = ?1", [a]).unwrap();
         let s = store.merge_sources(m).unwrap();
         assert_eq!((s[0].manga_id, s[0].source, s[0].url.as_str(), s[0].title.as_str()), (None, 1, "/1/A", ""));
+    }
+
+    // ---- one chapter list -------------------------------------------------------------------
+
+    use crate::library::SourceChapter;
+
+    /// Give a manga chapters: (number, scanlator), newest first. 0 = no recognised number.
+    fn chapters(store: &ProfileStore, manga: i64, list: &[(f64, &str)]) {
+        let list: Vec<SourceChapter> = list
+            .iter()
+            .enumerate()
+            .map(|(i, (n, scan))| SourceChapter {
+                url: format!("/{manga}/{n}/{scan}"),
+                name: format!("{manga}:{n}{scan}"),
+                scanlator: (!scan.is_empty()).then(|| scan.to_string()),
+                date_upload: (*n * 1000.0) as i64 + if *n == 0.0 { 3500 } else { 0 },
+                chapter_number: *n,
+                source_order: i as i64,
+            })
+            .collect();
+        store.sync_chapters(manga, &list).unwrap();
+    }
+
+    fn names(list: &[ChapterInfo]) -> Vec<&str> {
+        list.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    fn chapter(store: &ProfileStore, manga: i64, name: &str) -> ChapterInfo {
+        store.chapters(manga).unwrap().into_iter().find(|c| c.name == name).unwrap()
+    }
+
+    /// A (source 1): 3 by x, 3 by y, 2, 1. B (source 2): 4, 3, and one without a number.
+    fn two(store: &ProfileStore) -> (i64, i64, i64) {
+        let (a, b) = (manga(store, 1, "A", true), manga(store, 2, "B", true));
+        chapters(store, a, &[(3.0, "x"), (3.0, "y"), (2.0, ""), (1.0, "")]);
+        chapters(store, b, &[(4.0, ""), (0.0, ""), (3.0, "")]);
+        let m = store.merge_manga(a, b).unwrap().id();
+        (m, a, b)
+    }
+
+    #[test]
+    fn by_priority_skips_a_number_an_earlier_source_gave() {
+        let (_dir, store) = store();
+        let (m, a, b) = two(&store);
+        let g = store.gathered(m).unwrap();
+        // Newest first; A's two versions of 3 both stay, B's 3 is behind them; the chapter
+        // without a number (dated between 3 and 4) is kept.
+        assert_eq!(names(&g.shown), [format!("{b}:4"), format!("{b}:0"), format!("{a}:3x"), format!("{a}:3y"), format!("{a}:2"), format!("{a}:1")]);
+        assert_eq!(g.shown.iter().map(|c| c.source_order).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+        let a3 = chapter(&store, a, &format!("{a}:3x")).id;
+        assert_eq!(names(&g.copies[&a3]), [format!("{b}:3")]);
+        assert_eq!(g.copies.len(), 1);
+        assert_eq!(store.chapters_shown(m).unwrap(), g.shown);
+        assert!(g.shown.iter().all(|c| c.manga_id == a || c.manga_id == b), "each chapter stays its own manga's");
+
+        // B first: its 3 is shown once, A's two are behind it, A fills in 2 and 1.
+        let b_ref = store.merge_sources(m).unwrap()[1].ref_id;
+        store.move_merge_source(b_ref, true).unwrap();
+        let g = store.gathered(m).unwrap();
+        assert_eq!(names(&g.shown), [format!("{b}:4"), format!("{b}:0"), format!("{b}:3"), format!("{a}:2"), format!("{a}:1")]);
+        assert_eq!(g.copies[&chapter(&store, b, &format!("{b}:3")).id].len(), 2);
+    }
+
+    #[test]
+    fn the_other_modes() {
+        let (_dir, store) = store();
+        let (m, a, b) = two(&store);
+        store.set_duplicates(m, Duplicates::All).unwrap();
+        let g = store.gathered(m).unwrap();
+        assert_eq!(g.shown.len(), 7);
+        assert!(g.copies.is_empty());
+        store.set_duplicates(m, Duplicates::MostChapters).unwrap();
+        assert!(store.gathered(m).unwrap().shown.iter().all(|c| c.manga_id == a));
+        assert_eq!(store.gathered(m).unwrap().shown.len(), 4);
+        store.set_duplicates(m, Duplicates::HighestChapter).unwrap();
+        let g = store.gathered(m).unwrap();
+        assert!(g.shown.iter().all(|c| c.manga_id == b));
+        assert_eq!(g.copies[&chapter(&store, b, &format!("{b}:3")).id].len(), 2, "A's 3s are behind B's");
+        // Nothing to gather: an empty list, not a panic.
+        assert_eq!(gather(Vec::new(), Duplicates::MostChapters), Gathered::default());
+        assert_eq!(gather(vec![(0, 1, Vec::new())], Duplicates::HighestChapter), Gathered::default());
+    }
+
+    #[test]
+    fn read_on_a_hidden_copy_counts_as_read() {
+        let (_dir, store) = store();
+        let (m, a, b) = two(&store);
+        let (a3, b3) = (chapter(&store, a, &format!("{a}:3x")).id, chapter(&store, b, &format!("{b}:3")).id);
+        assert_eq!(store.manga(m).unwrap().unwrap().unread_chapters, 6);
+        // Read on B (on the phone, say), where it's hidden here.
+        store.set_chapters_read(&[b3], true).unwrap();
+        let shown = store.chapters_shown(m).unwrap();
+        assert!(shown.iter().find(|c| c.id == a3).unwrap().read);
+        let e = store.manga(m).unwrap().unwrap();
+        assert_eq!((e.total_chapters, e.unread_chapters, e.started), (6, 5, true));
+        // Marking the shown one unread clears the copy too, and read marks it.
+        store.set_chapters_read_with_copies(m, &[a3], false).unwrap();
+        assert!(!chapter(&store, b, &format!("{b}:3")).read);
+        assert_eq!(store.manga(m).unwrap().unwrap().unread_chapters, 6);
+        store.set_chapters_read_with_copies(m, &[a3], true).unwrap();
+        assert!(chapter(&store, b, &format!("{b}:3")).read && chapter(&store, a, &format!("{a}:3x")).read);
+        // After a change of order the chapter is still read.
+        let b_ref = store.merge_sources(m).unwrap()[1].ref_id;
+        store.move_merge_source(b_ref, true).unwrap();
+        assert!(store.chapters_shown(m).unwrap().iter().find(|c| c.id == b3).unwrap().read);
+    }
+
+    #[test]
+    fn the_library_shows_the_merged_manga_and_hides_its_sources() {
+        let (_dir, store) = store();
+        let (m, a, b) = two(&store);
+        let other = manga(&store, 3, "Z", true);
+        let ids = |l: Vec<crate::LibraryEntry>| l.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(store.library().unwrap()), [m, other]);
+        assert_eq!(ids(store.library_all().unwrap()), [a, m, b, other]);
+        let e = store.library().unwrap().into_iter().find(|e| e.id == m).unwrap();
+        assert_eq!((e.total_chapters, e.unread_chapters, e.started, e.downloaded_chapters), (6, 6, false, 0));
+        assert_eq!(store.chapter_owners(m).unwrap(), [a, b]);
+        assert_eq!(store.chapter_owners(a).unwrap(), [a]);
+
+        store.set_setting(crate::library::SHOW_MERGED_SOURCES_KEY, "1").unwrap();
+        assert_eq!(store.library().unwrap().len(), 4);
+        store.set_setting(crate::library::SHOW_MERGED_SOURCES_KEY, "0").unwrap();
+        // Out of the Library, its Sources are plain manga again.
+        store.set_favorite(m, false).unwrap();
+        assert_eq!(ids(store.library().unwrap()), [a, b, other]);
+    }
+
+    #[test]
+    fn history_and_reading_time_come_under_the_merged_manga() {
+        let (_dir, store) = store();
+        let (m, a, b) = two(&store);
+        let other = manga(&store, 3, "Z", true);
+        chapters(&store, other, &[(1.0, "")]);
+        store.record_progress(chapter(&store, a, &format!("{a}:1")).id, 3, false, 1000).unwrap();
+        store.record_progress(chapter(&store, other, &format!("{other}:1")).id, 1, false, 500).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        store.record_progress(chapter(&store, b, &format!("{b}:4")).id, 2, true, 2000).unwrap();
+
+        let h = store.history(10).unwrap();
+        assert_eq!(h.iter().map(|e| e.manga_id).collect::<Vec<_>>(), [m, other], "one line for the merged manga, newest first");
+        assert_eq!((h[0].title.as_str(), h[0].chapter.as_ref().map(|c| c.manga_id)), ("A", Some(b)));
+        assert_eq!(store.reading_time_by_manga().unwrap(), [(m, "A".to_owned(), 3000), (other, "Z".to_owned(), 500)]);
+        let recent = store.recent(10).unwrap();
+        assert_eq!(recent.iter().map(|(e, _)| e.id).collect::<Vec<_>>(), [m, other]);
+        assert!(recent[0].0.last_read > 0 && recent[0].0.started);
+        // Taking it off History covers every Source.
+        store.remove_from_history(m).unwrap();
+        assert_eq!(store.history(10).unwrap().iter().map(|e| e.manga_id).collect::<Vec<_>>(), [other]);
+    }
+
+    #[test]
+    fn downloads_and_page_counts_cover_every_source() {
+        let (dir, store) = store();
+        let (m, a, b) = two(&store);
+        let (a1, b4, b3) = (chapter(&store, a, &format!("{a}:1")).id, chapter(&store, b, &format!("{b}:4")).id, chapter(&store, b, &format!("{b}:3")).id);
+        for id in [a1, b4, b3] {
+            store.record_download(id, &dir.path().join(format!("{id}.cbz")), 10, 100).unwrap();
+        }
+        store.set_chapter_pages(b4, 20).unwrap();
+        store.set_page_bookmark("chapter", a1, 2, true).unwrap();
+        assert_eq!(store.downloaded_chapters(m).unwrap(), [a1, b4, b3].into_iter().collect());
+        assert_eq!(store.chapter_page_counts(m).unwrap()[&b4], 20);
+        assert_eq!(store.manga_page_bookmarks(m).unwrap().len(), 1);
+        // b3 is a hidden copy: its Download shows on the chapter in front of it, counted once.
+        assert_eq!(store.manga(m).unwrap().unwrap().downloaded_chapters, 3);
+        assert_eq!(store.downloaded_chapters(a).unwrap(), [a1].into_iter().collect());
+    }
+
+    #[test]
+    fn a_reference_without_its_manga_is_skipped() {
+        let (_dir, store) = store();
+        let (m, a, b) = two(&store);
+        store.db.execute("DELETE FROM manga WHERE id = ?1", [a]).unwrap();
+        let shown = store.chapters_shown(m).unwrap();
+        assert_eq!(shown.len(), 3);
+        assert!(shown.iter().all(|c| c.manga_id == b));
+        assert_eq!(store.chapter_owners(m).unwrap(), [b]);
+        assert_eq!(store.manga(m).unwrap().unwrap().total_chapters, 3);
+        assert_eq!(store.merge_sources(m).unwrap().len(), 2, "still listed, so it can be removed");
+    }
+
+    #[test]
+    fn hidden_scanlators_apply_before_duplicates() {
+        let (_dir, store) = store();
+        let (m, a, b) = two(&store);
+        // A hides x itself; the merged manga hides y everywhere: B's 3 fills the gap.
+        store.set_excluded_scanlators(a, &["x".to_owned()]).unwrap();
+        store.set_excluded_scanlators(m, &["y".to_owned()]).unwrap();
+        let g = store.gathered(m).unwrap();
+        assert_eq!(names(&g.shown), [format!("{b}:4"), format!("{b}:0"), format!("{b}:3"), format!("{a}:2"), format!("{a}:1")]);
+        assert!(g.copies.is_empty());
+    }
+
+    #[test]
+    fn backups_leave_merged_manga_out_until_references_are_written() {
+        let (_dir, store) = store();
+        let (_m, _a, _b) = two(&store);
+        let backup = crate::backup::create(&store).unwrap();
+        let sources: Vec<i64> = backup.manga.iter().map(|m| m.source.unwrap_or(0)).collect();
+        assert_eq!(sources, [1, 2]);
     }
 }
