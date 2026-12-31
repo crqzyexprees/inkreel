@@ -128,6 +128,14 @@ pub(crate) fn feed_value(position: i64) -> Vec<u8> {
     value(&json!([position]), &json!([]))
 }
 
+/// Whether `key` is a Feed of a saved search this device has no register for at all (a saved
+/// search removed here does have one).
+fn feed_waits_for_its_search(key: &str, state: &State) -> bool {
+    let mut it = key.splitn(4, SEP);
+    let (Some("f"), Some(source), Some(_), Some(name)) = (it.next(), it.next(), it.next(), it.next()) else { return false };
+    !name.is_empty() && !state.regs.contains_key(&format!("s{SEP}{source}{SEP}{name}"))
+}
+
 /// `cmp`: read, bookmark, page reached, last read (ms), Reading Time (ms). The rest rides
 /// along so another device can make the row.
 pub(crate) fn chapter_value(cmp: [i64; 5], name: &str, scanlator: Option<&str>, number: f64, date_upload: i64, source_order: i64) -> Vec<u8> {
@@ -250,6 +258,16 @@ impl ProfileStore {
         // made now. Stamped as early as can be (or at the Library's own time, when it has one),
         // it can't undo what other devices changed since; what only this device has still spreads.
         let first = state.regs.is_empty() && self.setting("sync_captured")?.is_none();
+        // A build from before Feeds kept the Feed registers it was sent without making the
+        // Feeds. Made now, once, or they'd look removed here.
+        if self.setting("sync_feeds")?.is_none() {
+            let held: BTreeSet<String> =
+                state.regs.iter().filter(|(k, r)| k.starts_with('f') && r.value.is_some()).map(|(k, _)| k.clone()).collect();
+            if !held.is_empty() {
+                self.apply(&state, &held, now_ms)?;
+            }
+            self.set_setting("sync_feeds", "1")?;
+        }
         let real_now = now_ms;
         let now_ms = if first { 1 } else { now_ms };
         let mut changed: Vec<String> = Vec::new();
@@ -417,6 +435,9 @@ impl ProfileStore {
             .regs
             .iter()
             .filter(|(k, r)| k.starts_with(['k', 'g', 'e', 's', 'f']) && r.value.is_some() && !present.contains(*k))
+            // A Feed whose saved search hasn't arrived yet (its file is still being copied) was
+            // never made here: that's not a Feed removed here.
+            .filter(|(k, _)| !feed_waits_for_its_search(k, &state))
             .map(|(k, _)| k.clone())
             .collect();
         for key in gone {
@@ -469,9 +490,20 @@ impl ProfileStore {
 
     /// Writes registers another device won into the Library.
     fn apply(&self, state: &State, changed: &BTreeSet<String>, now_ms: u64) -> Result<()> {
+        // A saved search that arrives brings in the Feeds that were waiting for it.
+        let waiting: BTreeSet<String> = changed
+            .iter()
+            .filter(|k| k.starts_with('s') && state.regs[*k].value.is_some())
+            .flat_map(|k| {
+                let rest = k[1..].to_owned();
+                let (source, name) = rest[SEP.len_utf8()..].split_once(SEP).map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap_or_default();
+                ["0", "1"].map(|g| format!("f{SEP}{source}{SEP}{g}{SEP}{name}"))
+            })
+            .filter(|f| !changed.contains(f) && state.regs.get(f).is_some_and(|r| r.value.is_some()))
+            .collect();
         // Feeds after saved searches: a Feed points at one.
         for kind in ['m', 'k', 'c', 'g', 'e', 's', 'f'] {
-            for key in changed.iter().filter(|k| k.starts_with(kind)) {
+            for key in changed.iter().chain(&waiting).filter(|k| k.starts_with(kind)) {
                 let reg = &state.regs[key];
                 let mut it = key.splitn(4, SEP).skip(1);
                 match kind {
@@ -1189,6 +1221,48 @@ mod tests {
         assert_eq!(feed_list(&b.store), ["42:Love stories"]);
         let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
         assert_eq!(r.local_changes, 0);
+    }
+
+    #[test]
+    fn a_feed_that_arrives_before_its_saved_search_waits_for_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = SyncKey::generate();
+        let (a, b) = (device(), device());
+        let romance = a.store.save_search(42, "Romance", "love", "[]").unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        a.store.add_feed(42, Some(romance), true).unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        let whole = folder.path().join(a.store.sync_file_name().unwrap());
+        let bytes = std::fs::read(&whole).unwrap();
+        std::fs::write(&whole, &bytes[..bytes.len() / 2]).unwrap(); // still being copied
+        let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
+        std::fs::write(&whole, &bytes).unwrap(); // now complete
+        let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(r.local_changes, 0, "a Feed that couldn't be shown yet isn't a Feed removed here");
+        assert_eq!(feed_list(&b.store), ["42:Romance"], "shown once its saved search is here");
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(feed_list(&a.store), ["42:Romance"], "A never removed its Feed");
+    }
+
+    /// A build from before Feeds kept the Feed registers it was sent without showing them.
+    #[test]
+    fn feeds_held_since_a_build_without_them_show_up_after_the_upgrade() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = SyncKey::generate();
+        let (a, b) = (device(), device());
+        let romance = a.store.save_search(42, "Romance", "love", "[]").unwrap();
+        a.store.add_feed(42, None, true).unwrap();
+        a.store.add_feed(42, Some(romance), true).unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
+        // As the old build left it: the registers, no Feeds.
+        b.store.db.execute("DELETE FROM feed", []).unwrap();
+        b.store.db.execute("DELETE FROM setting WHERE key = 'sync_feeds'", []).unwrap();
+        let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(r.local_changes, 0, "{r:?}");
+        assert_eq!(feed_list(&b.store), ["42", "42:Romance"]);
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(feed_list(&a.store), ["42", "42:Romance"]);
     }
 
     /// SQLite matches names without regard to case only for A–Z, so the key must too.

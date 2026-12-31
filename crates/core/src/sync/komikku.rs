@@ -256,7 +256,10 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
             continue;
         }
         let key = feed_key(f.source, f.is_global(), name.as_deref());
-        let unchanged = base_feeds.contains(&key);
+        // Its last file says little: Komikku's merged uploads have no Feeds, its unmerged ones
+        // do. So a Feed this Profile already knows, removed here or not, is never news; the
+        // cost is that one removed here can't be brought back from the phone's file.
+        let unchanged = base_feeds.contains(&key) || held.regs.contains_key(&key);
         // The Feed carries its own copy of its saved search, which field 600 needn't have.
         if let (Some(s), Some(name)) = (&f.saved_search, &name)
             && !file_saved.contains(&(f.source, name.to_ascii_lowercase()))
@@ -1676,6 +1679,29 @@ mod bridge_tests {
         let (r, _) = bridge(&b.store, &without.encode_to_vec(), Some(&file), wall()).unwrap();
         assert_eq!(r.taken, 0, "{r:?}");
         assert_eq!(b.store.all_feeds().unwrap().len(), 3);
+    }
+
+    /// Komikku's merged uploads have no Feeds and its unmerged ones do, so its last file says
+    /// nothing about whether a Feed is news.
+    #[test]
+    fn a_feed_removed_here_stays_removed_when_the_phone_uploads_unmerged_again() {
+        let mut b = paired();
+        b.phone.db.feeds = vec![tachibk::BackupFeed { source: 42, global: Some(true), saved_search: None }];
+        let with = b.phone.backup().encode_to_vec();
+        let mut m = Backup::decode_bytes(&with).unwrap();
+        m.feeds.clear();
+        let without = m.encode_to_vec();
+        b.store.phone_take(Some(&with), wall()).unwrap();
+        assert_eq!(b.store.feeds().unwrap().len(), 1);
+        b.store.phone_take(Some(&without), wall()).unwrap();
+        assert_eq!(b.store.feeds().unwrap().len(), 1);
+        let id = b.store.feeds().unwrap()[0].id;
+        b.store.remove_feed(id).unwrap();
+        b.store.phone_take(None, wall()).unwrap();
+        assert_eq!(b.store.feeds().unwrap().len(), 0);
+        b.tick();
+        let (r, _) = b.store.phone_take(Some(&with), wall()).unwrap();
+        assert_eq!(b.store.feeds().unwrap().len(), 0, "removed here");
     }
 
     #[test]
