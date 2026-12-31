@@ -1055,13 +1055,126 @@ mod tests {
         assert!(g.copies.is_empty());
     }
 
-    #[test]
-    fn backups_leave_merged_manga_out_until_references_are_written() {
-        let (_dir, store) = store();
-        let (_m, _a, _b) = two(&store);
+    // ---- Backups ----------------------------------------------------------------------------
+
+    type Ref<'a> = (bool, bool, i32, i32, bool, &'a str, &'a str, i64);
+
+    fn refs(m: &tachibk::BackupManga) -> Vec<Ref<'_>> {
+        m.merged_manga_references
+            .iter()
+            .map(|r| (r.is_info_manga, r.get_chapter_updates, r.chapter_sort_mode, r.chapter_priority, r.download_chapters, r.merge_url.as_str(), r.manga_url.as_str(), r.manga_source_id))
+            .collect()
+    }
+
+    /// A and B merged, B out of the Library, the mode "most chapters"; and its Backup.
+    fn backed_up() -> (tempfile::TempDir, ProfileStore, i64, tachibk::Backup) {
+        let (dir, store) = store();
+        let (m, _a, b) = two(&store);
+        store.set_favorite(b, false).unwrap();
+        store.set_duplicates(m, Duplicates::MostChapters).unwrap();
         let backup = crate::backup::create(&store).unwrap();
+        (dir, store, m, backup)
+    }
+
+    #[test]
+    fn a_backup_carries_a_merged_manga_as_komikku_writes_it() {
+        let (_dir, _store, _m, backup) = backed_up();
         let sources: Vec<i64> = backup.manga.iter().map(|m| m.source.unwrap_or(0)).collect();
-        assert_eq!(sources, [1, 2]);
+        assert_eq!(sources, [1, 2, 6969], "the Source out of the Library is written too: Komikku drops a reference whose manga isn't in the file");
+        let merged = &backup.manga[2];
+        assert_eq!(merged.url.as_deref(), Some("/1/A"));
+        assert!(merged.chapters.is_empty());
+        assert_eq!(refs(merged), [
+            (true, true, 0, 0, true, "/1/A", "/1/A", 1),
+            (false, true, 0, 0, true, "/1/A", "/2/B", 2),
+            (false, false, 2, -1, false, "/1/A", "/1/A", 6969),
+        ]);
+        assert!(backup.manga[..2].iter().all(|m| m.merged_manga_references.is_empty()));
+    }
+
+    #[test]
+    fn a_backup_restores_a_merged_manga_into_an_empty_profile() {
+        let (_dir, first, m, backup) = backed_up();
+        let (_dir2, second) = store();
+        let report = crate::backup::restore(&second, &backup).unwrap();
+        assert_eq!(report.merged_added, 1);
+        let got = second.find_manga(MERGED_SOURCE, "/1/A").unwrap().expect("the merged manga");
+        assert_eq!(titles(&second, got), ["A", "B"]);
+        assert_eq!(second.duplicates(got).unwrap(), Duplicates::MostChapters);
+        let list = |s: &ProfileStore, id| s.gathered(id).unwrap().shown.iter().map(|c| c.url.clone()).collect::<Vec<_>>();
+        assert_eq!(list(&second, got), list(&first, m));
+        assert_eq!(second.library().unwrap().iter().map(|e| e.id).collect::<Vec<_>>(), [got]);
+        // Again: nothing more.
+        let report = crate::backup::restore(&second, &backup).unwrap();
+        assert_eq!((report.merged_added, report.manga_added), (0, 0));
+        assert_eq!(titles(&second, got), ["A", "B"]);
+    }
+
+    #[test]
+    fn a_reference_to_a_manga_not_in_the_file_gets_a_bare_one() {
+        // As the phone writes it: the Source it merged with isn't in its Library, nor in the file.
+        let (_dir, _first, _m, mut backup) = backed_up();
+        backup.manga.remove(1);
+        let (_dir2, second) = store();
+        crate::backup::restore(&second, &backup).unwrap();
+        let got = second.find_manga(MERGED_SOURCE, "/1/A").unwrap().unwrap();
+        let s = second.merge_sources(got).unwrap();
+        assert_eq!(s.iter().map(|x| (x.source, x.url.as_str(), x.title.as_str(), x.in_library, x.chapters)).collect::<Vec<_>>(), [
+            (1, "/1/A", "A", true, 4),
+            (2, "/2/B", "A", false, 0),
+        ]);
+        assert!(s[1].manga_id.is_some(), "a bare manga holds the place until a Refresh fills it");
+    }
+
+    #[test]
+    fn restoring_over_a_merge_made_here_keeps_its_settings() {
+        let (_dir, first) = store();
+        let (m, _a, _b) = two(&first);
+        let c = manga(&first, 3, "C", true);
+        first.merge_manga(m, c).unwrap();
+        first.set_duplicates(m, Duplicates::All).unwrap();
+        // There, C is the Info Source.
+        first.set_merge_info(first.merge_sources(m).unwrap()[2].ref_id).unwrap();
+        let backup = crate::backup::create(&first).unwrap();
+
+        let (_dir2, here) = store();
+        let (mine, _a, _b) = two(&here);
+        let b_ref = here.merge_sources(mine).unwrap()[1].ref_id;
+        here.set_merge_updates(b_ref, false).unwrap();
+        here.set_duplicates(mine, Duplicates::HighestChapter).unwrap();
+        let report = crate::backup::restore(&here, &backup).unwrap();
+        assert_eq!(report.merged_added, 1);
+        let s = here.merge_sources(mine).unwrap();
+        assert_eq!(s.iter().map(|x| (x.title.as_str(), x.updates, x.info)).collect::<Vec<_>>(), [("A", true, true), ("B", false, false), ("C", true, false)]);
+        assert_eq!(here.duplicates(mine).unwrap(), Duplicates::HighestChapter);
+    }
+
+    #[test]
+    fn a_merged_manga_without_its_own_reference_or_with_a_stray_one_restores() {
+        let (_dir, _first, _m, mut backup) = backed_up();
+        let refs = &mut backup.manga[2].merged_manga_references;
+        refs.truncate(1);
+        refs.push(tachibk::BackupMergedMangaReference { merge_url: "/nowhere".into(), manga_url: "/9/Z".into(), manga_source_id: 9, ..Default::default() });
+        let (_dir2, second) = store();
+        crate::backup::restore(&second, &backup).unwrap();
+        let got = second.find_manga(MERGED_SOURCE, "/1/A").unwrap().unwrap();
+        assert_eq!(titles(&second, got), ["A"]);
+        assert_eq!(second.duplicates(got).unwrap(), Duplicates::All);
+        assert!(second.find_manga(9, "/9/Z").unwrap().is_none());
+        // It can be changed like any other.
+        second.set_duplicates(got, Duplicates::ByPriority).unwrap();
+        assert_eq!(second.duplicates(got).unwrap(), Duplicates::ByPriority);
+    }
+
+    #[test]
+    fn a_source_whose_manga_is_gone_is_still_written() {
+        let (_dir, store) = store();
+        let (m, _a, b) = two(&store);
+        store.db.execute("DELETE FROM manga WHERE id = ?1", [b]).unwrap();
+        let backup = crate::backup::create(&store).unwrap();
+        let merged = backup.manga.iter().find(|x| x.source == Some(6969)).unwrap();
+        assert_eq!(refs(merged).iter().map(|r| r.6).collect::<Vec<_>>(), ["/1/A", "/2/B", "/1/A"]);
+        assert_eq!(store.merge_sources(m).unwrap().len(), 2);
     }
 
     #[test]

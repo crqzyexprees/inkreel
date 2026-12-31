@@ -68,6 +68,8 @@ pub struct RestoreReport {
     /// Feeds added (one already here is skipped). The saved searches they brought along are
     /// counted in `saved_searches_added`.
     pub feeds_added: usize,
+    /// Merged manga that gained at least one Source.
+    pub merged_added: usize,
 }
 
 /// Just the key of a raw `BackupPreference` / `BackupSourcePreferences` message.
@@ -300,6 +302,57 @@ pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
         }
     }
 
+    // Merged manga, once every manga is in: their Sources (and themselves). Only added: a
+    // reference already here keeps its settings.
+    for m in backup.manga.iter().filter(|m| m.source_id() == crate::MERGED_SOURCE) {
+        let merged: i64 =
+            tx.query_row("SELECT id FROM manga WHERE source = ?1 AND url = ?2", params![crate::MERGED_SOURCE, m.url()], |r| r.get(0))?;
+        let mut gained = false;
+        for r in m.merged_manga_references.iter().filter(|r| r.merge_url == m.url()) {
+            let own = r.manga_source_id == crate::MERGED_SOURCE;
+            let manga: i64 = if own {
+                merged
+            } else {
+                let found: Option<i64> = tx
+                    .query_row("SELECT id FROM manga WHERE source = ?1 AND url = ?2", params![r.manga_source_id, r.manga_url], |r| r.get(0))
+                    .optional()?;
+                match found {
+                    Some(id) => id,
+                    // Not in the file (Komikku leaves out a Source that isn't in its Library):
+                    // a bare manga holds its place, and a Refresh fills it in.
+                    None => {
+                        tx.execute(
+                            "INSERT INTO manga (source, url, title, favorite) VALUES (?1, ?2, ?3, 0)",
+                            params![r.manga_source_id, r.manga_url, m.title],
+                        )?;
+                        tx.last_insert_rowid()
+                    }
+                }
+            };
+            let added = tx.execute(
+                "INSERT OR IGNORE INTO merged (info_manga, get_chapter_updates, chapter_sort_mode, chapter_priority,
+                                               download_chapters, merge_id, merge_url, manga_id, manga_url, manga_source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![r.is_info_manga, r.get_chapter_updates, r.chapter_sort_mode, r.chapter_priority, r.download_chapters, merged, r.merge_url, manga, r.manga_url, r.manga_source_id],
+            )?;
+            gained |= added > 0 && !own;
+        }
+        // Its reference to itself, if the file had none: every copy shown, as Komikku starts.
+        tx.execute(
+            "INSERT OR IGNORE INTO merged (info_manga, get_chapter_updates, chapter_sort_mode, chapter_priority,
+                                           download_chapters, merge_id, merge_url, manga_id, manga_url, manga_source)
+             VALUES (0, 0, 0, -1, 0, ?1, ?2, ?1, ?2, ?3)",
+            params![merged, m.url(), crate::MERGED_SOURCE],
+        )?;
+        // One Info Source: the one that was here, else the file's first.
+        tx.execute(
+            "UPDATE merged SET info_manga = 0 WHERE merge_id = ?1 AND info_manga = 1
+               AND id != (SELECT MIN(id) FROM merged WHERE merge_id = ?1 AND info_manga = 1)",
+            [merged],
+        )?;
+        report.merged_added += gained as usize;
+    }
+
     // Mihon preferences: kept for the next Backup, never overwriting ones already here.
     for (kind, list) in [("app", &backup.preferences), ("source", &backup.source_preferences)] {
         for raw in list {
@@ -390,13 +443,14 @@ pub fn create(store: &ProfileStore) -> Result<Backup> {
                   favorite, favorite_modified_at, viewer_flags, chapter_flags, update_strategy,
                   excluded_scanlators, notes, initialized, memo, next_update
            FROM manga m
-           WHERE (favorite = 1
+           WHERE favorite = 1
               OR EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id)
-              OR EXISTS (SELECT 1 FROM tracking t WHERE t.manga_id = m.id))
-             -- Merged manga wait for their references to be written too: without them Komikku
-             -- would get an entry with no Sources. Their Sources go as the plain manga they are.
-             AND source != 6969
-           ORDER BY id"#,
+              OR EXISTS (SELECT 1 FROM tracking t WHERE t.manga_id = m.id)
+              -- A merged manga always (it has no history of its own to qualify by), and each
+              -- of its Sources: Komikku drops a reference whose manga isn't in the file.
+              OR source = 6969
+              OR id IN (SELECT manga_id FROM merged)
+           ORDER BY source = 6969, id"#,
     )?;
     let mut rows = stmt.query([])?;
     let mut used_sources = HashSet::new();
@@ -429,6 +483,27 @@ pub fn create(store: &ProfileStore) -> Result<Backup> {
             next_update: r.get(20)?,
             ..Default::default()
         };
+        if source == crate::MERGED_SOURCE {
+            // As Komikku writes them: every reference, its own (where the mode lives) included.
+            let mut rs = db.prepare_cached(
+                "SELECT info_manga, get_chapter_updates, chapter_sort_mode, chapter_priority, download_chapters,
+                        merge_url, manga_url, manga_source FROM merged WHERE merge_id = ?1 ORDER BY id",
+            )?;
+            m.merged_manga_references = rs
+                .query_map([id], |r| {
+                    Ok(tachibk::BackupMergedMangaReference {
+                        is_info_manga: r.get(0)?,
+                        get_chapter_updates: r.get(1)?,
+                        chapter_sort_mode: r.get(2)?,
+                        chapter_priority: r.get(3)?,
+                        download_chapters: r.get(4)?,
+                        merge_url: r.get(5)?,
+                        manga_url: r.get(6)?,
+                        manga_source_id: r.get(7)?,
+                    })
+                })?
+                .collect::<Result<_, _>>()?;
+        }
         let edit = store.manga_edit(id)?;
         m.custom_title = edit.title;
         m.custom_author = edit.author;
