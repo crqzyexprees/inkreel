@@ -263,4 +263,23 @@ CREATE TABLE IF NOT EXISTS feed (
     position     INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS feed_one ON feed (source, IFNULL(saved_search, 0), global);
+
+-- Merged manga (Komikku's `merged`): one row per Source of a merged manga (a manga row with
+-- source 6969), and one for the merged manga itself (manga_source 6969), which carries the
+-- duplicates mode in chapter_sort_mode. manga_id is NULL while that manga isn't here.
+CREATE TABLE IF NOT EXISTS merged (
+    id                  INTEGER PRIMARY KEY,
+    info_manga          INTEGER NOT NULL DEFAULT 0,
+    get_chapter_updates INTEGER NOT NULL DEFAULT 1,
+    chapter_sort_mode   INTEGER NOT NULL DEFAULT 0,
+    chapter_priority    INTEGER NOT NULL DEFAULT 0,
+    download_chapters   INTEGER NOT NULL DEFAULT 1,
+    merge_id            INTEGER NOT NULL REFERENCES manga (id) ON DELETE CASCADE,
+    merge_url           TEXT NOT NULL,
+    manga_id            INTEGER REFERENCES manga (id) ON DELETE SET NULL,
+    manga_url           TEXT NOT NULL,
+    manga_source        INTEGER NOT NULL,
+    UNIQUE (merge_id, manga_source, manga_url)
+);
+CREATE INDEX IF NOT EXISTS merged_manga ON merged (manga_id);
 "#;
