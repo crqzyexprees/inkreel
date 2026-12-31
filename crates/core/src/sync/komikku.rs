@@ -1700,7 +1700,7 @@ mod bridge_tests {
         b.store.phone_take(None, wall()).unwrap();
         assert_eq!(b.store.feeds().unwrap().len(), 0);
         b.tick();
-        let (r, _) = b.store.phone_take(Some(&with), wall()).unwrap();
+        let _ = b.store.phone_take(Some(&with), wall()).unwrap();
         assert_eq!(b.store.feeds().unwrap().len(), 0, "removed here");
     }
 

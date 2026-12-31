@@ -1235,7 +1235,7 @@ mod tests {
         let whole = folder.path().join(a.store.sync_file_name().unwrap());
         let bytes = std::fs::read(&whole).unwrap();
         std::fs::write(&whole, &bytes[..bytes.len() / 2]).unwrap(); // still being copied
-        let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
         std::fs::write(&whole, &bytes).unwrap(); // now complete
         let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
         assert_eq!(r.local_changes, 0, "a Feed that couldn't be shown yet isn't a Feed removed here");
