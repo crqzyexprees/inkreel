@@ -110,7 +110,8 @@ impl State {
 #[derive(Clone, Debug)]
 pub enum Msg {
     Refresh(bool),
-    Refreshed(Result<usize, String>),
+    /// The manga's id, then how its refresh went.
+    Refreshed(i64, Result<usize, String>),
     Back,
     ToggleLibrary,
     ShowCategories,
@@ -189,6 +190,24 @@ impl std::fmt::Display for ModeChoice {
 
 impl App {
     pub fn update_manga(&mut self, msg: Msg) -> Task<Message> {
+        // A refresh's answer is for the page that asked, which may be under another by now.
+        if let Msg::Refreshed(id, result) = msg {
+            let Some(s) = &mut self.session else { return Task::none() };
+            let Some(state) = self.screen.find_manga_mut(&|m| m.entry.id == id && m.loading) else { return Task::none() };
+            state.loading = false;
+            match result {
+                Ok(_) => {
+                    // Its chapters came through, so it isn't failing to update any more.
+                    if s.update_failures.iter().any(|f| f.manga_id == id) {
+                        let _ = s.store.clear_update_failure(id);
+                        s.reload_library();
+                    }
+                    state.reload(&s.store);
+                }
+                Err(e) => state.error = Some(e),
+            }
+            return Task::none();
+        }
         let (Screen::Manga(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
         match msg {
             Msg::Refresh(force) => {
@@ -242,23 +261,10 @@ impl App {
                         .map_err(|e| e.to_string())?
                         .map_err(|e| e.to_string())
                     },
-                    |r| Message::Manga(Msg::Refreshed(r)),
+                    move |r| Message::Manga(Msg::Refreshed(id, r)),
                 );
             }
-            Msg::Refreshed(result) => {
-                state.loading = false;
-                match result {
-                    Ok(_) => {
-                        // Its chapters came through, so it isn't failing to update any more.
-                        if s.update_failures.iter().any(|f| f.manga_id == state.entry.id) {
-                            let _ = s.store.clear_update_failure(state.entry.id);
-                            s.reload_library();
-                        }
-                        state.reload(&s.store);
-                    }
-                    Err(e) => state.error = Some(e),
-                }
-            }
+            Msg::Refreshed(..) => {}
             Msg::OpenWeb => {
                 let runner = s.runner.clone();
                 let (source, url, title) = (state.entry.source, state.entry.url.clone(), state.entry.source_title.clone());
@@ -293,6 +299,8 @@ impl App {
                 // What was read meanwhile shows up where we came back to.
                 match &mut self.screen {
                     Screen::History(h) => h.reload(&s.store),
+                    // Another manga's page (this one was opened from its Similar titles).
+                    Screen::Manga(m) => m.reload(&s.store),
                     Screen::Home(h) => *h = crate::screens::home::State::load(&s.store, &s.library),
                     _ => {}
                 }
@@ -831,4 +839,52 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+
+    fn page(app: &App) -> &State {
+        match &app.screen {
+            Screen::Manga(m) => m,
+            _ => panic!("not on a manga's page"),
+        }
+    }
+
+    /// Open `id`'s page over whatever is showing.
+    fn open_over(app: &mut App, id: i64) {
+        let here = std::mem::replace(&mut app.screen, Screen::Library(Default::default()));
+        let _ = app.open_manga(id, Some(Box::new(here)));
+    }
+
+    #[test]
+    fn a_refresh_answer_goes_to_its_own_page_even_under_another() {
+        let (_dir, mut app) = App::for_test();
+        let (a, b) = (app.test_manga("A"), app.test_manga("B"));
+        open_over(&mut app, a);
+        assert!(page(&app).loading);
+        // B's page opens over A's (from a Similar titles cover) while A still refreshes.
+        open_over(&mut app, b);
+        let _ = app.update_manga(Msg::Refreshed(a, Err("A failed".into())));
+        assert!(page(&app).loading && page(&app).error.is_none(), "B is still waiting for its own answer");
+        let _ = app.update_manga(Msg::Refreshed(b, Ok(0)));
+        assert!(!page(&app).loading);
+        let _ = app.update_manga(Msg::Back);
+        assert_eq!(page(&app).entry.id, a);
+        assert!(!page(&app).loading, "A isn't left refreshing forever");
+        assert_eq!(page(&app).error.as_deref(), Some("A failed"));
+    }
+
+    #[test]
+    fn a_page_come_back_to_shows_what_changed_meanwhile() {
+        let (_dir, mut app) = App::for_test();
+        let (a, b) = (app.test_manga("A"), app.test_manga("B"));
+        open_over(&mut app, a);
+        open_over(&mut app, b);
+        app.session.as_ref().unwrap().store.set_favorite(a, true).unwrap();
+        let _ = app.update_manga(Msg::Back);
+        assert!(page(&app).entry.favorite);
+    }
 }

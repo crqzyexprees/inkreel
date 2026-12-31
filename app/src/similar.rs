@@ -27,17 +27,17 @@ pub const MAX_RESULTS: usize = 30;
 const FILLER: [&str; 14] = ["the", "of", "and", "to", "in", "a", "an", "no", "wa", "ni", "ga", "wo", "de", "na"];
 
 /// Punctuation that separates words (Komikku's `stripKeywordForRelatedMangas`).
-const PUNCTUATION: &str = "!~#$%^&*+_|/\\,?:;'\"<>(){}[]。、！？「」『』（）・：；～";
+const PUNCTUATION: &str = "!~#$%^&*+_|/\\,?:;'\"<>(){}[]。、！？「」『』（）・：；～“”‘’—―«»《》〘〙【】｜";
 
 /// The words of a title worth searching for: lowercased, without punctuation, numbers, single
 /// characters and filler words; the longest first (then in the title's order), at most four.
 pub fn keywords(title: &str) -> Vec<String> {
     let spaced: String = title.chars().map(|c| if PUNCTUATION.contains(c) { ' ' } else { c }).collect();
-    // A dash or a full stop only separates words when it stands apart from them.
-    let spaced = spaced.replace(" - ", " ").replace(" .", " ").replace(". ", " ");
     let mut words: Vec<String> = Vec::new();
     for w in spaced.split_whitespace() {
-        let w = w.to_lowercase();
+        // A dash or a full stop separates words only at a word's edge ("-Starting", "Dr."):
+        // inside one ("Re-Start") it stays.
+        let w = w.trim_matches(|c| c == '-' || c == '.').to_lowercase();
         let number = w.chars().all(|c| c.is_ascii_digit());
         if w.chars().count() > 1 && !number && !FILLER.contains(&w.as_str()) && !words.contains(&w) {
             words.push(w);
@@ -291,7 +291,8 @@ pub fn auto_load(store: &ProfileStore) -> bool {
 }
 
 pub fn anilist_on(store: &ProfileStore) -> bool {
-    store.setting(ANILIST_KEY).ok().flatten().as_deref() != Some("0")
+    // A setting that can't be read counts as off: nothing is sent on a guess.
+    store.setting(ANILIST_KEY).is_ok_and(|v| v.as_deref() != Some("0"))
 }
 
 /// Tickets are never reused, so an answer for a page left behind can't be taken by another.
@@ -465,6 +466,28 @@ impl App {
         if let Msg::Find(text) = msg {
             return self.search_all_from(text);
         }
+        // An answer is for the page that asked, which may be under another by now (a cover
+        // clicked while a row loads, the reader, a Search all).
+        let msg = match msg {
+            Msg::Source(id, ticket, result) => {
+                if let Some(m) = self.screen.find_manga_mut(&|m| m.entry.id == id && m.similar.ticket == ticket) {
+                    m.similar.take_source(ticket, result);
+                }
+                return Task::none();
+            }
+            Msg::AniList(id, ticket, result) => {
+                let Some(s) = &mut self.session else { return Task::none() };
+                if let Some(m) = self.screen.find_manga_mut(&|m| m.entry.id == id && m.similar.ticket == ticket) {
+                    if let Ok(a) = &result {
+                        // Its covers are plain pictures on the web, loaded like Source icons.
+                        s.remember_icons(a.list.iter().filter_map(|r| r.cover.as_deref()));
+                    }
+                    m.similar.take_anilist(ticket, result);
+                }
+                return Task::none();
+            }
+            other => other,
+        };
         let (Screen::Manga(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
         let section = &mut state.similar;
         match msg {
@@ -478,15 +501,6 @@ impl App {
             Msg::Refresh => return ask(section, s, &state.entry, true, true),
             Msg::RetrySource => return ask(section, s, &state.entry, true, false),
             Msg::RetryAniList => return ask(section, s, &state.entry, false, true),
-            // Only for the manga whose page this is: another page's late answer is dropped.
-            Msg::Source(id, ticket, result) if id == state.entry.id => section.take_source(ticket, result),
-            Msg::AniList(id, ticket, result) if id == state.entry.id => {
-                if let Ok(a) = &result {
-                    // Its covers are plain pictures on the web, loaded like Source icons.
-                    s.remember_icons(a.list.iter().filter_map(|r| r.cover.as_deref()));
-                }
-                section.take_anilist(ticket, result);
-            }
             Msg::Source(..) | Msg::AniList(..) => {}
             Msg::Open(runner_id) => {
                 let Some(m) = section.manga(runner_id).cloned() else { return Task::none() };
@@ -765,6 +779,37 @@ mod tests {
         assert!(matches!(sec.source, Row::Loading) && matches!(sec.anilist, Some(Row::Failed(..))));
         sec.take_source(again, Ok(vec![]));
         assert!(!sec.waiting());
+    }
+
+    #[test]
+    fn an_answer_reaches_its_page_while_another_covers_it() {
+        use crate::app::App;
+        let (_dir, mut app) = App::for_test();
+        let (a, b) = (app.test_manga("A"), app.test_manga("B"));
+        let _ = app.open_manga(a, None);
+        let _ = app.update_similar(Msg::Toggle);
+        let Screen::Manga(m) = &app.screen else { panic!() };
+        let ticket = m.similar.ticket;
+        assert!(matches!(m.similar.anilist, Some(Row::Loading)));
+        // A cover is clicked before AniList answers: B's page is over A's.
+        let here = std::mem::replace(&mut app.screen, Screen::Library(Default::default()));
+        let _ = app.open_manga(b, Some(Box::new(here)));
+        let _ = app.update_similar(Msg::AniList(a, ticket, Ok(AniList { matched: "A".into(), list: vec![] })));
+        let Screen::Manga(m) = &app.screen else { panic!() };
+        assert!(m.similar.anilist.is_none(), "B's own section is untouched");
+        let _ = app.update_manga(crate::screens::manga::Msg::Back);
+        let Screen::Manga(m) = &app.screen else { panic!() };
+        assert_eq!(m.entry.id, a);
+        assert!(matches!(&m.similar.anilist, Some(Row::Done(x)) if x.matched == "A"), "not stuck on Asking AniList…");
+    }
+
+    #[test]
+    fn keywords_split_on_curly_quotes_dashes_and_brackets() {
+        assert_eq!(keywords("Re:ZERO -Starting Life in Another World-"), ["starting", "another", "world", "zero"]);
+        assert_eq!(keywords("“Oshi no Ko”"), ["oshi", "ko"]);
+        assert_eq!(keywords("【Oshi】 ‘Ko’ — «Aa» 《Bb》"), ["oshi", "ko", "aa", "bb"]);
+        assert_eq!(keywords("Kaguya-sama"), ["kaguya-sama"], "a hyphen inside a word stays");
+        assert_eq!(keywords("- -- x-"), Vec::<String>::new());
     }
 
     #[tokio::test]

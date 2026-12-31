@@ -58,8 +58,9 @@ pub struct GlobalBack {
     /// The manga's title, for "← Back to …".
     pub title: String,
     pub page: Box<Screen>,
-    /// Browse as the person left it, put back when the search is closed.
-    pub browse: Box<State>,
+    /// Browse as the person left it in its tab, put back when the search is closed. `None`:
+    /// it wasn't set aside (it's under the page, or was never opened).
+    pub browse: Option<Box<State>>,
 }
 
 /// A question shown under the saved searches.
@@ -384,8 +385,19 @@ impl App {
         if query.is_empty() {
             return Task::none();
         }
+        // Nothing to search yet (or at all): stay on the page and say so, rather than show a
+        // search that can't run.
+        if !s.sources.iter().any(|x| x.id != 0) {
+            let why = match &s.runner_state {
+                RunnerState::Failed(_) => "Sources couldn't start, so there's nothing to search.",
+                _ if !s.sources_loaded => "Sources are still starting. Try again in a moment.",
+                _ => "No Sources installed yet, so there's nothing to search.",
+            };
+            self.toast(why);
+            return Task::none();
+        }
         let title = m.entry.title.clone();
-        let kept = Box::new(s.browse_view.take().unwrap_or_default());
+        let kept = s.browse_view.take().map(Box::new);
         let page = Box::new(std::mem::replace(&mut self.screen, Screen::Library(Default::default())));
         let mut state = State { global_query: query.clone(), global_back: Some(GlobalBack { title, page, browse: kept }), ..State::default() };
         let task = state.global.get_or_insert_with(Default::default).start(s, &query, None);
@@ -398,7 +410,9 @@ impl App {
         let Screen::Browse(state) = &mut self.screen else { return Task::none() };
         let Some(back) = state.global_back.take() else { return Task::none() };
         if let Some(s) = &mut self.session {
-            s.browse_view = Some(*back.browse);
+            if let Some(kept) = back.browse {
+                s.browse_view = Some(*kept);
+            }
             s.reload_library();
         }
         self.screen = *back.page;
@@ -409,7 +423,12 @@ impl App {
     }
 
     pub fn update_browse(&mut self, msg: Msg) -> Task<Message> {
-        if matches!(msg, Msg::CloseGlobal) && matches!(&self.screen, Screen::Browse(b) if b.global_back.is_some()) {
+        // In a Search all run from a manga's page, closing it or searching for nothing goes
+        // back to that page.
+        if let Screen::Browse(b) = &self.screen
+            && b.global_back.is_some()
+            && (matches!(msg, Msg::CloseGlobal) || (matches!(msg, Msg::GlobalSearch) && b.global_query.trim().is_empty()))
+        {
             return self.close_search_all_from();
         }
         if let (Msg::Settings(id), Some(s)) = (&msg, &self.session) {
@@ -1267,6 +1286,62 @@ mod tests {
     /// A Source opened from a Feed's title, waiting for its filters to run saved search 5.
     fn waiting() -> State {
         State { source: Some(1), listing: Listing::Search, loading: true, pending_saved: Some(5), show_feed: true, ..State::default() }
+    }
+
+    use crate::app::{App, Tab};
+
+    /// A manga's page open over `under`, in an App whose one Source has started.
+    fn on_a_manga_over(under: Screen) -> (tempfile::TempDir, App) {
+        let (dir, mut app) = App::for_test();
+        let id = app.test_manga("A");
+        app.test_sources();
+        let _ = app.open_manga(id, Some(Box::new(under)));
+        (dir, app)
+    }
+
+    #[test]
+    fn a_tab_switch_from_a_mangas_search_all_keeps_the_library_under_it() {
+        let (_dir, mut app) = on_a_manga_over(Screen::Library(crate::screens::library::State { search: "one".into(), ..Default::default() }));
+        let _ = app.search_all_from("An Author".into());
+        assert!(matches!(&app.screen, Screen::Browse(b) if b.global_back.is_some()));
+        let _ = app.navigate(Tab::Stats);
+        let s = app.session.as_ref().unwrap();
+        assert_eq!(s.library_view.as_ref().map(|l| l.search.as_str()), Some("one"));
+        assert!(s.browse_view.as_ref().is_none_or(|b| b.global_back.is_none() && b.global.is_none()), "the search goes with its page");
+    }
+
+    #[test]
+    fn a_tab_switch_from_a_mangas_search_all_keeps_the_browse_under_it() {
+        let under = State { source: Some(1), query: "naruto".into(), ..State::default() };
+        let (_dir, mut app) = on_a_manga_over(Screen::Browse(under));
+        let _ = app.search_all_from("An Author".into());
+        // A second one, from a manga found by the first, loses nothing either.
+        let id = app.test_manga("B");
+        let here = std::mem::replace(&mut app.screen, Screen::Library(Default::default()));
+        let _ = app.open_manga(id, Some(Box::new(here)));
+        let _ = app.search_all_from("Someone".into());
+        let _ = app.navigate(Tab::Stats);
+        let kept = app.session.as_ref().unwrap().browse_view.as_ref().expect("Browse is kept");
+        assert_eq!((kept.source, kept.query.as_str()), (Some(1), "naruto"));
+    }
+
+    #[test]
+    fn a_name_clicked_before_sources_started_stays_on_the_page() {
+        let (_dir, mut app) = App::for_test();
+        let id = app.test_manga("A");
+        let _ = app.open_manga(id, None);
+        let _ = app.search_all_from("An Author".into());
+        assert!(matches!(app.screen, Screen::Manga(_)), "no search that can't run, and no page without a way back");
+        assert!(app.toast.is_some());
+    }
+
+    #[test]
+    fn emptying_a_mangas_search_all_goes_back_to_the_manga() {
+        let (_dir, mut app) = on_a_manga_over(Screen::Library(Default::default()));
+        let _ = app.search_all_from("An Author".into());
+        let _ = app.update_browse(Msg::GlobalQuery(String::new()));
+        let _ = app.update_browse(Msg::GlobalSearch);
+        assert!(matches!(app.screen, Screen::Manga(_)));
     }
 
     #[test]
