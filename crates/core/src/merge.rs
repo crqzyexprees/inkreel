@@ -210,13 +210,16 @@ impl ProfileStore {
                 params![Duplicates::ByPriority as i64, merged, MERGED_SOURCE],
             )?;
         }
-        // In the Library, in the merged manga's categories (it's hidden while merged).
-        if !b.favorite {
-            self.set_favorite(b.id, true)?;
-            self.db.execute(
-                "INSERT OR IGNORE INTO manga_category (manga_id, category_id) SELECT ?1, category_id FROM manga_category WHERE manga_id = ?2",
-                params![b.id, merged],
-            )?;
+        // In the Library, in the merged manga's categories (it's hidden while merged): Sync only
+        // carries Library manga. The same for the manga merged from, should it not be in it.
+        for m in [&a, &b] {
+            if !m.favorite && m.source != MERGED_SOURCE {
+                self.set_favorite(m.id, true)?;
+                self.db.execute(
+                    "INSERT OR IGNORE INTO manga_category (manga_id, category_id) SELECT ?1, category_id FROM manga_category WHERE manga_id = ?2",
+                    params![m.id, merged],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(outcome)
@@ -628,6 +631,10 @@ mod tests {
         assert_eq!(titles(&store, m), ["A", "B", "C"]);
         assert_eq!(references(&store, m).len(), 4);
         assert!(store.merge_manga(a, a).is_err());
+        // Merged from a manga that isn't in the Library: it joins it too.
+        let (x, y) = (manga(&store, 7, "X", false), manga(&store, 8, "Y", false));
+        store.merge_manga(x, y).unwrap();
+        assert!(store.manga(x).unwrap().unwrap().favorite && store.manga(y).unwrap().unwrap().favorite);
         assert!(store.merge_manga(c, m).is_err(), "a merged manga isn't merged into another");
         let local = manga(&store, 0, "L", true);
         assert!(store.merge_manga(local, c).is_err());

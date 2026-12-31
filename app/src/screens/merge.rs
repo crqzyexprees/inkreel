@@ -9,7 +9,7 @@ use inkreel_core::{Duplicates, MergeSource, ProfileStore};
 
 use crate::{
     app::{App, CoverKey, Message, Screen, Session},
-    screens::manga,
+    screens::{browse::Merging, manga},
     ui,
 };
 
@@ -71,11 +71,32 @@ pub enum Msg {
     AskUnmerge,
     Cancel,
     Confirmed,
+    /// Search every Source for the same manga, to merge it in (the page's Merge button, and
+    /// the panel's "Add a Source").
+    Add,
+    /// A result clicked in that search.
+    Picked(inkreel_runner::RunnerManga),
+    /// "Merge … into …?" answered yes.
+    MergeConfirmed,
 }
 
 impl App {
     pub fn update_merge(&mut self, msg: Msg) -> Task<Message> {
+        if matches!(self.screen, Screen::Browse(_)) {
+            return self.update_merge_pick(msg);
+        }
         let (Screen::Manga(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
+        if let Msg::Add = msg {
+            if state.entry.source == 0 || state.in_merged {
+                return Task::none();
+            }
+            let into = state.entry.id;
+            // The manga itself and the Sources it has can't be picked.
+            let mut taken: std::collections::HashSet<(i64, String)> = [(state.entry.source, state.entry.url.clone())].into();
+            taken.extend(state.merge.iter().flat_map(|p| &p.sources).map(|x| (x.source, x.url.clone())));
+            let query = state.entry.source_title.clone();
+            return self.search_all_for(query, Some(Merging { into, taken, pick: None }));
+        }
         let merged = state.entry.id;
         let Some(panel) = &mut state.merge else { return Task::none() };
         let done = match msg {
@@ -103,6 +124,7 @@ impl App {
                 return Task::none();
             }
             Msg::OpenSource(id) => return self.open_manga_own(id, None),
+            Msg::Add | Msg::Picked(_) | Msg::MergeConfirmed => return Task::none(),
             Msg::Mode(mode) => s.store.set_duplicates(merged, mode),
             Msg::Up(reference) => s.store.move_merge_source(reference, true),
             Msg::Down(reference) => s.store.move_merge_source(reference, false),
@@ -156,6 +178,95 @@ impl App {
         state.reload(&s.store);
         s.reload_library();
         Task::none()
+    }
+}
+
+impl App {
+    /// In the Search all a Merge button opened: a result picked, the question answered.
+    fn update_merge_pick(&mut self, msg: Msg) -> Task<Message> {
+        let (Screen::Browse(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
+        let Some(merging) = state.global_back.as_mut().and_then(|b| b.merging.as_mut()) else { return Task::none() };
+        match msg {
+            Msg::Picked(m) => {
+                if !merging.taken.contains(&(m.source_id, m.url.clone())) {
+                    merging.pick = Some(m);
+                }
+            }
+            Msg::Cancel => merging.pick = None,
+            Msg::MergeConfirmed => {
+                let Some(m) = merging.pick.take() else { return Task::none() };
+                let into = merging.into;
+                // Keep the result as a manga, as opening it would.
+                let saved = s.store.upsert_manga(&inkreel_core::library::MangaDetails {
+                    source: m.source_id,
+                    url: m.url.clone(),
+                    title: m.title.clone(),
+                    artist: m.artist.clone(),
+                    author: m.author.clone(),
+                    description: m.description.clone(),
+                    genre: m.genre.clone(),
+                    status: m.status,
+                    thumbnail_url: m.thumbnail_url.clone(),
+                });
+                let done = saved.and_then(|id| {
+                    s.reuse_cover(m.id, id);
+                    s.store.merge_manga(into, id)
+                });
+                let outcome = match done {
+                    Ok(outcome) => outcome,
+                    Err(e) => {
+                        // "Already part of …": stay, so another result can be picked.
+                        self.error(e.to_string());
+                        return Task::none();
+                    }
+                };
+                // The merged manga's cover is the manga's it was made from.
+                if let inkreel_core::Merged::New(id) = outcome {
+                    if let Some(c) = s.covers.get(&CoverKey::Manga(into)).cloned() {
+                        s.covers.insert(CoverKey::Manga(id), c);
+                    }
+                }
+                let source = s.source_name(m.source_id);
+                // Back to the page, which is the merged manga's from now on.
+                let _ = self.update_browse(crate::screens::browse::Msg::CloseGlobal);
+                let back = match std::mem::replace(&mut self.screen, Screen::Library(Default::default())) {
+                    Screen::Manga(page) => page.back,
+                    other => Box::new(other),
+                };
+                let task = self.open_manga_own(outcome.id(), Some(back));
+                if let Screen::Manga(page) = &mut self.screen
+                    && let Some(panel) = &mut page.merge
+                {
+                    panel.open = true;
+                }
+                self.toast(match outcome {
+                    inkreel_core::Merged::Already(_) => format!("{source} is already one of its Sources."),
+                    _ => format!("Merged with {source}."),
+                });
+                return task;
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}
+
+/// Over the results of a Search all opened to merge: what to do, and the question once a
+/// result is clicked. Nothing for an ordinary Search all.
+pub fn picking<'a>(back: Option<&'a crate::screens::browse::GlobalBack>, s: &'a Session) -> Element<'a, Message> {
+    let Some((back, merging)) = back.and_then(|b| Some((b, b.merging.as_ref()?))) else { return space().height(0).into() };
+    match &merging.pick {
+        None => ui::muted(format!("Pick the same manga on another Source to merge it with {}.", back.title)).into(),
+        Some(m) => ui::card(
+            row![
+                ui::text(format!("Merge {} ({}) into {}?", m.title, s.source_name(m.source_id), back.title)).size(15).width(Length::Fill),
+                button(ui::text("Merge").size(14)).on_press(Message::Merge(Msg::MergeConfirmed)).style(ui::primary),
+                button(ui::text("Cancel").size(14)).on_press(Message::Merge(Msg::Cancel)).style(ui::secondary),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .into(),
     }
 }
 
@@ -235,7 +346,11 @@ pub fn view<'a>(panel: &'a Panel, title: &'a str, s: &'a Session) -> Element<'a,
             button(ui::text("Unmerge").size(14)).on_press(m(Msg::Confirmed)).style(ui::danger),
             button(ui::text("Cancel").size(14)).on_press(m(Msg::Cancel)).style(ui::secondary),
         ],
-        None => row![space().width(Length::Fill), button(ui::text("Unmerge").size(14)).on_press(m(Msg::AskUnmerge)).style(ui::secondary)],
+        None => row![
+            button(ui::text("Add a Source").size(14)).on_press(m(Msg::Add)).style(ui::secondary),
+            space().width(Length::Fill),
+            button(ui::text("Unmerge").size(14)).on_press(m(Msg::AskUnmerge)).style(ui::secondary),
+        ],
     }
     .spacing(8)
     .align_y(Alignment::Center));
@@ -388,5 +503,106 @@ mod tests {
         assert_eq!(page(&app).refreshing, [a]);
         let _ = app.update_manga(manga::Msg::Refreshed(a, Ok(0)));
         assert!(!page(&app).loading && page(&app).error.is_none());
+    }
+
+    // ---- merging from a manga's page ---------------------------------------------------------
+
+    fn found(source: i64, title: &str) -> inkreel_runner::RunnerManga {
+        serde_json::from_value(serde_json::json!({
+            "id": 900 + source, "sourceId": source.to_string(), "url": format!("/{title}"), "title": title,
+        }))
+        .unwrap()
+    }
+
+    fn merging(app: &App) -> &Merging {
+        match &app.screen {
+            Screen::Browse(b) => b.global_back.as_ref().unwrap().merging.as_ref().unwrap(),
+            _ => panic!("not in the search"),
+        }
+    }
+
+    /// A's page (Source 1, in the Library) with its Merge search open.
+    fn picking_for_a(app: &mut App) -> i64 {
+        app.test_sources();
+        let a = app.test_manga("A");
+        app.session.as_ref().unwrap().store.set_favorite(a, true).unwrap();
+        let _ = app.open_manga(a, None);
+        let _ = app.update_merge(Msg::Add);
+        a
+    }
+
+    #[test]
+    fn picking_a_result_asks_and_then_merges() {
+        let (_dir, mut app) = App::for_test();
+        let a = picking_for_a(&mut app);
+        assert_eq!(merging(&app).into, a);
+        let _ = app.update_merge(Msg::Picked(found(2, "A on two")));
+        assert_eq!(merging(&app).pick.as_ref().map(|m| m.title.as_str()), Some("A on two"));
+        assert!(app.session.as_ref().unwrap().store.merged_for(a).unwrap().is_none(), "nothing merged before the yes");
+        let _ = app.update_merge(Msg::MergeConfirmed);
+        // The page is the merged manga's, with both Sources, opened from where A's was.
+        let p = page(&app);
+        let s = app.session.as_ref().unwrap();
+        assert_eq!(s.store.merged_for(a).unwrap(), Some(p.entry.id));
+        let panel = p.merge.as_ref().unwrap();
+        assert_eq!(panel.sources.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), ["A", "A on two"]);
+        assert!(panel.open && p.loading);
+        assert!(matches!(*p.back, Screen::Library(_)));
+        assert_eq!(s.library.iter().map(|e| e.id).collect::<Vec<_>>(), [p.entry.id], "one Library entry");
+        // "Add a Source" on the merged page adds a third; what it has can't be picked.
+        let m = p.entry.id;
+        let _ = app.update_merge(Msg::Add);
+        assert_eq!(merging(&app).into, m);
+        assert_eq!(merging(&app).taken.len(), 3);
+        let _ = app.update_merge(Msg::Picked(found(2, "A on two")));
+        assert!(merging(&app).pick.is_none());
+        let _ = app.update_merge(Msg::Picked(found(3, "A on three")));
+        let _ = app.update_merge(Msg::MergeConfirmed);
+        assert_eq!(page(&app).entry.id, m);
+        assert_eq!(page(&app).merge.as_ref().unwrap().sources.len(), 3);
+    }
+
+    #[test]
+    fn the_manga_itself_cannot_be_picked() {
+        let (_dir, mut app) = App::for_test();
+        let a = picking_for_a(&mut app);
+        let _ = app.update_merge(Msg::Picked(found(1, "A")));
+        assert!(merging(&app).pick.is_none());
+        let _ = app.update_merge(Msg::MergeConfirmed);
+        assert!(matches!(app.screen, Screen::Browse(_)));
+        // A Source of a merged manga has no Merge of its own.
+        let _ = app.update_merge(Msg::Picked(found(2, "A on two")));
+        let _ = app.update_merge(Msg::MergeConfirmed);
+        let _ = app.update_merge(Msg::OpenSource(a));
+        assert!(page(&app).in_merged);
+        let _ = app.update_merge(Msg::Add);
+        assert!(matches!(app.screen, Screen::Manga(_)));
+        // One that's part of another merged manga is refused, and the search stays.
+        let _ = app.update_manga(manga::Msg::Back);
+        let _ = app.update_manga(manga::Msg::Back);
+        let c = app.test_manga_on(3, "C");
+        app.session.as_ref().unwrap().store.set_favorite(c, true).unwrap();
+        let _ = app.open_manga(c, None);
+        let _ = app.update_merge(Msg::Add);
+        let _ = app.update_merge(Msg::Picked(found(2, "A on two")));
+        let _ = app.update_merge(Msg::MergeConfirmed);
+        assert!(matches!(app.screen, Screen::Browse(_)));
+        assert_eq!(app.toast.as_ref().map(|t| t.text.as_str()), Some("Already part of A"));
+    }
+
+    #[test]
+    fn cancel_leaves_everything_as_it_was() {
+        let (_dir, mut app) = App::for_test();
+        let a = picking_for_a(&mut app);
+        let _ = app.update_merge(Msg::Picked(found(2, "A on two")));
+        let _ = app.update_merge(Msg::Cancel);
+        assert!(merging(&app).pick.is_none());
+        // Back out of the search: A's page, unmerged, and the result wasn't kept in the Library.
+        let _ = app.update_browse(crate::screens::browse::Msg::CloseGlobal);
+        assert_eq!(page(&app).entry.id, a);
+        assert!(page(&app).merge.is_none());
+        let s = app.session.as_ref().unwrap();
+        assert_eq!(s.library.iter().map(|e| e.id).collect::<Vec<_>>(), [a]);
+        assert!(s.store.merged_for(a).unwrap().is_none());
     }
 }

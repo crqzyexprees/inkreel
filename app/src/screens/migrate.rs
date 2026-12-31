@@ -200,7 +200,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     } else {
         "Pick the match to move to. Not here? Try a shorter or different title.".to_owned()
     };
-    let results = search::view(&state.search, s, |id| Message::Migrate(Msg::Pick(id)), state.picked.as_ref().map(|p| p.id));
+    let results = search::view(&state.search, s, |id| Message::Migrate(Msg::Pick(id)), state.picked.as_ref().map(|p| p.id), None);
 
     let mut body = column![container(header).padding([12, 20])];
     if let Some(p) = &state.picked {

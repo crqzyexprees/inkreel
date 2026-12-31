@@ -44,6 +44,8 @@ pub struct State {
     pub refreshing: Vec<i64>,
     /// Merged manga: the Sources whose refresh failed this time, "Source: why".
     pub refresh_failures: Vec<String>,
+    /// This manga is a Source of a merged manga in the Library (so it can't be merged again).
+    pub in_merged: bool,
     /// Merged manga: the copies hidden behind a shown chapter (their ids).
     pub copies: std::collections::HashMap<i64, Vec<i64>>,
 }
@@ -60,6 +62,7 @@ impl State {
         let merge = merge::Panel::load(store, entry.id);
         let copies = if merge.is_some() { copies_of(store, entry.id) } else { Default::default() };
         Self {
+            in_merged: store.merged_for(entry.id).ok().flatten().is_some(),
             merge,
             refreshing: Vec::new(),
             refresh_failures: Vec::new(),
@@ -92,6 +95,7 @@ impl State {
         self.downloaded = store.downloaded_chapters(self.entry.id).unwrap_or_default();
         self.page_counts = store.chapter_page_counts(self.entry.id).unwrap_or_default();
         self.bookmarks = store.manga_page_bookmarks(self.entry.id).unwrap_or_default();
+        self.in_merged = store.merged_for(self.entry.id).ok().flatten().is_some();
         if let Some(panel) = &mut self.merge {
             panel.reload(store, self.entry.id);
             self.copies = copies_of(store, self.entry.id);
@@ -117,6 +121,7 @@ impl State {
             edit: None,
             similar: Default::default(),
             merge: None,
+            in_merged: false,
             refreshing: Vec::new(),
             refresh_failures: Vec::new(),
             copies: Default::default(),
@@ -646,6 +651,12 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         None => {
             actions = actions
                 .push(button(ui::text("Migrate")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::Migrate))).style(ui::secondary))
+                // One of a merged manga's Sources is merged already; more are added on that one's page.
+                .push(
+                    button(ui::text("Merge"))
+                        .on_press_maybe((e.source != 0 && !state.in_merged).then_some(Message::Merge(merge::Msg::Add)))
+                        .style(ui::secondary),
+                )
                 .push(
                     button(ui::text("Open in browser")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::OpenWeb))).style(ui::secondary),
                 );
