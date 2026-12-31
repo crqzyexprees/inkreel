@@ -25,6 +25,7 @@ one small thing: `(time, device, value)`, where the value can be a removal recor
 | manga in category | present; **removal record** when taken out | |
 | Edit info (manga) | the person's own title, author, artist, description, tags, status, cover address; **removal record** when reset | |
 | saved search (`source`, name) | name, text, filters; **removal record** when deleted | |
+| Feed (`source`, global or not, its saved search's name or none) | its place in the list; **removal record** when removed | |
 
 Only chapters that were ever opened, read or bookmarked have a register. Removal records are
 kept for good (they are a few dozen bytes each).
@@ -184,8 +185,9 @@ both); the second opened the manga at the page the first had reached.
   changes), so someone watching the folder can count syncs that had changes, per device file
   set they cannot tell apart from another Profile's.
 - **Not synced yet:** Trackers, page bookmarks, Local Library places, per-manga reader
-  settings, Source settings, a picture file picked as a cover. (Edit info and saved searches
-  are synced, with removal records.) A category rename is a removal plus a
+  settings, Source settings, a picture file picked as a cover. (Edit info, saved searches
+  and Feeds are synced, with removal records. A Feed is written after its saved search, since
+  it points at one; with the phone, Feeds are only taken: see "Phone (Komikku)".) A category rename is a removal plus a
   new category.
 - **A chapter the Source drops and later lists again** comes back unread on that device, and
   that counts as a change.

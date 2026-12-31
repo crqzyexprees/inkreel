@@ -37,7 +37,7 @@ It runs on x86_64 distributions with glibc 2.35 or newer (Ubuntu 22.04+, Debian 
 
 ## Sync with your phone (Komikku)
 
-Inkreel syncs your Library, reading progress, bookmarks, history, categories, Edit info, and saved searches both ways with Komikku's built-in WebDAV sync (**Settings → Sync → Phone (Komikku)**).
+Inkreel syncs your Library, reading progress, bookmarks, history, categories, Edit info, and saved searches both ways with Komikku's built-in WebDAV sync (**Settings → Sync → Phone (Komikku)**). Feeds are the exception: Komikku's sync doesn't pass them on, so to put Inkreel's Feeds on the phone, make a Backup here and restore it there.
 
 Two ways to connect:
 

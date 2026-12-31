@@ -72,6 +72,10 @@ _Avoid_: Store, index
 A Source's search text and filters kept under a name, to run again with one click from Browse's Filters panel. Saved searches belong to one Profile and one Source, and travel in Backups in Komikku's format.
 _Avoid_: Preset, favourite search
 
+**Feed**:
+A row of covers on Browse's Feed page showing one Source's Latest list (Popular when the Source has no Latest) or one saved search. Feeds belong to one Profile, keep the order the person gives them, and travel in Backups in Komikku's format. Deleting a saved search removes its Feeds.
+_Avoid_: Subscription, channel, timeline
+
 ## Tracking
 
 **Tracker**:
