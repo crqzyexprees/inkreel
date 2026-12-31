@@ -252,6 +252,12 @@ What is not promised:
 - **Categories deleted on the phone** aren't deleted here: Komikku's merge never drops a
   category, so a missing one is an unmerged copy, not a deletion.
 - **Chapters nobody touched** aren't sent: the phone gets them from the Source.
+- **Feeds only come this way.** Komikku's merge (`SyncService.mergeSyncData`) leaves its Feeds
+  field (610) out, so a file it uploads after a merge has none and the phone never reads any
+  from the file. Inkreel takes the Feeds a file does have (one uploaded unmerged, like the
+  phone's first) and writes none into it: they'd be dropped at the next upload and sent again
+  at every sync. A file without Feeds removes none here. To put Feeds on the phone, restore a
+  Backup there.
 - **After a server's 304** Komikku uploads its own copy unmerged; Inkreel reads it as such and
   takes nothing away for what that copy lacks.
 - **Inkreel as the server needs Inkreel open**, and another program on port 47821 stops it
