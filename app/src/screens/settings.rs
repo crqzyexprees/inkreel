@@ -7,13 +7,16 @@ use iced::{
     Alignment, Element, Length, Task,
     widget::{button, checkbox, column, container, pick_list, row, scrollable, space},
 };
-use inkreel_core::{ProfileStore, backup::RestoreReport};
+use inkreel_core::{ProfileStore, backup::RestoreReport, sync::komikku::BridgePreview};
 
 use crate::{
     app::{App, Message, RunnerState, Screen},
     mode::ReadingMode,
     downloads::DELETE_AFTER_READ_KEY,
-    screens::{profiles::{PhoneSettings, restore_summary}, reader::DEFAULT_MODE_KEY},
+    screens::{
+        profiles::{PhoneSettings, restore_summary},
+        reader::{AUTO_WEBTOON_KEY, BG_MATCH_KEY, DEFAULT_MODE_KEY, SPREAD_KEY, SpreadMode},
+    },
     ui,
     update::{INTERVAL_CHOICES, INTERVAL_KEY, UpdateState},
 };
@@ -28,6 +31,9 @@ fn category_name_box() -> iced::widget::Id {
 
 pub struct State {
     pub mode: ReadingMode,
+    pub spread: SpreadMode,
+    pub auto_webtoon: bool,
+    pub bg_match: bool,
     pub interval: Interval,
     pub new_category: String,
     /// The category being renamed and the name typed so far.
@@ -56,6 +62,8 @@ pub struct State {
     pub phone_address: Option<String>,
     /// My own server: its address, login and folder (`phone_dav_*`).
     pub phone_dav: [String; 4],
+    /// A first sync or large (>10) removal waiting for the person to press Go.
+    pub phone_pending: Option<BridgePreview>,
 }
 
 /// The fields of "My own server", as stored.
@@ -110,6 +118,9 @@ impl State {
     pub fn load(store: &ProfileStore) -> Self {
         Self {
             mode: crate::screens::reader::effective_mode(store, None),
+            spread: crate::screens::reader::spread_mode(store),
+            auto_webtoon: crate::screens::reader::auto_webtoon_enabled(store),
+            bg_match: crate::screens::reader::bg_match_enabled(store),
             interval: Interval(UpdateState::interval_hours(store)),
             new_category: String::new(),
             renaming: None,
@@ -135,6 +146,7 @@ impl State {
                 None if k == "phone_dav_folder" => crate::phone_client::DEFAULT_FOLDER.to_owned(),
                 v => v.unwrap_or_default(),
             }),
+            phone_pending: None,
         }
     }
 }
@@ -142,6 +154,9 @@ impl State {
 #[derive(Clone, Debug)]
 pub enum Msg {
     Mode(ReadingMode),
+    Spread(SpreadMode),
+    AutoWebtoon(bool),
+    BgMatch(bool),
     DeleteAfterRead(bool),
     CheckUpdates(bool),
     NovelEmbed(bool),
@@ -166,12 +181,16 @@ pub enum Msg {
     SyncKey(String),
     SyncNewKey,
     SyncNow,
-    /// The Profile it was for, then changes taken from other devices and changes sent.
-    Synced(i64, Result<(usize, usize), String>),
+    /// The Profile it was for, then changes taken, changes sent, and any phone preview waiting for Go.
+    Synced(i64, Result<(usize, usize, Option<BridgePreview>), String>),
     PhoneMode(PhoneMode),
     PhoneNewPassword,
     /// A field of "My own server" (address, username, password, folder) changed.
     PhoneDav(usize, String),
+    /// User pressed Go on a first-sync or large-removal preview.
+    PhoneConfirmGo,
+    /// User dismissed the preview without syncing.
+    PhoneConfirmCancel,
     NewPin(String),
     SetPin,
     RemovePin,
@@ -226,15 +245,24 @@ pub struct PhoneSettingsUsed {
 impl App {
     /// Sync now is done; the person may be on another screen, or in another Profile, by now.
     /// Shown only in the Profile it was for: never a hidden Profile's outcome in another one.
-    fn synced(&mut self, profile: i64, result: Result<(usize, usize), String>) -> Task<Message> {
+    fn synced(&mut self, profile: i64, result: Result<(usize, usize, Option<BridgePreview>), String>) -> Task<Message> {
         let Some(s) = self.session.as_mut().filter(|s| s.profile.id == profile) else { return Task::none() };
         if let Screen::Settings(state) = &mut self.screen {
             state.busy = None;
             state.sync_last = s.store.setting("sync_last").ok().flatten().unwrap_or_default();
             state.phone_last = s.store.setting("phone_last").ok().flatten().unwrap_or_default();
+            if let Ok((_, _, preview)) = &result {
+                state.phone_pending = preview.clone();
+            }
         }
         match result {
-            Ok((taken, sent)) => self.toast(format!("Synced: {taken} changes taken, {sent} sent")),
+            Ok((taken, sent, Some(_))) if taken > 0 || sent > 0 => {
+                self.toast(format!("Synced {taken} taken, {sent} sent; phone sync waiting for Go"));
+            }
+            Ok((_, _, Some(_))) => {
+                self.toast("Phone sync waiting for Go — review what it will do below");
+            }
+            Ok((taken, sent, None)) => self.toast(format!("Synced: {taken} changes taken, {sent} sent")),
             Err(e) => self.error(format!("Couldn't sync: {e}")),
         }
         // The folder may have taken changes even when the phone's server failed, or the other way.
@@ -339,6 +367,8 @@ impl App {
                     let _ = s.store.phone_forget();
                 }
                 state.phone_dav[i] = v;
+                state.phone_pending = None;
+                s.phone_dav_on = crate::phone_client::is_on(&s.store);
             }
             Msg::PhoneMode(m) => {
                 if m != state.phone_mode {
@@ -353,7 +383,29 @@ impl App {
                     state.phone_address = phone_address();
                 }
                 state.phone_mode = m;
+                state.phone_pending = None;
+                s.phone_dav_on = crate::phone_client::is_on(&s.store);
                 refresh_phone = true;
+            }
+            Msg::PhoneConfirmCancel => {
+                state.phone_pending = None;
+            }
+            Msg::PhoneConfirmGo => {
+                state.phone_pending = None;
+                state.busy = Some("Syncing…");
+                let data = self.data.clone();
+                let profile = s.profile.id;
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let store = ProfileStore::open(&data, profile).map_err(|e| e.to_string())?;
+                            sync_now_all(&store, true)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    move |r| Message::Settings(Msg::Synced(profile, r)),
+                );
             }
             Msg::PhoneNewPassword => {
                 if let Ok(p) = s.store.phone_new_password() {
@@ -364,6 +416,18 @@ impl App {
             Msg::Mode(m) => {
                 state.mode = m;
                 let _ = s.store.set_setting(DEFAULT_MODE_KEY, m.key());
+            }
+            Msg::Spread(sp) => {
+                state.spread = sp;
+                let _ = s.store.set_setting(SPREAD_KEY, sp.key());
+            }
+            Msg::AutoWebtoon(on) => {
+                state.auto_webtoon = on;
+                let _ = s.store.set_setting(AUTO_WEBTOON_KEY, if on { "1" } else { "0" });
+            }
+            Msg::BgMatch(on) => {
+                state.bg_match = on;
+                let _ = s.store.set_setting(BG_MATCH_KEY, if on { "1" } else { "0" });
             }
             Msg::DeleteAfterRead(on) => {
                 state.delete_after_read = on;
@@ -533,7 +597,7 @@ impl App {
                     async move {
                         tokio::task::spawn_blocking(move || {
                             let store = ProfileStore::open(&data, profile).map_err(|e| e.to_string())?;
-                            sync_now_all(&store)
+                            sync_now_all(&store, false)
                         })
                         .await
                         .map_err(|e| e.to_string())?
@@ -700,6 +764,19 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
             ]
             .align_y(Alignment::Center),
             ui::muted("Each manga can override this from its page or inside the reader."),
+            row![
+                ui::muted("Pages per screen (paged)").width(220),
+                pick_list(&SpreadMode::ALL[..], Some(state.spread), |sp| Message::Settings(Msg::Spread(sp))).style(ui::select).font(ui::look().font).text_size(14),
+            ]
+            .align_y(Alignment::Center),
+            checkbox(state.auto_webtoon)
+                .font(ui::look().font)
+                .label("Automatically switch to Webtoon for long-strip chapters")
+                .on_toggle(|on| Message::Settings(Msg::AutoWebtoon(on))),
+            checkbox(state.bg_match)
+                .font(ui::look().font)
+                .label("Match reader background to the page")
+                .on_toggle(|on| Message::Settings(Msg::BgMatch(on))),
             novel_window(),
         ]
         .spacing(10),
@@ -1001,22 +1078,35 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
 }
 
 /// Sync now: through the folder, then with the phone's own server, each if set up (the folder
-/// when neither is, to say what's missing). Changes taken and sent by both; the errors of any.
-pub(crate) fn sync_now_all(store: &ProfileStore) -> Result<(usize, usize), String> {
+/// when neither is, to say what's missing). Changes taken and sent by both; any phone preview
+/// waiting for Go; the errors of any.
+pub(crate) fn sync_now_all(store: &ProfileStore, confirmed: bool) -> Result<(usize, usize, Option<BridgePreview>), String> {
     let folder_set = store.setting("sync_folder").ok().flatten().is_some_and(|f| !f.trim().is_empty());
     let phone_on = crate::phone_client::is_on(store);
-    let mut outcomes = Vec::new();
+    let (mut taken, mut sent, mut pending, mut errors) = (0usize, 0usize, None, Vec::new());
     if folder_set || !phone_on {
-        outcomes.push(store.sync_now().map(|r| (r.pulled, r.local_changes)).map_err(|e| e.to_string()));
+        match store.sync_now() {
+            Ok(r) => {
+                taken += r.pulled;
+                sent += r.local_changes;
+            }
+            Err(e) => errors.push(e.to_string()),
+        }
     }
     if phone_on {
-        outcomes.push(crate::phone_client::sync_with_server(store, inkreel_core::now_millis() as u64).map_err(|e| format!("phone: {e}")));
+        match crate::phone_client::sync_with_server_checked(store, inkreel_core::now_millis() as u64, confirmed) {
+            Ok(crate::phone_client::PhoneSyncOutcome::Done(t, s)) => {
+                taken += t;
+                sent += s;
+            }
+            Ok(crate::phone_client::PhoneSyncOutcome::NeedsGo(preview)) => pending = Some(preview),
+            Err(e) => errors.push(format!("phone: {e}")),
+        }
     }
-    let errors: Vec<String> = outcomes.iter().filter_map(|o| o.as_ref().err().cloned()).collect();
     if !errors.is_empty() {
         return Err(errors.join("; "));
     }
-    Ok(outcomes.into_iter().flatten().fold((0, 0), |(a, b), (t, s)| (a + t, b + s)))
+    Ok((taken, sent, pending))
 }
 
 /// Settings → Sync → Phone (Komikku).
@@ -1024,7 +1114,7 @@ fn phone_view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) ->
     let choice = |label: &'static str, m: PhoneMode| button(ui::text(label)).on_press(Message::Settings(Msg::PhoneMode(m))).style(ui::chip(state.phone_mode == m));
     let mut col = column![
         ui::text("Phone (Komikku)").size(15),
-        ui::muted("Komikku's own sync, with WebDAV: your Library, reading progress, history and categories, both ways."),
+        ui::muted("Komikku's own sync, with WebDAV: your Library, reading progress, history, categories, Edit info and saved searches, both ways."),
         row![choice("Off", PhoneMode::Off), choice("Inkreel is the server", PhoneMode::Serve), choice("My own server", PhoneMode::Dav)].spacing(6),
     ]
     .spacing(10);
@@ -1081,11 +1171,31 @@ fn phone_view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) ->
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
-            )
-            .push(ui::muted(
-                "The phone's sync file isn't encrypted: whoever runs that server can read your Library and anything else Komikku puts in it. \
-                 Inkreel syncs with it when you open or leave this Profile, when you close Inkreel, and with Sync now.",
-            ));
+            );
+        if let Some(preview) = &state.phone_pending {
+            col = col.push(
+                container(
+                    column![
+                        ui::text(preview.summary()).size(13),
+                        row![
+                            button(ui::text("Go")).on_press_maybe((!busy).then_some(Message::Settings(Msg::PhoneConfirmGo))).style(ui::primary),
+                            button(ui::text("Cancel")).on_press(Message::Settings(Msg::PhoneConfirmCancel)).style(ui::ghost),
+                        ]
+                        .spacing(8),
+                    ]
+                    .spacing(8),
+                )
+                .padding(12)
+                .style(|_| container::Style {
+                    border: iced::Border { radius: 8.0.into(), width: 1.0, color: ui::look().border },
+                    ..Default::default()
+                }),
+            );
+        }
+        col = col.push(ui::muted(
+            "The phone's sync file isn't encrypted: whoever runs that server can read your Library and anything else Komikku puts in it. \
+             Inkreel syncs with it when you open or leave this Profile, every 5 minutes while it's open, when you close Inkreel, and with Sync now.",
+        ));
     }
     col.into()
 }
@@ -1118,6 +1228,7 @@ fn phone_status(last: &str, mode: PhoneMode) -> String {
                 format!("The phone last synced {}: {taken} changes taken", ago(at))
             }
         }
+        "wait" => format!("Waiting for Go ({}): {rest}", ago(at)),
         _ if dav => format!("The last sync with the server failed {}: {rest}", ago(at)),
         _ => format!("The phone's last sync failed {}: {rest}", ago(at)),
     }
@@ -1149,6 +1260,7 @@ mod tests {
         assert_eq!(phone_status(&format!("ok|{now}|3|1"), PhoneMode::Serve), "The phone last synced just now: 3 changes taken");
         assert_eq!(phone_status(&format!("ok|{now}|3|1"), PhoneMode::Dav), "Last synced with the server just now: 3 changes taken, 1 sent");
         assert_eq!(phone_status(&format!("err|{now}|no route"), PhoneMode::Dav), "The last sync with the server failed just now: no route");
+        assert_eq!(phone_status(&format!("wait|{now}|First sync"), PhoneMode::Dav), "Waiting for Go (just now): First sync");
         assert_eq!(phone_status("", PhoneMode::Dav), "Not synced with the server yet");
         assert_eq!(phone_status("", PhoneMode::Serve), "The phone hasn't synced yet");
     }

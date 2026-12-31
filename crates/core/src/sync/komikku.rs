@@ -12,9 +12,59 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 
 use super::store::{
-    MangaRide, SEP, category_key, category_value, chapter_key, chapter_value, cmp_of, manga_key, manga_value, member_key, member_value, parts,
+    MangaRide, SEP, category_key, category_value, chapter_key, chapter_value, cmp_of, edit_key, edit_value, manga_key, manga_value, member_key,
+    member_value, feed_key, feed_value, parts, saved_search_key, saved_search_value,
 };
 use super::{Reg, Stamp, State};
+
+fn manga_custom_edit(m: &tachibk::BackupManga) -> Option<Vec<u8>> {
+    let title = m.custom_title.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let author = m.custom_author.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let artist = m.custom_artist.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let description = m.custom_description.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let tags: Vec<&str> = m.custom_genre.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let genre = (!tags.is_empty()).then(|| serde_json::to_string(&tags).unwrap_or_else(|_| "[]".into()));
+    let status = (m.custom_status != 0).then_some(m.custom_status as i64);
+    let cover_url = m.custom_thumbnail_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if title.is_none()
+        && author.is_none()
+        && artist.is_none()
+        && description.is_none()
+        && genre.is_none()
+        && status.is_none()
+        && cover_url.is_none()
+    {
+        return None;
+    }
+    Some(edit_value(title, author, artist, description, genre.as_deref(), status, cover_url))
+}
+
+fn custom_patch_from(cmp: &Value) -> Option<tachibk::raw::CustomEditPatch> {
+    let text = |i: usize| cmp.get(i).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let genre: Vec<String> = cmp
+        .get(4)
+        .and_then(Value::as_str)
+        .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let p = tachibk::raw::CustomEditPatch {
+        title: text(0),
+        author: text(1),
+        artist: text(2),
+        description: text(3),
+        genre,
+        status: cmp.get(5).and_then(Value::as_i64).unwrap_or(0) as i32,
+        thumbnail_url: text(6),
+    };
+    (p != tachibk::raw::CustomEditPatch::default()).then_some(p)
+}
+
+fn manga_custom_patch(m: &tachibk::BackupManga) -> Option<tachibk::raw::CustomEditPatch> {
+    manga_custom_edit(m).as_deref().and_then(cmp_of).and_then(|c| custom_patch_from(&c))
+}
 
 /// Komikku's file read as sync registers: what the phone changed since `base`, its last file
 /// (all of it when there's none), and this Profile hasn't got. Stamps are the phone's own
@@ -65,6 +115,10 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
 
     let file_names = names(file);
     let base_names = base.map(names).unwrap_or_default();
+    // A part absent from the whole file (e.g. a Komikku sync option turned off) counts as not
+    // sent, never as removals.
+    let file_has_categories = !file.categories.is_empty() || file.manga.iter().any(|m| !m.categories.is_empty());
+    let file_has_edits = file.manga.iter().any(|m| manga_custom_edit(m).is_some());
     let base_manga: HashMap<(i64, &str), &tachibk::BackupManga> =
         base.iter().flat_map(|b| &b.manga).filter_map(|m| Some(((m.source_id(), m.url.as_deref()?), m))).collect();
     for m in &file.manga {
@@ -143,10 +197,23 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
         }
         // Taken out of a category on the phone since its last file; not when this copy is behind
         // that file (Komikku uploads its own copy unmerged after a server's 304, and a phone
-        // that didn't restore at its first sync lacks what the server had).
+        // that didn't restore at its first sync lacks what the server had), and not when
+        // categories are absent from the whole file (Komikku's Categories sync option off).
         let behind = was.is_some_and(|b| fav_s < b.favorite_modified_at.unwrap_or(0) || m.version < b.version);
-        for name in had.difference(&has).filter(|_| !behind) {
-            put(member_key(source, url, name), if fav_changed { fav_at } else { now_stamp }, None, false);
+        if file_has_categories {
+            for name in had.difference(&has).filter(|_| !behind) {
+                put(member_key(source, url, name), if fav_changed { fav_at } else { now_stamp }, None, false);
+            }
+        }
+        // Edit info (Komikku's custom fields 602, 603, 800–805).
+        let edit = manga_custom_edit(m);
+        let was_edit = was.and_then(manga_custom_edit);
+        let edit_at = at(m.last_modified_at.saturating_mul(1000).max(fav_s.saturating_mul(1000)));
+        if edit.is_some() {
+            let unchanged = was.is_some_and(|b| was_edit == edit && b.version >= m.version);
+            put(edit_key(source, url), edit_at, edit, unchanged);
+        } else if was_edit.is_some() && file_has_edits && !behind {
+            put(edit_key(source, url), if edit_at.time > 1 { edit_at } else { now_stamp }, None, false);
         }
     }
     let base_has = |name: &str| base_names.values().any(|n| n == name);
@@ -156,6 +223,52 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
         let ours = held.regs.get(&key).and_then(|r| r.value.clone());
         let v = ours.unwrap_or_else(|| category_value(c.order, c.flags, c.hidden));
         put(key, at(c.last_modified_at.saturating_mul(1000)), Some(v), base_has(name));
+    }
+    // Saved searches (field 600). Absent from the file is never a deletion.
+    let base_saved: HashMap<(i64, String), (&str, &str)> = base
+        .iter()
+        .flat_map(|b| &b.saved_searches)
+        .map(|s| ((s.source, s.name.to_ascii_lowercase()), (s.query.as_str(), s.filter_list.as_str())))
+        .collect();
+    for s in &file.saved_searches {
+        if s.name.trim().is_empty() {
+            continue;
+        }
+        let k = saved_search_key(s.source, &s.name);
+        let v = saved_search_value(&s.name, &s.query, &s.filter_list);
+        let unchanged = base_saved.get(&(s.source, s.name.to_ascii_lowercase())) == Some(&(s.query.as_str(), s.filter_list.as_str()));
+        put(k, now_stamp, Some(v), unchanged);
+    }
+    // Feeds (field 610). Komikku's sync doesn't merge them: every file it uploads after a merge
+    // has none, so they're only in one uploaded as the phone had it (its first). Taken when
+    // there, never a removal when not, and never sent (see `file_edits`). A Feed's place is
+    // Inkreel's own: the phone's come after, in the file's order.
+    let feed_name = |f: &tachibk::BackupFeed| f.saved_search.as_ref().map(|s| s.name.trim().to_owned());
+    let base_feeds: HashSet<String> = base
+        .iter()
+        .flat_map(|b| &b.feeds)
+        .map(|f| feed_key(f.source, f.is_global(), feed_name(f).as_deref()))
+        .collect();
+    let file_saved: HashSet<(i64, String)> = file.saved_searches.iter().map(|s| (s.source, s.name.to_ascii_lowercase())).collect();
+    for (i, f) in file.feeds.iter().enumerate() {
+        let name = feed_name(f);
+        if name.as_deref() == Some("") {
+            continue;
+        }
+        let key = feed_key(f.source, f.is_global(), name.as_deref());
+        // Its last file says little: Komikku's merged uploads have no Feeds, its unmerged ones
+        // do. So a Feed this Profile already knows, removed here or not, is never news; the
+        // cost is that one removed here can't be brought back from the phone's file.
+        let unchanged = base_feeds.contains(&key) || held.regs.contains_key(&key);
+        // The Feed carries its own copy of its saved search, which field 600 needn't have.
+        if let (Some(s), Some(name)) = (&f.saved_search, &name)
+            && !file_saved.contains(&(f.source, name.to_ascii_lowercase()))
+        {
+            let filters = if s.filter_list.trim().is_empty() { "[]" } else { s.filter_list.as_str() };
+            put(saved_search_key(f.source, name), now_stamp, Some(saved_search_value(name, &s.query, filters)), unchanged);
+        }
+        let ours = held.regs.get(&key).and_then(|r| r.value.clone());
+        put(key, now_stamp, Some(ours.unwrap_or_else(|| feed_value(1000 + i as i64))), unchanged);
     }
     // A category gone from the phone's file isn't a deletion: Komikku's merge never drops one,
     // so it's a copy uploaded unmerged.
@@ -241,6 +354,7 @@ pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachib
     };
 
     let mut in_file = HashSet::new();
+    let file_has_chapters = file.manga.is_empty() || file.manga.iter().any(|m| !m.chapters.is_empty());
     for (mi, m) in file.manga.iter().enumerate() {
         let (source, Some(url)) = (m.source_id(), m.url.as_deref()) else { continue };
         in_file.insert((source, url));
@@ -271,7 +385,8 @@ pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachib
             let Some((cmp, ride)) = reg.value.as_deref().and_then(parts) else { continue };
             // Only chapters read, bookmarked or marked on some computer go to the phone (its
             // Source gives it the rest); one from the phone that it no longer has, it dropped.
-            let add = !file_chapters.contains(curl) && reg.stamp.dev != KOMIKKU_DEV && (0..5).any(|i| num(&cmp, i) != 0);
+            // If Chapters sync is off on the phone (no manga has chapters), don't add chapters.
+            let add = file_has_chapters && !file_chapters.contains(curl) && reg.stamp.dev != KOMIKKU_DEV && (0..5).any(|i| num(&cmp, i) != 0);
             if !file_chapters.contains(curl) && !add {
                 continue;
             }
@@ -287,6 +402,15 @@ pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachib
         if history != file_history {
             patch.history = Some(history.iter().map(|(u, &(l, d))| history_entry(u, l, d)).collect());
             patch.version = Some(m.version + 1);
+        }
+
+        // Edit info (Komikku's custom fields 602, 603, 800–805). All-blank custom info isn't
+        // sent because Komikku's restore ignores it (choice A).
+        if let Some(custom) = merged.regs.get(&edit_key(source, url)).and_then(|r| r.value.as_deref()).and_then(cmp_of).and_then(|c| custom_patch_from(&c))
+            && manga_custom_patch(m).as_ref() != Some(&custom)
+        {
+            patch.custom = Some(custom);
+            patch.version = Some(patch.version.unwrap_or(m.version + 1));
         }
 
         // Library state: Komikku takes it from the side with the later favoriteModifiedAt.
@@ -350,7 +474,40 @@ pub fn file_edits(file: &tachibk::Backup, merged: &State, offset: i64) -> tachib
                 m.history.push(history_entry(curl, num(&cmp, 3), num(&cmp, 4)));
             }
         }
+        if let Some(custom) = merged.regs.get(&edit_key(source, url)).and_then(|r| r.value.as_deref()).and_then(cmp_of).and_then(|c| custom_patch_from(&c)) {
+            m.custom_title = custom.title;
+            m.custom_author = custom.author;
+            m.custom_artist = custom.artist;
+            m.custom_description = custom.description;
+            m.custom_genre = custom.genre;
+            m.custom_status = custom.status;
+            m.custom_thumbnail_url = custom.thumbnail_url;
+        }
         e.add_manga.push(m);
+    }
+
+    // Saved searches only this Profile has (field 600).
+    let file_saved: HashSet<(i64, String)> = file
+        .saved_searches
+        .iter()
+        .map(|s| (s.source, s.name.to_ascii_lowercase()))
+        .collect();
+    for (rest, reg) in under(merged, format!("s{SEP}")) {
+        let Some((source, name_lower)) = rest.split_once(SEP).and_then(|(s, n)| Some((s.parse::<i64>().ok()?, n))) else { continue };
+        if file_saved.contains(&(source, name_lower.to_owned())) {
+            continue;
+        }
+        let Some(cmp) = reg.value.as_deref().and_then(cmp_of) else { continue };
+        let name = cmp.get(0).and_then(Value::as_str).unwrap_or(name_lower);
+        if name.trim().is_empty() {
+            continue;
+        }
+        e.add_saved_searches.push(tachibk::BackupSavedSearch {
+            source,
+            name: name.to_owned(),
+            query: cmp.get(1).and_then(Value::as_str).unwrap_or("").to_owned(),
+            filter_list: cmp.get(2).and_then(Value::as_str).unwrap_or("[]").to_owned(),
+        });
     }
     e
 }
@@ -371,6 +528,158 @@ fn decode(bytes: &[u8]) -> crate::Result<tachibk::Backup> {
     if bytes.is_empty() { Ok(tachibk::Backup::default()) } else { Ok(tachibk::Backup::decode_bytes(bytes)?) }
 }
 
+/// What a phone sync will do before anything is written: used to pause for confirmation on the
+/// first sync or when a single sync would remove more than 10 items from Inkreel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BridgePreview {
+    pub is_first: bool,
+    pub adds_to_inkreel_manga: usize,
+    pub adds_to_inkreel_categories: usize,
+    pub adds_to_phone_manga: usize,
+    pub places_from_phone: usize,
+    pub places_to_phone: usize,
+    pub removals_library: usize,
+    pub removals_categories: usize,
+    pub removals_edits: usize,
+}
+
+/// Above this many removals in one sync, pause and ask the person to confirm.
+pub const REMOVAL_CONFIRM_THRESHOLD: usize = 10;
+
+impl BridgePreview {
+    pub fn has_large_removals(&self) -> bool {
+        self.removals_library > REMOVAL_CONFIRM_THRESHOLD
+            || self.removals_categories > REMOVAL_CONFIRM_THRESHOLD
+            || self.removals_edits > REMOVAL_CONFIRM_THRESHOLD
+    }
+
+    pub fn needs_go(&self) -> bool {
+        let first_has_work = self.is_first
+            && (self.adds_to_inkreel_manga > 0
+                || self.adds_to_inkreel_categories > 0
+                || self.adds_to_phone_manga > 0
+                || self.places_from_phone > 0
+                || self.places_to_phone > 0
+                || self.removals_library > 0);
+        first_has_work || self.has_large_removals()
+    }
+
+    /// Short plain-language summary for Settings → Sync → Phone.
+    pub fn summary(&self) -> String {
+        let mut lines = Vec::new();
+        if self.has_large_removals() {
+            let mut parts = Vec::new();
+            if self.removals_library > REMOVAL_CONFIRM_THRESHOLD {
+                parts.push(format!("{} manga out of your Library", self.removals_library));
+            }
+            if self.removals_categories > REMOVAL_CONFIRM_THRESHOLD {
+                parts.push(format!("categories cleared on {} manga", self.removals_categories));
+            }
+            if self.removals_edits > REMOVAL_CONFIRM_THRESHOLD {
+                parts.push(format!("Edit info cleared on {} manga", self.removals_edits));
+            }
+            lines.push(format!("Large removal waiting for Go: {}", parts.join(", ")));
+        } else if self.is_first {
+            lines.push("First sync with the phone:".into());
+        }
+        if self.adds_to_inkreel_manga > 0 || self.adds_to_inkreel_categories > 0 {
+            lines.push(format!(
+                "Adds to Inkreel: {} manga, {} categories",
+                self.adds_to_inkreel_manga, self.adds_to_inkreel_categories
+            ));
+        }
+        if self.adds_to_phone_manga > 0 {
+            lines.push(format!("Adds to the phone: {} manga", self.adds_to_phone_manga));
+        }
+        if self.places_from_phone > 0 || self.places_to_phone > 0 {
+            lines.push(format!(
+                "Reading places: {} taken from the phone, {} sent to it",
+                self.places_from_phone, self.places_to_phone
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Dry-run of [`bridge`]: simulates merging `file` with this Profile's state without writing
+/// any phone changes to the database.
+pub fn preview(store: &crate::ProfileStore, file: &[u8], base: Option<&[u8]>, wall_ms: u64) -> crate::Result<BridgePreview> {
+    let phone = decode(file)?;
+    let base_decoded = base.map(decode).transpose()?;
+    let (_, held) = store.sync_capture(wall_ms)?;
+    let mut clock = store.sync_clock()?;
+    let (offset, now) = (clock.offset, clock.now(wall_ms));
+    let news = phone_state(&phone, base_decoded.as_ref(), &held, offset, now);
+    let mut merged = held.clone();
+    let mut changed_keys = HashSet::new();
+    for (k, r) in &news.regs {
+        if merged.merge_reg(k, r) {
+            changed_keys.insert(k.clone());
+        }
+    }
+    let edits = file_edits(&phone, &merged, offset);
+
+    let is_fav = |st: &State, k: &str| {
+        st.regs
+            .get(k)
+            .and_then(|r| r.value.as_deref())
+            .and_then(cmp_of)
+            .is_some_and(|c| num(&c, 0) != 0)
+    };
+    let mut p = BridgePreview {
+        is_first: base_decoded.is_none(),
+        adds_to_phone_manga: edits.add_manga.len(),
+        places_to_phone: edits.chapters.len() + edits.add_chapters.len(),
+        ..Default::default()
+    };
+    for k in &changed_keys {
+        if k.starts_with(&format!("m{SEP}")) {
+            let was = is_fav(&held, k);
+            let now_fav = is_fav(&merged, k);
+            if !was && now_fav {
+                p.adds_to_inkreel_manga += 1;
+            } else if was && !now_fav {
+                p.removals_library += 1;
+            }
+        } else if k.starts_with(&format!("k{SEP}")) {
+            let was = held.regs.get(k).is_some_and(|r| r.value.is_some());
+            let now_cat = merged.regs.get(k).is_some_and(|r| r.value.is_some());
+            if !was && now_cat {
+                p.adds_to_inkreel_categories += 1;
+            }
+        } else if k.starts_with(&format!("c{SEP}")) {
+            p.places_from_phone += 1;
+        } else if k.starts_with(&format!("e{SEP}")) {
+            let was = held.regs.get(k).is_some_and(|r| r.value.is_some());
+            let now_edit = merged.regs.get(k).is_some_and(|r| r.value.is_some());
+            if was && !now_edit {
+                p.removals_edits += 1;
+            }
+        }
+    }
+    // Count distinct manga whose categories were all cleared by this sync.
+    let mut had_cats: HashSet<(String, String)> = HashSet::new();
+    for (rest, r) in under(&held, format!("g{SEP}")) {
+        if r.value.is_some() {
+            let mut it = rest.split(SEP);
+            if let (Some(s), Some(u)) = (it.next(), it.next()) {
+                had_cats.insert((s.to_owned(), u.to_owned()));
+            }
+        }
+    }
+    let mut has_cats: HashSet<(String, String)> = HashSet::new();
+    for (rest, r) in under(&merged, format!("g{SEP}")) {
+        if r.value.is_some() {
+            let mut it = rest.split(SEP);
+            if let (Some(s), Some(u)) = (it.next(), it.next()) {
+                has_cats.insert((s.to_owned(), u.to_owned()));
+            }
+        }
+    }
+    p.removals_categories = had_cats.difference(&has_cats).count();
+    Ok(p)
+}
+
 /// Komikku's sync file `file` (as stored, gzip or not; empty: there's none yet) against this
 /// Profile. `base`: the phone's file before this one (`None`: there was none). What the phone
 /// changed since is taken here in one transaction ([`crate::ProfileStore::sync_merge`]), so it
@@ -386,7 +695,12 @@ pub fn bridge(store: &crate::ProfileStore, file: &[u8], base: Option<&[u8]>, wal
     let (_, taken, merged) = store.sync_merge(&[news], wall_ms, None)?;
     let edits = file_edits(&phone, &merged, offset);
     let out = tachibk::raw::edit_file(file, &edits).ok_or_else(|| crate::Error::Sync("Komikku's file couldn't be read field by field".into()))?;
-    let told = edits.chapters.len() + edits.manga.len() + edits.add_chapters.len() + edits.add_manga.len() + edits.add_categories.len();
+    let told = edits.chapters.len()
+        + edits.manga.len()
+        + edits.add_chapters.len()
+        + edits.add_manga.len()
+        + edits.add_categories.len()
+        + edits.add_saved_searches.len();
     Ok((BridgeReport { taken, told }, out))
 }
 
@@ -706,7 +1020,7 @@ mod file_edits_tests {
         let e = file_edits(&file, &merged, OFFSET);
         assert_eq!(
             e.manga,
-            vec![MangaPatch { manga: 0, favorite: Some(false), favorite_modified_at: Some(3_000), date_added: None, categories: None, version: None, history: None }]
+            vec![MangaPatch { manga: 0, favorite: Some(false), favorite_modified_at: Some(3_000), ..Default::default() }]
         );
     }
 
@@ -1250,5 +1564,204 @@ mod bridge_tests {
         b.store.sync_with_folder(folder.path(), &key).unwrap();
         other.sync_with_folder(folder.path(), &key).unwrap();
         assert_eq!(chapter_here(&other, 1, 2).last_page_read, 6);
+    }
+
+    #[test]
+    fn edit_info_travels_both_ways_and_all_blank_reset_settles() {
+        let mut b = paired();
+        // Phone edits Manga 1's title and tags.
+        let pm = b.phone.db.manga.iter_mut().find(|m| m.url.as_deref() == Some("/manga/1")).unwrap();
+        pm.custom_title = Some("Phone Title".into());
+        pm.custom_genre = vec!["Sci-Fi".into(), "Mystery".into()];
+        pm.custom_status = 2;
+        pm.version += 1;
+        b.settle(4);
+        let id = b.store.find_manga(42, "/manga/1").unwrap().unwrap();
+        let edit = b.store.manga_edit(id).unwrap();
+        assert_eq!(edit.title.as_deref(), Some("Phone Title"));
+        assert_eq!(edit.genre.as_deref(), Some(&["Sci-Fi".to_owned(), "Mystery".to_owned()][..]));
+        assert_eq!(edit.status, Some(2));
+
+        // Inkreel edits Manga 1's title to a new one -> travels to the phone.
+        b.tick();
+        b.store
+            .set_manga_edit(
+                id,
+                &crate::edit::MangaEdit {
+                    title: Some("Inkreel Title".into()),
+                    author: Some("Inkreel Author".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let (_, out) = bridge(&b.store, &b.phone.backup().encode_to_vec(), b.base.as_deref(), wall()).unwrap();
+        let decoded = Backup::decode_bytes(&out).unwrap();
+        let dm = decoded.manga.iter().find(|m| m.url.as_deref() == Some("/manga/1")).unwrap();
+        assert_eq!(dm.custom_title.as_deref(), Some("Inkreel Title"));
+        assert_eq!(dm.custom_author.as_deref(), Some("Inkreel Author"));
+        assert!(dm.custom_genre.is_empty());
+
+        // Choice A: clearing all Edit info in Inkreel isn't sent (Komikku ignores all-blank
+        // custom info) and doesn't get undone when the phone uploads its copy again.
+        b.tick();
+        b.store.set_manga_edit(id, &crate::edit::MangaEdit::default()).unwrap();
+        let (r, out) = bridge(&b.store, &b.phone.backup().encode_to_vec(), b.base.as_deref(), wall()).unwrap();
+        assert_eq!(r.taken, 0, "phone's unchanged custom edit isn't taken back");
+        assert_eq!(r.told, 0, "all-blank reset isn't sent");
+        assert!(b.store.manga_edit(id).unwrap().is_empty());
+        let decoded = Backup::decode_bytes(&out).unwrap();
+        let dm = decoded.manga.iter().find(|m| m.url.as_deref() == Some("/manga/1")).unwrap();
+        assert_eq!(dm.custom_title.as_deref(), Some("Phone Title"));
+    }
+
+    #[test]
+    fn saved_searches_travel_both_ways() {
+        let mut b = paired();
+        // Phone adds a saved search -> arrives in Inkreel.
+        b.phone.db.saved_searches.push(tachibk::BackupSavedSearch {
+            source: 42,
+            name: "Phone Search".into(),
+            query: "mecha".into(),
+            filter_list: "[]".into(),
+        });
+        let (r, _) = bridge(&b.store, &b.phone.backup().encode_to_vec(), b.base.as_deref(), wall()).unwrap();
+        assert!(r.taken > 0);
+        let list = b.store.saved_searches(42).unwrap();
+        assert!(list.iter().any(|s| s.name == "Phone Search" && s.query == "mecha"));
+
+        // Inkreel adds a saved search -> added to field 600 of the phone's file.
+        b.store.save_search(42, "Laptop Search", "fantasy", "[]").unwrap();
+        let (r, out) = bridge(&b.store, &b.phone.backup().encode_to_vec(), b.base.as_deref(), wall()).unwrap();
+        assert!(r.told > 0);
+        let decoded = Backup::decode_bytes(&out).unwrap();
+        assert!(decoded.saved_searches.iter().any(|s| s.name == "Laptop Search" && s.query == "fantasy"));
+    }
+
+    /// Komikku's own sync never merges Feeds (its upload leaves field 610 empty), so they
+    /// only show up in a file the phone uploaded unmerged, like its first one. Taken when there.
+    #[test]
+    fn feeds_in_the_phones_file_are_taken_and_none_are_sent() {
+        let mut b = paired();
+        let search = tachibk::BackupSavedSearch { source: 42, name: "Phone Search".into(), query: "mecha".into(), filter_list: "[]".into() };
+        b.phone.db.feeds = vec![
+            tachibk::BackupFeed { source: 42, global: None, saved_search: None },
+            // Its saved search isn't in field 600: the feed's own copy is used.
+            tachibk::BackupFeed { source: 42, global: Some(true), saved_search: Some(search) },
+            tachibk::BackupFeed { source: 7, global: Some(false), saved_search: None },
+            tachibk::BackupFeed { source: 8, global: Some(true), saved_search: Some(tachibk::BackupSavedSearch { name: " ".into(), ..Default::default() }) },
+        ];
+        let mine = b.store.add_feed(99, None, true).unwrap().unwrap();
+        let file = b.phone.backup().encode_to_vec();
+        let (r, out) = bridge(&b.store, &file, b.base.as_deref(), wall()).unwrap();
+        assert!(r.taken > 0);
+        let feeds = b.store.all_feeds().unwrap();
+        let list: Vec<_> = feeds.iter().map(|f| (f.source, f.saved.as_ref().map(|s| s.query.as_str()), f.global)).collect();
+        assert_eq!(list, [(99, None, true), (42, None, true), (42, Some("mecha"), true), (7, None, false)], "the phone's after Inkreel's, in the file's order");
+        assert_eq!(Backup::decode_bytes(&out).unwrap().feeds.len(), 4, "Inkreel's own Feed isn't sent: Komikku would drop it at its next upload");
+
+        // (The Feed's saved search was added to the file's field 600, as any saved search is.)
+        assert!(r.told == 1 && Backup::decode_bytes(&out).unwrap().saved_searches.iter().any(|s| s.name == "Phone Search"), "{r:?}");
+        let file = out;
+        // The same file again is no news; Inkreel's own order stays.
+        b.store.move_feed(mine, false).unwrap();
+        let (r, _) = bridge(&b.store, &file, Some(&file), wall()).unwrap();
+        assert_eq!((r.taken, r.told), (0, 0), "{r:?}");
+        assert_eq!(b.store.all_feeds().unwrap()[0].source, 42);
+
+        // A Feed removed here stays removed while the phone's file still lists it; a file
+        // without Feeds (every merged upload) removes none.
+        let gone = b.store.feeds().unwrap().iter().find(|f| f.source == 42 && f.saved.is_none()).unwrap().id;
+        b.store.remove_feed(gone).unwrap();
+        bridge(&b.store, &file, Some(&file), wall()).unwrap();
+        assert_eq!(b.store.all_feeds().unwrap().len(), 3);
+        let mut without = Backup::decode_bytes(&file).unwrap();
+        without.feeds.clear();
+        let (r, _) = bridge(&b.store, &without.encode_to_vec(), Some(&file), wall()).unwrap();
+        assert_eq!(r.taken, 0, "{r:?}");
+        assert_eq!(b.store.all_feeds().unwrap().len(), 3);
+    }
+
+    /// Komikku's merged uploads have no Feeds and its unmerged ones do, so its last file says
+    /// nothing about whether a Feed is news.
+    #[test]
+    fn a_feed_removed_here_stays_removed_when_the_phone_uploads_unmerged_again() {
+        let mut b = paired();
+        b.phone.db.feeds = vec![tachibk::BackupFeed { source: 42, global: Some(true), saved_search: None }];
+        let with = b.phone.backup().encode_to_vec();
+        let mut m = Backup::decode_bytes(&with).unwrap();
+        m.feeds.clear();
+        let without = m.encode_to_vec();
+        b.store.phone_take(Some(&with), wall()).unwrap();
+        assert_eq!(b.store.feeds().unwrap().len(), 1);
+        b.store.phone_take(Some(&without), wall()).unwrap();
+        assert_eq!(b.store.feeds().unwrap().len(), 1);
+        let id = b.store.feeds().unwrap()[0].id;
+        b.store.remove_feed(id).unwrap();
+        b.store.phone_take(None, wall()).unwrap();
+        assert_eq!(b.store.feeds().unwrap().len(), 0);
+        b.tick();
+        let (r, _) = b.store.phone_take(Some(&with), wall()).unwrap();
+        assert_eq!(b.store.feeds().unwrap().len(), 0, "removed here");
+    }
+
+    #[test]
+    fn absent_parts_in_phone_file_are_never_removals() {
+        let mut b = paired();
+        b.phone.set_categories(42, "/manga/1", &["Reading"]);
+        b.phone.db.manga[0].custom_title = Some("Edited".into());
+        b.phone.db.manga[0].version += 1;
+        b.settle(4);
+        let id = b.store.find_manga(42, "/manga/1").unwrap().unwrap();
+        assert_eq!(categories_here(&b.store, 1), ["Reading"]);
+        assert_eq!(b.store.manga_edit(id).unwrap().title.as_deref(), Some("Edited"));
+
+        // Simulate Komikku uploading with Categories, Edit info, and Chapters sync options off.
+        let mut up = b.phone.backup();
+        up.categories.clear();
+        for m in &mut up.manga {
+            m.categories.clear();
+            m.custom_title = None;
+            m.chapters.clear();
+        }
+        let (r, out) = bridge(&b.store, &up.encode_to_vec(), b.base.as_deref(), wall()).unwrap();
+        assert_eq!(r.taken, 0, "absent parts must not remove anything in Inkreel: {r:?}");
+        assert_eq!(categories_here(&b.store, 1), ["Reading"]);
+        assert_eq!(b.store.manga_edit(id).unwrap().title.as_deref(), Some("Edited"));
+        let decoded = Backup::decode_bytes(&out).unwrap();
+        assert!(decoded.manga[0].chapters.is_empty(), "chapters not written when Chapters sync is off");
+    }
+
+    #[test]
+    fn preview_flags_first_sync_and_more_than_ten_removals() {
+        let (_d, store) = profile();
+        add_here(&store, 1, 2);
+        let up = Backup { manga: vec![phone_manga(2, 2)], ..Default::default() }.encode_to_vec();
+        // First sync (base = None) with differences -> needs Go.
+        let p = preview(&store, &up, None, wall()).unwrap();
+        assert!(p.is_first && p.needs_go(), "{p:?}");
+        assert_eq!((p.adds_to_inkreel_manga, p.adds_to_phone_manga), (1, 1));
+        assert!(p.summary().contains("First sync with the phone"));
+
+        // Seed 12 library manga on both sides, then have the phone remove 11 of them.
+        let (_d2, store2) = profile();
+        let mut base_manga = Vec::new();
+        for i in 1..=12 {
+            base_manga.push(phone_manga(i, 1));
+        }
+        let base_bytes = Backup { manga: base_manga.clone(), ..Default::default() }.encode_to_vec();
+        store2.phone_take(Some(&base_bytes), wall()).unwrap();
+
+        let mut after = base_manga;
+        for m in after.iter_mut().take(11) {
+            m.favorite = Some(false);
+            m.favorite_modified_at = Some(m.favorite_modified_at.unwrap_or(0) + 10);
+            m.version += 1;
+        }
+        let up2 = Backup { manga: after, ..Default::default() }.encode_to_vec();
+        let p2 = store2.phone_preview(&up2, wall() + 20_000).unwrap();
+        assert!(!p2.is_first);
+        assert_eq!(p2.removals_library, 11);
+        assert!(p2.has_large_removals() && p2.needs_go(), "{p2:?}");
+        assert!(p2.summary().contains("11 manga out of your Library"));
     }
 }

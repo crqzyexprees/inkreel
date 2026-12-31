@@ -78,6 +78,10 @@ set phone_dav_url=http://127.0.0.1:47900/
 set phone_dav_user=reader
 set phone_dav_pass=words
 sync-now
+settings-scroll end
+wait 1
+shot $E/shots/c0-preview.png
+phone-go
 nav home
 nav settings
 settings-scroll end

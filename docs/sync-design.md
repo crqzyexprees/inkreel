@@ -25,6 +25,7 @@ one small thing: `(time, device, value)`, where the value can be a removal recor
 | manga in category | present; **removal record** when taken out | |
 | Edit info (manga) | the person's own title, author, artist, description, tags, status, cover address; **removal record** when reset | |
 | saved search (`source`, name) | name, text, filters; **removal record** when deleted | |
+| Feed (`source`, global or not, its saved search's name or none) | its place in the list; **removal record** when removed | |
 
 Only chapters that were ever opened, read or bookmarked have a register. Removal records are
 kept for good (they are a few dozen bytes each).
@@ -184,8 +185,9 @@ both); the second opened the manga at the page the first had reached.
   changes), so someone watching the folder can count syncs that had changes, per device file
   set they cannot tell apart from another Profile's.
 - **Not synced yet:** Trackers, page bookmarks, Local Library places, per-manga reader
-  settings, Source settings, a picture file picked as a cover. (Edit info and saved searches
-  are synced, with removal records.) A category rename is a removal plus a
+  settings, Source settings, a picture file picked as a cover. (Edit info, saved searches
+  and Feeds are synced, with removal records. A Feed is written after its saved search, since
+  it points at one; with the phone, Feeds are only taken: see "Phone (Komikku)".) A category rename is a removal plus a
   new category.
 - **A chapter the Source drops and later lists again** comes back unread on that device, and
   that counts as a change.
@@ -250,6 +252,12 @@ What is not promised:
 - **Categories deleted on the phone** aren't deleted here: Komikku's merge never drops a
   category, so a missing one is an unmerged copy, not a deletion.
 - **Chapters nobody touched** aren't sent: the phone gets them from the Source.
+- **Feeds only come this way.** Komikku's merge (`SyncService.mergeSyncData`) leaves its Feeds
+  field (610) out, so a file it uploads after a merge has none and the phone never reads any
+  from the file. Inkreel takes the Feeds a file does have (one uploaded unmerged, like the
+  phone's first) and writes none into it: they'd be dropped at the next upload and sent again
+  at every sync. A file without Feeds removes none here. To put Feeds on the phone, restore a
+  Backup there.
 - **After a server's 304** Komikku uploads its own copy unmerged; Inkreel reads it as such and
   takes nothing away for what that copy lacks.
 - **Inkreel as the server needs Inkreel open**, and another program on port 47821 stops it

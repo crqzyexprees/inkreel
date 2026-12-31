@@ -252,4 +252,15 @@ CREATE TABLE IF NOT EXISTS saved_search (
     filters_json TEXT NOT NULL DEFAULT '[]',
     UNIQUE (source, name)
 );
+
+-- Feeds (Komikku's feed_saved_search): a Source's Latest list (saved_search NULL) or one saved
+-- search, as a row on Browse's Feed page. global = 0 is Komikku's per-Source feed page: kept, not shown.
+CREATE TABLE IF NOT EXISTS feed (
+    id           INTEGER PRIMARY KEY,
+    source       INTEGER NOT NULL,
+    saved_search INTEGER REFERENCES saved_search (id) ON DELETE CASCADE,
+    global       INTEGER NOT NULL DEFAULT 1,
+    position     INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS feed_one ON feed (source, IFNULL(saved_search, 0), global);
 "#;

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 
-use super::komikku::{BridgeReport, bridge};
+use super::komikku::{BridgePreview, BridgeReport, bridge, preview};
 use crate::{ProfileStore, Result};
 
 /// The file to hand the phone, and its ETag.
@@ -85,6 +85,13 @@ impl ProfileStore {
             return Err(e.into());
         }
         Ok(())
+    }
+
+    /// Dry-run of [`Self::phone_take`] for `incoming`: checks what would change without writing
+    /// any phone changes to this Profile.
+    pub fn phone_preview(&self, incoming: &[u8], wall_ms: u64) -> Result<BridgePreview> {
+        let base = self.phone_kept()?;
+        preview(self, incoming, base.as_deref(), wall_ms)
     }
 
     /// The phone uploaded `incoming` (`Some`): what it changed is taken here and the upload is

@@ -13,6 +13,7 @@
 //! | `g␟source␟manga url␟name`   | the manga is in that category; removal record         |                                             |
 //! | `e␟source␟url`              | Edit info (not a picked picture file); removal record |                                             |
 //! | `s␟source␟name`             | a saved search: name, text, filters; removal record   |                                             |
+//! | `f␟source␟global␟search`    | a Feed (search: its saved search's name, or empty for Latest): its place; removal record |          |
 //!
 //! Only chapters that were ever read, bookmarked or opened get a register.
 
@@ -91,6 +92,48 @@ pub(crate) fn category_key(name: &str) -> String {
 
 pub(crate) fn member_key(source: i64, manga_url: &str, category: &str) -> String {
     format!("g{SEP}{source}{SEP}{manga_url}{SEP}{category}")
+}
+
+pub(crate) fn edit_key(source: i64, manga_url: &str) -> String {
+    format!("e{SEP}{source}{SEP}{manga_url}")
+}
+
+pub(crate) fn edit_value(
+    title: Option<&str>,
+    author: Option<&str>,
+    artist: Option<&str>,
+    description: Option<&str>,
+    genre: Option<&str>,
+    status: Option<i64>,
+    cover_url: Option<&str>,
+) -> Vec<u8> {
+    value(&json!([title, author, artist, description, genre, status, cover_url]), &json!([]))
+}
+
+pub(crate) fn saved_search_key(source: i64, name: &str) -> String {
+    // ASCII only, as the table's COLLATE NOCASE: "Éxito" and "éxito" are two searches.
+    format!("s{SEP}{source}{SEP}{}", name.to_ascii_lowercase())
+}
+
+pub(crate) fn saved_search_value(name: &str, query: &str, filters_json: &str) -> Vec<u8> {
+    value(&json!([name, query, filters_json]), &json!([]))
+}
+
+/// `saved_name`: the Feed's saved search, `None` for the Source's Latest list.
+pub(crate) fn feed_key(source: i64, global: bool, saved_name: Option<&str>) -> String {
+    format!("f{SEP}{source}{SEP}{}{SEP}{}", global as u8, saved_name.unwrap_or("").to_ascii_lowercase())
+}
+
+pub(crate) fn feed_value(position: i64) -> Vec<u8> {
+    value(&json!([position]), &json!([]))
+}
+
+/// Whether `key` is a Feed of a saved search this device has no register for at all (a saved
+/// search removed here does have one).
+fn feed_waits_for_its_search(key: &str, state: &State) -> bool {
+    let mut it = key.splitn(4, SEP);
+    let (Some("f"), Some(source), Some(_), Some(name)) = (it.next(), it.next(), it.next(), it.next()) else { return false };
+    !name.is_empty() && !state.regs.contains_key(&format!("s{SEP}{source}{SEP}{name}"))
 }
 
 /// `cmp`: read, bookmark, page reached, last read (ms), Reading Time (ms). The rest rides
@@ -215,6 +258,16 @@ impl ProfileStore {
         // made now. Stamped as early as can be (or at the Library's own time, when it has one),
         // it can't undo what other devices changed since; what only this device has still spreads.
         let first = state.regs.is_empty() && self.setting("sync_captured")?.is_none();
+        // A build from before Feeds kept the Feed registers it was sent without making the
+        // Feeds. Made now, once, or they'd look removed here.
+        if self.setting("sync_feeds")?.is_none() {
+            let held: BTreeSet<String> =
+                state.regs.iter().filter(|(k, r)| k.starts_with('f') && r.value.is_some()).map(|(k, _)| k.clone()).collect();
+            if !held.is_empty() {
+                self.apply(&state, &held, now_ms)?;
+            }
+            self.set_setting("sync_feeds", "1")?;
+        }
         let real_now = now_ms;
         let now_ms = if first { 1 } else { now_ms };
         let mut changed: Vec<String> = Vec::new();
@@ -340,13 +393,17 @@ impl ProfileStore {
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
                 let Some(m) = manga.get(&r.get::<_, i64>(0)?) else { continue };
-                let key = format!("e{SEP}{}{SEP}{}", m.source, m.url);
-                let cmp = json!([
-                    r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<i64>>(6)?,
-                    r.get::<_, Option<String>>(7)?
-                ]);
-                if state.set_local(&key, Some(value(&cmp, &json!([]))), now_ms, dev) {
+                let key = edit_key(m.source, &m.url);
+                let v = edit_value(
+                    r.get::<_, Option<String>>(1)?.as_deref(),
+                    r.get::<_, Option<String>>(2)?.as_deref(),
+                    r.get::<_, Option<String>>(3)?.as_deref(),
+                    r.get::<_, Option<String>>(4)?.as_deref(),
+                    r.get::<_, Option<String>>(5)?.as_deref(),
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, Option<String>>(7)?.as_deref(),
+                );
+                if state.set_local(&key, Some(v), now_ms, dev) {
                     changed.push(key.clone());
                 }
                 present.insert(key);
@@ -355,10 +412,20 @@ impl ProfileStore {
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
                 let name: String = r.get(1)?;
-                // ASCII only, as the table's COLLATE NOCASE: "Éxito" and "éxito" are two searches.
-                let key = format!("s{SEP}{}{SEP}{}", r.get::<_, i64>(0)?, name.to_ascii_lowercase());
-                let cmp = json!([name, r.get::<_, String>(2)?, r.get::<_, String>(3)?]);
-                if state.set_local(&key, Some(value(&cmp, &json!([]))), now_ms, dev) {
+                let key = saved_search_key(r.get::<_, i64>(0)?, &name);
+                let v = saved_search_value(&name, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?);
+                if state.set_local(&key, Some(v), now_ms, dev) {
+                    changed.push(key.clone());
+                }
+                present.insert(key);
+            }
+            let mut stmt = self.db.prepare(
+                "SELECT f.source, f.global, s.name, f.position FROM feed f LEFT JOIN saved_search s ON s.id = f.saved_search",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let key = feed_key(r.get(0)?, r.get::<_, i64>(1)? != 0, r.get::<_, Option<String>>(2)?.as_deref());
+                if state.set_local(&key, Some(feed_value(r.get(3)?)), now_ms, dev) {
                     changed.push(key.clone());
                 }
                 present.insert(key);
@@ -367,7 +434,10 @@ impl ProfileStore {
         let gone: Vec<String> = state
             .regs
             .iter()
-            .filter(|(k, r)| k.starts_with(['k', 'g', 'e', 's']) && r.value.is_some() && !present.contains(*k))
+            .filter(|(k, r)| k.starts_with(['k', 'g', 'e', 's', 'f']) && r.value.is_some() && !present.contains(*k))
+            // A Feed whose saved search hasn't arrived yet (its file is still being copied) was
+            // never made here: that's not a Feed removed here.
+            .filter(|(k, _)| !feed_waits_for_its_search(k, &state))
             .map(|(k, _)| k.clone())
             .collect();
         for key in gone {
@@ -420,8 +490,20 @@ impl ProfileStore {
 
     /// Writes registers another device won into the Library.
     fn apply(&self, state: &State, changed: &BTreeSet<String>, now_ms: u64) -> Result<()> {
-        for kind in ['m', 'k', 'c', 'g', 'e', 's'] {
-            for key in changed.iter().filter(|k| k.starts_with(kind)) {
+        // A saved search that arrives brings in the Feeds that were waiting for it.
+        let waiting: BTreeSet<String> = changed
+            .iter()
+            .filter(|k| k.starts_with('s') && state.regs[*k].value.is_some())
+            .flat_map(|k| {
+                let rest = k[1..].to_owned();
+                let (source, name) = rest[SEP.len_utf8()..].split_once(SEP).map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap_or_default();
+                ["0", "1"].map(|g| format!("f{SEP}{source}{SEP}{g}{SEP}{name}"))
+            })
+            .filter(|f| !changed.contains(f) && state.regs.get(f).is_some_and(|r| r.value.is_some()))
+            .collect();
+        // Feeds after saved searches: a Feed points at one.
+        for kind in ['m', 'k', 'c', 'g', 'e', 's', 'f'] {
+            for key in changed.iter().chain(&waiting).filter(|k| k.starts_with(kind)) {
                 let reg = &state.regs[key];
                 let mut it = key.splitn(4, SEP).skip(1);
                 match kind {
@@ -526,6 +608,45 @@ impl ProfileStore {
                                      ON CONFLICT (source, name) DO UPDATE SET name = excluded.name, query = excluded.query, filters_json = excluded.filters_json",
                                     params![source, c[0].as_str().unwrap_or(name), c[1].as_str().unwrap_or(""), c[2].as_str().unwrap_or("[]")],
                                 )?;
+                            }
+                        }
+                    }
+                    'f' => {
+                        let (Some(source), Some(global), Some(name)) =
+                            (it.next().and_then(|s| s.parse::<i64>().ok()), it.next().map(|g| g != "0"), it.next())
+                        else {
+                            continue;
+                        };
+                        let search: Option<i64> = if name.is_empty() {
+                            None
+                        } else {
+                            let id = self
+                                .db
+                                .query_row("SELECT id FROM saved_search WHERE source = ?1 AND name = ?2", params![source, name], |r| r.get(0))
+                                .optional()?;
+                            // Its saved search isn't here (it was deleted, which took the Feed along).
+                            let Some(id) = id else { continue };
+                            Some(id)
+                        };
+                        match reg.value.as_deref().and_then(parts) {
+                            None => {
+                                self.db.execute(
+                                    "DELETE FROM feed WHERE source = ?1 AND global = ?2 AND saved_search IS ?3",
+                                    params![source, global, search],
+                                )?;
+                            }
+                            Some((c, _)) => {
+                                let position = c[0].as_i64().unwrap_or(0);
+                                let moved = self.db.execute(
+                                    "UPDATE feed SET position = ?4 WHERE source = ?1 AND global = ?2 AND saved_search IS ?3",
+                                    params![source, global, search, position],
+                                )?;
+                                if moved == 0 {
+                                    self.db.execute(
+                                        "INSERT INTO feed (source, saved_search, global, position) VALUES (?1, ?2, ?3, ?4)",
+                                        params![source, search, global, position],
+                                    )?;
+                                }
                             }
                         }
                     }
@@ -662,8 +783,11 @@ impl ProfileStore {
             self.setting("sync_small")?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let pending: Vec<String> = {
             let mut stmt = self.db.prepare("SELECT key FROM sync_reg WHERE out = 1")?;
-            let rows = stmt.query_map([], |r| r.get(0))?;
-            rows.collect::<std::result::Result<_, _>>()?
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter(|k| state.regs.contains_key(k))
+                .collect()
         };
         let write = |path: &Path, state: &State| -> Result<u64> {
             use std::io::Write;
@@ -686,7 +810,9 @@ impl ProfileStore {
         } else if !pending.is_empty() {
             let mut part = State::default();
             for k in &pending {
-                part.regs.insert(k.clone(), state.regs[k].clone());
+                if let Some(r) = state.regs.get(k) {
+                    part.regs.insert(k.clone(), r.clone());
+                }
             }
             let mut b = [0u8; 16];
             OsRng.fill_bytes(&mut b);
@@ -697,7 +823,19 @@ impl ProfileStore {
             report.wrote_bytes = Some(write(&folder.join(name), &part)?);
         }
         if !pending.is_empty() {
-            self.db.execute("UPDATE sync_reg SET out = 0 WHERE out = 1", [])?;
+            // Clear only the exact (key, time, dev) written above so a concurrent writer
+            // (such as a phone upload) that updated a register while the file was written
+            // keeps `out = 1` for the next folder sync.
+            let tx = self.write_tx()?;
+            {
+                let mut stmt = self.db.prepare("UPDATE sync_reg SET out = 0 WHERE key = ?1 AND time = ?2 AND dev = ?3")?;
+                for k in &pending {
+                    if let Some(r) = state.regs.get(k) {
+                        stmt.execute(params![k, r.stamp.time as i64, r.stamp.dev as i64])?;
+                    }
+                }
+            }
+            tx.commit()?;
         }
         Ok(report)
     }
@@ -850,6 +988,7 @@ mod tests {
         q("SELECT 'e', m.url, e.title, e.author, e.status, e.cover_url FROM manga_edit e JOIN manga m ON m.id = e.manga_id
            WHERE COALESCE(e.title, e.author, e.artist, e.description, e.genre, e.cover_url) IS NOT NULL OR e.status IS NOT NULL ORDER BY 2", &mut out);
         q("SELECT 's', source, name, query, filters_json FROM saved_search ORDER BY 2, 3", &mut out);
+        q("SELECT 'f', f.source, f.global, s.name FROM feed f LEFT JOIN saved_search s ON s.id = f.saved_search ORDER BY f.position, f.id", &mut out);
         q("SELECT 'g', m.url, c.name FROM manga_category mc JOIN manga m ON m.id = mc.manga_id JOIN category c ON c.id = mc.category_id ORDER BY 2, 3", &mut out);
         out
     }
@@ -997,6 +1136,133 @@ mod tests {
         assert_eq!(names, ["Only on B", "Reading"], "Later stays deleted; B's own category arrived");
         assert!(!a.store.chapters(m).unwrap()[2].read, "chapter 2 stays unread");
         assert!(picture(&a.store).iter().all(|l| !l.starts_with("\"g\"")), "the manga stays out of Reading");
+    }
+
+    /// "source" or "source:saved search", every feed in order; "(local)" marks a non-global one.
+    fn feed_list(s: &ProfileStore) -> Vec<String> {
+        s.all_feeds().unwrap().into_iter().map(|f| {
+            let mut t = match &f.saved {
+                Some(x) => format!("{}:{}", f.source, x.name),
+                None => f.source.to_string(),
+            };
+            if !f.global {
+                t.push_str("(local)");
+            }
+            t
+        }).collect()
+    }
+
+    #[test]
+    fn feeds_carry_over_with_their_order() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = SyncKey::generate();
+        let (a, b) = (device(), device());
+        let romance = a.store.save_search(42, "Romance", "love", "[]").unwrap();
+        let latest = a.store.add_feed(42, None, true).unwrap().unwrap();
+        a.store.add_feed(42, Some(romance), true).unwrap();
+        a.store.add_feed(7, None, false).unwrap();
+        a.store.move_feed(latest, false).unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        // B has neither the Feeds nor the saved search one of them shows: both arrive at once.
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(feed_list(&b.store), ["42:Romance", "42", "7(local)"]);
+        assert_eq!(b.store.feeds().unwrap()[0].saved.as_ref().unwrap().query, "love");
+        let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(r.local_changes, 0, "taking A's Feeds isn't a change made here");
+
+        // B puts Latest first again and adds one; A takes the order.
+        let b_latest = b.store.feeds().unwrap()[1].id;
+        b.store.move_feed(b_latest, true).unwrap();
+        b.store.add_feed(9, None, true).unwrap();
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(feed_list(&a.store), ["42", "42:Romance", "7(local)", "9"]);
+        assert_eq!(picture(&a.store), picture(&b.store));
+    }
+
+    #[test]
+    fn removing_a_feed_carries_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = SyncKey::generate();
+        let (a, b) = (device(), device());
+        let romance = a.store.save_search(42, "Romance", "love", "[]").unwrap();
+        let latest = a.store.add_feed(42, None, true).unwrap().unwrap();
+        a.store.add_feed(42, Some(romance), true).unwrap();
+        a.store.add_feed(9, None, true).unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
+        a.store.remove_feed(latest).unwrap();
+        // B deletes the saved search, which takes its Feed along.
+        let b_romance = b.store.saved_searches(42).unwrap()[0].id;
+        b.store.delete_saved_search(b_romance).unwrap();
+        for _ in 0..2 {
+            a.store.sync_with_folder(folder.path(), &key).unwrap();
+            b.store.sync_with_folder(folder.path(), &key).unwrap();
+        }
+        assert_eq!(feed_list(&a.store), ["9"]);
+        assert_eq!(feed_list(&b.store), ["9"]);
+        assert!(a.store.saved_searches(42).unwrap().is_empty());
+        let r = a.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(r.local_changes, 0, "nothing bounces back");
+    }
+
+    #[test]
+    fn a_renamed_saved_search_keeps_its_feed_on_the_other_computer() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = SyncKey::generate();
+        let (a, b) = (device(), device());
+        let romance = a.store.save_search(42, "Romance", "love", "[]").unwrap();
+        a.store.add_feed(42, Some(romance), true).unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
+        a.store.rename_saved_search(romance, "Love stories").unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(feed_list(&b.store), ["42:Love stories"]);
+        let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(r.local_changes, 0);
+    }
+
+    #[test]
+    fn a_feed_that_arrives_before_its_saved_search_waits_for_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = SyncKey::generate();
+        let (a, b) = (device(), device());
+        let romance = a.store.save_search(42, "Romance", "love", "[]").unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        a.store.add_feed(42, Some(romance), true).unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        let whole = folder.path().join(a.store.sync_file_name().unwrap());
+        let bytes = std::fs::read(&whole).unwrap();
+        std::fs::write(&whole, &bytes[..bytes.len() / 2]).unwrap(); // still being copied
+        let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
+        std::fs::write(&whole, &bytes).unwrap(); // now complete
+        let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(r.local_changes, 0, "a Feed that couldn't be shown yet isn't a Feed removed here");
+        assert_eq!(feed_list(&b.store), ["42:Romance"], "shown once its saved search is here");
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(feed_list(&a.store), ["42:Romance"], "A never removed its Feed");
+    }
+
+    /// A build from before Feeds kept the Feed registers it was sent without showing them.
+    #[test]
+    fn feeds_held_since_a_build_without_them_show_up_after_the_upgrade() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = SyncKey::generate();
+        let (a, b) = (device(), device());
+        let romance = a.store.save_search(42, "Romance", "love", "[]").unwrap();
+        a.store.add_feed(42, None, true).unwrap();
+        a.store.add_feed(42, Some(romance), true).unwrap();
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        b.store.sync_with_folder(folder.path(), &key).unwrap();
+        // As the old build left it: the registers, no Feeds.
+        b.store.db.execute("DELETE FROM feed", []).unwrap();
+        b.store.db.execute("DELETE FROM setting WHERE key = 'sync_feeds'", []).unwrap();
+        let r = b.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(r.local_changes, 0, "{r:?}");
+        assert_eq!(feed_list(&b.store), ["42", "42:Romance"]);
+        a.store.sync_with_folder(folder.path(), &key).unwrap();
+        assert_eq!(feed_list(&a.store), ["42", "42:Romance"]);
     }
 
     /// SQLite matches names without regard to case only for A–Z, so the key must too.

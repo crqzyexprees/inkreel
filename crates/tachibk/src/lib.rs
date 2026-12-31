@@ -45,6 +45,30 @@ pub struct Backup {
     /// Saved searches (TachiyomiSY / Komikku; Mihon ignores them).
     #[prost(message, repeated, tag = "600")]
     pub saved_searches: Vec<BackupSavedSearch>,
+    /// Feeds (Komikku; Mihon ignores them).
+    #[prost(message, repeated, tag = "610")]
+    pub feeds: Vec<BackupFeed>,
+}
+
+/// One feed: a Source's Latest list, or the saved search carried inside it (a whole copy,
+/// not a reference to field 600).
+#[derive(Clone, PartialEq, Message)]
+pub struct BackupFeed {
+    #[prost(int64, tag = "1")]
+    pub source: i64,
+    /// Komikku's default is **true**, so absent means true and `false` has to be written:
+    /// always write it. Read it with [`BackupFeed::is_global`].
+    #[prost(bool, optional, tag = "2")]
+    pub global: Option<bool>,
+    #[prost(message, optional, tag = "9")]
+    pub saved_search: Option<BackupSavedSearch>,
+}
+
+impl BackupFeed {
+    /// On Komikku's Feed page (`false`: on one Source's own feed page).
+    pub fn is_global(&self) -> bool {
+        self.global.unwrap_or(true)
+    }
 }
 
 /// One saved search: a Source's search text and filters under a name. `filter_list` is
@@ -588,8 +612,20 @@ pub mod raw {
         put_varint(out, v as u64);
     }
 
-    /// Library state and history for one manga (`Backup::manga[manga]`): each `Some` replaces
-    /// every occurrence of that field.
+    /// Komikku / TachiyomiSY custom edits for one manga (fields 602, 603, 800–805).
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct CustomEditPatch {
+        pub status: i32,
+        pub thumbnail_url: Option<String>,
+        pub title: Option<String>,
+        pub artist: Option<String>,
+        pub author: Option<String>,
+        pub description: Option<String>,
+        pub genre: Vec<String>,
+    }
+
+    /// Library state, history, and custom edits for one manga (`Backup::manga[manga]`): each
+    /// `Some` replaces every occurrence of that field.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct MangaPatch {
         pub manga: usize,
@@ -600,6 +636,7 @@ pub mod raw {
         pub categories: Option<Vec<i64>>,
         pub version: Option<i64>,
         pub history: Option<Vec<super::BackupHistory>>,
+        pub custom: Option<CustomEditPatch>,
     }
 
     /// Everything to change in a Komikku sync file. Nothing else in it is touched.
@@ -611,6 +648,7 @@ pub mod raw {
         pub add_chapters: Vec<(usize, super::BackupChapter)>,
         pub add_manga: Vec<super::BackupManga>,
         pub add_categories: Vec<super::BackupCategory>,
+        pub add_saved_searches: Vec<super::BackupSavedSearch>,
     }
 
     impl FileEdits {
@@ -620,6 +658,7 @@ pub mod raw {
                 && self.add_chapters.is_empty()
                 && self.add_manga.is_empty()
                 && self.add_categories.is_empty()
+                && self.add_saved_searches.is_empty()
         }
     }
 
@@ -650,6 +689,7 @@ pub mod raw {
                 17 => p.categories.is_some(),
                 109 => p.version.is_some(),
                 104 => p.history.is_some(),
+                602 | 603 | 800 | 801 | 802 | 804 | 805 => p.custom.is_some(),
                 _ => false,
             })
         };
@@ -680,6 +720,25 @@ pub mod raw {
             }
             for h in p.history.iter().flatten() {
                 put_message(&mut out, 104, &h.encode_to_vec());
+            }
+            if let Some(c) = &p.custom {
+                if c.status != 0 {
+                    put_varint_field(&mut out, 602, c.status as i64);
+                }
+                for (number, s) in [
+                    (603, c.thumbnail_url.as_deref()),
+                    (800, c.title.as_deref()),
+                    (801, c.artist.as_deref()),
+                    (802, c.author.as_deref()),
+                    (804, c.description.as_deref()),
+                ] {
+                    if let Some(s) = s {
+                        put_message(&mut out, number, s.as_bytes());
+                    }
+                }
+                for g in &c.genre {
+                    put_message(&mut out, 805, g.as_bytes());
+                }
             }
         }
         for (_, c) in e.add_chapters.iter().filter(|(m, _)| *m == mi) {
@@ -718,6 +777,9 @@ pub mod raw {
         }
         for c in &e.add_categories {
             put_message(&mut out, 2, &c.encode_to_vec());
+        }
+        for s in &e.add_saved_searches {
+            put_message(&mut out, 600, &s.encode_to_vec());
         }
         Some(out)
     }
@@ -818,15 +880,29 @@ mod tests {
                 categories: Some(vec![2, 0]),
                 version: Some(7),
                 history: Some(vec![BackupHistory { url: Some("/m/0/c/1".into()), last_read: Some(1234), read_duration: 60 }]),
+                custom: Some(super::raw::CustomEditPatch {
+                    status: 2,
+                    thumbnail_url: Some("https://example.invalid/c.jpg".into()),
+                    title: Some("Custom Title".into()),
+                    artist: Some("Artist".into()),
+                    author: Some("Author".into()),
+                    description: Some("Desc".into()),
+                    genre: vec!["Action".into(), "Drama".into()],
+                }),
             }],
             add_chapters: vec![(0, BackupChapter { url: Some("/m/0/c/9".into()), ..Default::default() })],
             add_manga: vec![BackupManga { source: Some(7), url: Some("/new".into()), title: "New".into(), favorite: Some(true), ..Default::default() }],
             add_categories: vec![BackupCategory { name: Some("Later".into()), order: 3, ..Default::default() }],
+            add_saved_searches: vec![BackupSavedSearch { name: "Romance".into(), query: "love".into(), filter_list: "[]".into(), source: 42 }],
         };
         let out = edit(&file, &e).unwrap();
         let b = Backup::decode_bytes(&out).unwrap();
         let m0 = &b.manga[0];
         assert_eq!((m0.favorite, m0.favorite_modified_at, m0.categories.clone(), m0.version), (Some(false), Some(5), vec![2, 0], 7));
+        assert_eq!((m0.custom_status, m0.custom_title.as_deref(), m0.custom_author.as_deref(), m0.custom_artist.as_deref()), (2, Some("Custom Title"), Some("Author"), Some("Artist")));
+        assert_eq!((m0.custom_description.as_deref(), m0.custom_thumbnail_url.as_deref(), m0.custom_genre.as_slice()), (Some("Desc"), Some("https://example.invalid/c.jpg"), &["Action".to_owned(), "Drama".to_owned()][..]));
+        assert_eq!(b.saved_searches.len(), 1);
+        assert_eq!((b.saved_searches[0].source, b.saved_searches[0].name.as_str(), b.saved_searches[0].query.as_str()), (42, "Romance", "love"));
         assert_eq!((m0.history.len(), m0.history[0].last_read, m0.history[0].read_duration), (1, Some(1234), 60));
         let c1 = &m0.chapters[1];
         assert_eq!((c1.read, c1.bookmark, c1.last_page_read, c1.last_modified_at, c1.version), (true, true, 9, 50, 4));
@@ -868,7 +944,7 @@ mod tests {
         gz.write_all(&file).unwrap();
         let gz = gz.finish().unwrap();
         let e = super::raw::FileEdits {
-            manga: vec![super::raw::MangaPatch { manga: 1, favorite: Some(false), favorite_modified_at: None, date_added: None, categories: None, version: None, history: None }],
+            manga: vec![super::raw::MangaPatch { manga: 1, favorite: Some(false), ..Default::default() }],
             ..Default::default()
         };
         let out = super::raw::edit_file(&gz, &e).unwrap();
@@ -1004,6 +1080,26 @@ mod tests {
         // Field 600, length-delimited: (600 << 3) | 2 = 4802, as a varint.
         assert!(bytes.starts_with(&[0xC2, 0x25]), "{bytes:02x?}");
         assert_eq!(Backup::decode(bytes.as_slice()).unwrap(), backup);
+    }
+
+    #[test]
+    fn feeds_are_field_610() {
+        let romance = BackupSavedSearch { name: "Romance".into(), query: "love".into(), filter_list: "[]".into(), source: 42 };
+        let backup = Backup {
+            feeds: vec![BackupFeed { source: 42, global: Some(false), saved_search: Some(romance.clone()) }],
+            ..Default::default()
+        };
+        let bytes = backup.encode_to_vec();
+        // Field 610, length-delimited: (610 << 3) | 2 = 4882, as a varint; then the length.
+        assert!(bytes.starts_with(&[0x92, 0x26]), "{bytes:02x?}");
+        // source = 42, global = false written out, then the saved search as field 9.
+        assert_eq!(bytes[3..8], [0x08, 42, 0x10, 0x00, 0x4A], "{bytes:02x?}");
+        assert_eq!(bytes[9..], romance.encode_to_vec()[..]);
+        assert_eq!(Backup::decode(bytes.as_slice()).unwrap(), backup);
+        // Komikku leaves `global` out when it's true.
+        let latest = BackupFeed::decode([0x08, 42].as_slice()).unwrap();
+        assert!(latest.is_global());
+        assert_eq!((latest.source, latest.saved_search), (42, None));
     }
 
     #[test]

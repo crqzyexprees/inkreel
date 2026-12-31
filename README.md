@@ -28,11 +28,70 @@ It runs on x86_64 distributions with glibc 2.35 or newer (Ubuntu 22.04+, Debian 
 - **Library search**: words in any order, `"exact phrases"`, `-exclusions`, and `tag:` `author:` `artist:` `source:` `title:`, across titles, authors, tags, descriptions and Sources.
 - **Hidden categories**: take a category (and manga in no other) out of the Library; one click shows them again.
 - **Edit info**: give a manga your own title, author, artist, status, tags, description or cover; Refresh never overwrites it, one click brings the Source's back, and Backups carry it to and from Komikku.
+- **Feed**: in Browse, a row of covers for each Source's Latest list or saved search you add, so you see what's new without opening each Source. Feeds travel in Backups (Komikku's format).
 - **Downloads**: chapters saved as CBZ with `ComicInfo.xml`.
 - **Local Library**: read your own CBZ/ZIP, CBR, CB7, CBT, image folders, PDF and EPUB comics where they are. Inkreel never moves or edits them.
 - **EPUB novels**: shown as published (vertical Japanese text and ruby included) with [foliate-js](https://github.com/johnfactotum/foliate-js) in the system's web engine (WebKitGTK 4.1), in their own window; text size, theme, margins, font, pages or scrolling, table of contents, and your place is remembered. Without WebKitGTK everything else still works.
 - **Library Update** and **Stats**, including Reading Time.
 - **Themes**: Dark, or Book (paper, ink and a serif font), chosen per Profile; novels also have their own Book look with facing pages.
+- **Sync**: keep Profiles in step across computers through an encrypted shared folder, and sync with [Komikku](https://komikku-app.github.io) on your phone over WebDAV.
+
+## Sync with your phone (Komikku)
+
+Inkreel syncs your Library, reading progress, bookmarks, history, categories, Edit info, and saved searches both ways with Komikku's built-in WebDAV sync (**Settings → Sync → Phone (Komikku)**). Feeds are the exception: Komikku's sync doesn't pass them on, so to put Inkreel's Feeds on the phone, make a Backup here and restore it there.
+
+Two ways to connect:
+
+1. **Inkreel is the server** (simplest): no extra software. Inkreel listens on your LAN (`http://<this-computer>:47821`) with a generated username and password, and Komikku syncs directly with it. Komikku's sync file stays on this computer, and Inkreel must be open when the phone syncs.
+2. **My own server**: both Inkreel and Komikku sync with a WebDAV server you run (on a Linux laptop, NAS, or VPS). Inkreel checks the server when you open or leave a Profile, every 5 minutes while a Profile is open, when you close Inkreel, and when you click **Sync now**. The first sync—and any sync that would remove more than 10 items from Inkreel—shows what it will do and waits for you to press **Go**.
+
+> If you sync Inkreel across several computers using a shared folder, turn on Phone sync on **one** computer only; the folder sync will carry the phone's changes to your other computers.
+
+### Running a WebDAV server on a Linux laptop (`rclone`)
+
+`rclone` is in Fedora's (and most distributions') repositories and can serve a single folder over WebDAV as a systemd user service:
+
+```sh
+sudo dnf install rclone
+mkdir -p ~/.local/share/inkreel-webdav
+mkdir -p ~/.config/systemd/user
+```
+
+Create `~/.config/systemd/user/inkreel-webdav.service`:
+
+```ini
+[Unit]
+Description=WebDAV server for Komikku / Inkreel sync
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/rclone serve webdav %h/.local/share/inkreel-webdav \
+  --addr :8080 \
+  --user yourname \
+  --pass your-strong-password
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Enable and start it:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now inkreel-webdav.service
+```
+
+- **Firewall**: Fedora Workstation's default firewall zone already allows ports 1025–65535 on the LAN. If you use a stricter zone, allow TCP port `8080` (`firewall-cmd --add-port=8080/tcp --permanent && firewall-cmd --reload`).
+- **Address**: give your laptop a fixed LAN IP in your router's DHCP settings, or connect both devices with [Tailscale](https://tailscale.com) so the phone can reach `http://<laptop-ip>:8080` reliably.
+- **Other WebDAV servers**: any standard WebDAV server works, **except** avoid Apache with `mod_deflate` enabled—Komikku's uploads to it fail silently ([komikku-app/komikku#2042](https://github.com/komikku-app/komikku/issues/2042)). Note also that Go's WebDAV handler (used by `rclone`) does not enforce `If-Match` on `PUT`, so a simultaneous upload race won't return `412`; both sides still keep their own changes and settle on the next sync.
+
+### Connecting Komikku
+
+1. In Komikku, open **Settings → Data and storage → Sync → Sync service → WebDAV** and enter the same **Address** (`http://<laptop-ip>:8080` or `:47821`), **Folder** (`komikku`), **Username**, and **Password**.
+2. **First-sync order**: sync once on the phone first (it uploads its Library), then click **Sync now** in Inkreel and press **Go** after checking the preview, then sync once more on the phone (it pulls in Inkreel's additions).
+3. To avoid error notifications while your laptop is asleep or away, turn off Komikku's **Sync on app start / resume** triggers and use a periodic sync interval instead.
+4. Note that Komikku's `backup.proto` sync file is not encrypted—use a server you control.
 
 ## How it works
 

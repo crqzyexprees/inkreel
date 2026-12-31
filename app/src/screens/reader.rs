@@ -24,6 +24,77 @@ use crate::{
 };
 
 pub const DEFAULT_MODE_KEY: &str = "default_reading_mode";
+/// Profile setting: pages per screen in paged LTR/RTL modes ("auto", "1", "2").
+pub const SPREAD_KEY: &str = "reader_spread";
+/// Profile setting: automatically switch to Webtoon for long-strip chapters ("0" = off).
+pub const AUTO_WEBTOON_KEY: &str = "reader_auto_webtoon";
+/// Profile setting: match the reader background to the page's margin color ("0" = off).
+pub const BG_MATCH_KEY: &str = "reader_bg_match";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpreadMode {
+    Auto,
+    Single,
+    Double,
+}
+
+impl SpreadMode {
+    pub const ALL: [SpreadMode; 3] = [SpreadMode::Auto, SpreadMode::Single, SpreadMode::Double];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Single => "1",
+            Self::Double => "2",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Self {
+        match k {
+            "1" => Self::Single,
+            "2" => Self::Double,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Double,
+            Self::Double => Self::Single,
+            Self::Single => Self::Auto,
+        }
+    }
+
+    pub fn chip_label(self) -> &'static str {
+        match self {
+            Self::Auto => "Spread: Auto",
+            Self::Single => "1 page",
+            Self::Double => "2 pages",
+        }
+    }
+}
+
+impl std::fmt::Display for SpreadMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "Auto (2 pages on wide windows)",
+            Self::Single => "1 page",
+            Self::Double => "2 pages",
+        })
+    }
+}
+
+pub fn spread_mode(store: &ProfileStore) -> SpreadMode {
+    store.setting(SPREAD_KEY).ok().flatten().map(|k| SpreadMode::from_key(&k)).unwrap_or(SpreadMode::Auto)
+}
+
+pub fn auto_webtoon_enabled(store: &ProfileStore) -> bool {
+    store.setting(AUTO_WEBTOON_KEY).ok().flatten().as_deref() != Some("0")
+}
+
+pub fn bg_match_enabled(store: &ProfileStore) -> bool {
+    store.setting(BG_MATCH_KEY).ok().flatten().as_deref() != Some("0")
+}
 /// Pages kept decoded around the current one; others are dropped (sizes kept) to bound memory.
 const KEEP_BEHIND: usize = 3;
 const KEEP_AHEAD: usize = 6;
@@ -50,9 +121,27 @@ pub enum Slot {
     Pending,
     Loading,
     Ready(DecodedPage),
-    /// Decoded before, dropped to save memory; size kept so the strip doesn't jump.
-    Evicted { width: u32, height: u32 },
+    /// Decoded before, dropped to save memory; size and margin color kept so layout doesn't jump.
+    Evicted { width: u32, height: u32, bg_color: Option<[u8; 3]> },
     Failed(String),
+}
+
+impl Slot {
+    fn dims(&self) -> Option<(u32, u32)> {
+        match self {
+            Self::Ready(p) => Some((p.width, p.height)),
+            Self::Evicted { width, height, .. } => Some((*width, *height)),
+            _ => None,
+        }
+    }
+
+    fn bg_color(&self) -> Option<[u8; 3]> {
+        match self {
+            Self::Ready(p) => p.bg_color,
+            Self::Evicted { bg_color, .. } => *bg_color,
+            _ => None,
+        }
+    }
 }
 
 /// Reading a Local Library series: its items stand in for chapters (newest = last in order).
@@ -112,6 +201,16 @@ pub struct State {
     panning: bool,
     /// The next chapter's page list, fetched near the end of this one.
     preload: Option<Preload>,
+    /// Pages per screen in horizontal paged modes (Auto / 1 / 2).
+    pub spread: SpreadMode,
+    /// Auto-switch to Webtoon when a chapter has long vertical strips.
+    pub auto_webtoon: bool,
+    /// Match the reader background to the current page's margin color.
+    pub bg_match: bool,
+    /// True when the manga/series has an explicit Reading Mode override or the user picked one.
+    mode_overridden: bool,
+    /// True after auto-webtoon already switched this chapter.
+    auto_switched_webtoon: bool,
 }
 
 /// The next chapter, listed ahead of time so opening it is instant.
@@ -185,6 +284,8 @@ pub enum Msg {
     PanStart,
     PanMove(iced::Point),
     PanEnd,
+    /// Cycle pages per screen in horizontal paged modes (Auto → 2 pages → 1 page).
+    CycleSpread,
 }
 
 impl State {
@@ -224,6 +325,10 @@ impl State {
             }
             None => 100.0,
         };
+        let mode_overridden = manga.entry.viewer_flags.and_then(ReadingMode::from_flags).is_some();
+        let spread = spread_mode(&s.store);
+        let auto_webtoon = auto_webtoon_enabled(&s.store);
+        let bg_match = bg_match_enabled(&s.store);
         let state = Self {
             width_pct,
             bookmarks: Vec::new(),
@@ -260,6 +365,11 @@ impl State {
             pointer: iced::Point::ORIGIN,
             panning: false,
             preload: None,
+            spread,
+            auto_webtoon,
+            bg_match,
+            mode_overridden,
+            auto_switched_webtoon: false,
         };
         state
     }
@@ -288,13 +398,13 @@ impl State {
                 source_order: n - 1 - i as i64,
             })
             .collect();
-        let mode = s
+        let local_override = s
             .store
             .setting(&local_mode_key(series))
             .ok()
             .flatten()
-            .and_then(|k| ReadingMode::from_key(&k))
-            .unwrap_or_else(|| effective_mode(&s.store, None));
+            .and_then(|k| ReadingMode::from_key(&k));
+        let mode = local_override.unwrap_or_else(|| effective_mode(&s.store, None));
         let entry = inkreel_core::LibraryEntry {
             id: -1,
             source: 0,
@@ -320,6 +430,7 @@ impl State {
         };
         let manga = manga::State::bare(entry, chapters);
         let mut state = Self::shell(manga, item_id, mode, s, window);
+        state.mode_overridden = local_override.is_some();
         state.local = Some(LocalCtx { series: series.to_owned(), back });
         let task = state.list_pages(s);
         (state, task)
@@ -514,7 +625,7 @@ impl State {
         for (i, slot) in self.slots.iter_mut().enumerate() {
             if i < lo || i >= hi {
                 if let Slot::Ready(p) = slot {
-                    *slot = Slot::Evicted { width: p.width, height: p.height };
+                    *slot = Slot::Evicted { width: p.width, height: p.height, bg_color: p.bg_color };
                 }
             }
         }
@@ -564,7 +675,7 @@ impl State {
     fn page_height(&self, slot: &Slot, width: f32) -> f32 {
         match slot {
             Slot::Ready(p) => p.height as f32 * width / p.width.max(1) as f32,
-            Slot::Evicted { width: w, height: h } => *h as f32 * width / (*w).max(1) as f32,
+            Slot::Evicted { width: w, height: h, .. } => *h as f32 * width / (*w).max(1) as f32,
             _ => width * 1.45,
         }
     }
@@ -688,7 +799,7 @@ impl State {
         self.decode_width = want;
         for slot in &mut self.slots {
             if let Slot::Ready(p) = slot {
-                *slot = Slot::Evicted { width: p.width, height: p.height };
+                *slot = Slot::Evicted { width: p.width, height: p.height, bg_color: p.bg_color };
             }
         }
         self.window_around()
@@ -737,6 +848,87 @@ impl State {
             self.glide.pending += dir * window.height * 0.08;
         }
     }
+
+    /// True when two-page spreads are active for the current mode, zoom, and window shape.
+    fn spread_active(&self, window: Size) -> bool {
+        matches!(self.mode, ReadingMode::RightToLeft | ReadingMode::LeftToRight)
+            && self.zoom <= 1.0
+            && match self.spread {
+                SpreadMode::Single => false,
+                SpreadMode::Double => true,
+                SpreadMode::Auto => window.width >= window.height * 1.15,
+            }
+    }
+
+    fn slot_dims(&self) -> Vec<Option<(u32, u32)>> {
+        self.slots.iter().map(Slot::dims).collect()
+    }
+
+    /// The page (or facing pair) shown right now.
+    fn active_pair(&self, window: Size) -> (usize, Option<usize>) {
+        if self.slots.is_empty() {
+            return (0, None);
+        }
+        if !self.spread_active(window) {
+            return (self.current, None);
+        }
+        let pairs = spread_pairs(&self.slot_dims(), true);
+        pairs
+            .into_iter()
+            .find(|&(a, b)| a == self.current || b == Some(self.current))
+            .unwrap_or((self.current, None))
+    }
+
+    /// Canvas background color: matched to the current page's margin when enabled, else the theme's.
+    fn page_bg(&self, window: Size) -> iced::Color {
+        if self.bg_match && !self.slots.is_empty() {
+            let (a, b) = self.active_pair(window);
+            let picked = self.slots.get(a).and_then(Slot::bg_color).or_else(|| b.and_then(|i| self.slots.get(i)?.bg_color()));
+            if let Some([r, g, b]) = picked {
+                return iced::Color::from_rgb8(r, g, b);
+            }
+        }
+        ui::look().reader_bg
+    }
+}
+
+/// True when the decoded page dimensions look like a vertical long-strip webtoon:
+/// either any page has aspect ratio `h / w >= 3.0`, or at least 3 decoded pages have
+/// median aspect ratio `h / w >= 2.2`.
+fn detect_webtoon(dims: &[Option<(u32, u32)>]) -> bool {
+    let mut ratios: Vec<f32> = dims
+        .iter()
+        .flatten()
+        .filter(|&&(w, h)| w > 0 && h > 0)
+        .map(|&(w, h)| h as f32 / w as f32)
+        .collect();
+    if ratios.iter().any(|&r| r >= 3.0) {
+        return true;
+    }
+    if ratios.len() >= 3 {
+        ratios.sort_by(|a, b| a.total_cmp(b));
+        return ratios[ratios.len() / 2] >= 2.2;
+    }
+    false
+}
+
+/// Partitions pages `0..dims.len()` into single pages `(i, None)` and facing two-page spreads
+/// `(i, Some(i + 1))`. Page 0 stands alone when `cover_single` is true; any landscape page
+/// (`w > h * 1.05`) always stands alone.
+fn spread_pairs(dims: &[Option<(u32, u32)>], cover_single: bool) -> Vec<(usize, Option<usize>)> {
+    let is_wide = |i: usize| dims.get(i).and_then(|&d| d).is_some_and(|(w, h)| w as f32 > h as f32 * 1.05);
+    let mut pairs = Vec::new();
+    let mut i = 0;
+    while i < dims.len() {
+        if (cover_single && i == 0) || is_wide(i) || i + 1 >= dims.len() || is_wide(i + 1) {
+            pairs.push((i, None));
+            i += 1;
+        } else {
+            pairs.push((i, Some(i + 1)));
+            i += 2;
+        }
+    }
+    pairs
 }
 
 fn decode_width(mode: ReadingMode, window: Size, width_pct: f32) -> u32 {
@@ -866,6 +1058,26 @@ impl App {
                         Err(e) => *slot = Slot::Failed(e),
                     }
                 }
+                if !state.mode_overridden
+                    && !state.auto_switched_webtoon
+                    && state.auto_webtoon
+                    && !matches!(state.mode, ReadingMode::Webtoon | ReadingMode::ContinuousVertical)
+                    && detect_webtoon(&state.slot_dims())
+                {
+                    state.mode = ReadingMode::Webtoon;
+                    state.auto_switched_webtoon = true;
+                    state.decode_width = decode_width(ReadingMode::Webtoon, window, state.width_pct);
+                    let cur = state.current;
+                    let y = state.page_top(cur, state.strip_width(window));
+                    let load = state.window_around();
+                    let scroll = state.scroll.clone();
+                    self.toast("Switched to Webtoon mode for this chapter");
+                    return if cur > 0 {
+                        Task::batch([load, operation::scroll_to(scroll, scrollable::AbsoluteOffset { x: 0.0, y })])
+                    } else {
+                        load
+                    };
+                }
             }
             Msg::Next => return self.turn(1),
             Msg::Prev => return self.turn(-1),
@@ -920,6 +1132,7 @@ impl App {
             }
             Msg::Mode(mode) => {
                 state.mode = mode;
+                state.mode_overridden = true;
                 let flags = Some(mode.apply(state.manga.entry.viewer_flags));
                 match &state.local {
                     Some(l) => {
@@ -933,10 +1146,14 @@ impl App {
                 state.decode_width = decode_width(mode, window, state.width_pct);
                 for slot in &mut state.slots {
                     if let Slot::Ready(p) = slot {
-                        *slot = Slot::Evicted { width: p.width, height: p.height };
+                        *slot = Slot::Evicted { width: p.width, height: p.height, bg_color: p.bg_color };
                     }
                 }
                 return state.window_around();
+            }
+            Msg::CycleSpread => {
+                state.spread = state.spread.next();
+                let _ = s.store.set_setting(SPREAD_KEY, state.spread.key());
             }
             Msg::Width(pct) => return state.set_width(pct, window, &s.store),
             // Released the slider: re-decode at the new width (scrolling) or zoom (paged).
@@ -1088,11 +1305,28 @@ impl App {
     }
 
     fn turn(&mut self, delta: i32) -> Task<Message> {
+        let window = self.window;
         let (Screen::Reader(state), Some(s)) = (&mut self.screen, &self.session) else { return Task::none() };
         if state.slots.is_empty() {
             return Task::none();
         }
-        let next = state.current as i64 + delta as i64;
+        let next: i64 = if state.spread_active(window) {
+            let pairs = spread_pairs(&state.slot_dims(), true);
+            let idx = pairs
+                .iter()
+                .position(|&(a, b)| a == state.current || b == Some(state.current))
+                .unwrap_or(0) as i64
+                + delta as i64;
+            if idx < 0 {
+                -1
+            } else if idx as usize >= pairs.len() {
+                state.slots.len() as i64
+            } else {
+                pairs[idx as usize].0 as i64
+            }
+        } else {
+            state.current as i64 + delta as i64
+        };
         if next >= state.slots.len() as i64 {
             state.finished = true;
             return self.switch_chapter(true);
@@ -1248,10 +1482,14 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
             ui::muted(if state.slots.is_empty() {
                 String::new()
             } else {
-                format!("Page {} of {}", state.current + 1, state.slots.len())
+                match state.active_pair(window) {
+                    (a, Some(b)) => format!("Pages {}–{} of {}", a + 1, b + 1, state.slots.len()),
+                    (a, None) => format!("Page {} of {}", a + 1, state.slots.len()),
+                }
             }),
             bookmark_toggle(state),
             size_control(state),
+            spread_toggle(state),
             pick_list(&ReadingMode::ALL[..], Some(state.mode), |m| Message::Reader(Msg::Mode(m))).style(ui::select).font(ui::look().font).text_size(13),
             button(ui::text(if chrome.fullscreen { "Exit full screen" } else { "Full screen" }).size(13))
                 .on_press(Message::Reader(Msg::ToggleFullscreen))
@@ -1273,10 +1511,23 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
     // page view and lose the scroll position.
     let slot = space().height(if chrome.fullscreen { 0.0 } else { BAR_HEIGHT });
     let overlay: Element<'a, Message> = if chrome.controls { top.into() } else { space().into() };
+    let bg = state.page_bg(window);
     container(stack![column![slot, body], overlay])
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(|_| container::Style { background: Some(ui::look().reader_bg.into()), ..Default::default() })
+        .style(move |_| container::Style { background: Some(bg.into()), ..Default::default() })
+        .into()
+}
+
+/// Spread toggle chip (shown in horizontal paged modes).
+fn spread_toggle<'a>(state: &'a State) -> Element<'a, Message> {
+    if !matches!(state.mode, ReadingMode::RightToLeft | ReadingMode::LeftToRight) {
+        return space().width(0).into();
+    }
+    button(ui::text(state.spread.chip_label()).size(13))
+        .on_press(Message::Reader(Msg::CycleSpread))
+        .padding([5, 12])
+        .style(ui::chip(state.spread != SpreadMode::Single))
         .into()
 }
 
@@ -1540,30 +1791,67 @@ fn page_status<'a>(slot: &'a Slot) -> Element<'a, Message> {
     }
 }
 
-fn paged<'a>(state: &'a State, window: Size) -> Element<'a, Message> {
-    let slot = &state.slots[state.current];
-    let page: Element<'a, Message> = match slot {
-        Slot::Ready(p) if p.slices.len() == 1 && state.zoom <= 1.0 => image(p.slices[0].handle.clone())
-            .content_fit(iced::ContentFit::Contain)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-        Slot::Ready(p) => {
-            let w = (window.width * state.zoom).min(p.width as f32 * 2.0);
-            scrollable(
-                container(column(p.slices.iter().map(|sl| image(sl.handle.clone()).width(w).into())))
-                    .width(Length::Fill)
-                    .align_x(Alignment::Center),
-            )
-            .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
-            .id(state.pan.clone())
-            .height(Length::Fill)
-            .into()
+fn spread_slot<'a>(slot: &'a Slot, align_x: iced::alignment::Horizontal, half_w: f32, avail_h: f32) -> Element<'a, Message> {
+    let inner: Element<'a, Message> = match slot {
+        Slot::Ready(p) if !p.slices.is_empty() && p.width > 0 && p.height > 0 => {
+            let scale = (half_w / p.width as f32).min(avail_h / p.height as f32);
+            let w = (p.width as f32 * scale).max(1.0);
+            let h = (p.height as f32 * scale).max(1.0);
+            image(p.slices[0].handle.clone())
+                .content_fit(iced::ContentFit::Contain)
+                .width(w)
+                .height(h)
+                .into()
         }
         other => center(page_status(other)),
     };
-    // Click/tap halves of the screen to turn pages (direction follows the Reading Mode).
+    container(inner)
+        .width(Length::FillPortion(1))
+        .height(Length::Fill)
+        .align_x(align_x)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn paged<'a>(state: &'a State, window: Size) -> Element<'a, Message> {
     let rtl = state.mode == ReadingMode::RightToLeft;
+    let (first, second) = state.active_pair(window);
+    let page: Element<'a, Message> = if let Some(b) = second {
+        // Two-page spread: RTL puts the first page on the right, LTR puts it on the left,
+        // hugging the center spine so split double-page art meets cleanly.
+        let (left_idx, right_idx) = if rtl { (b, first) } else { (first, b) };
+        let half_w = (window.width / 2.0).max(100.0);
+        let avail_h = (window.height - BAR_HEIGHT).max(100.0);
+        row![
+            spread_slot(&state.slots[left_idx], iced::alignment::Horizontal::Right, half_w, avail_h),
+            spread_slot(&state.slots[right_idx], iced::alignment::Horizontal::Left, half_w, avail_h),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else {
+        match &state.slots[first] {
+            Slot::Ready(p) if p.slices.len() == 1 && state.zoom <= 1.0 => image(p.slices[0].handle.clone())
+                .content_fit(iced::ContentFit::Contain)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            Slot::Ready(p) => {
+                let w = (window.width * state.zoom).min(p.width as f32 * 2.0);
+                scrollable(
+                    container(column(p.slices.iter().map(|sl| image(sl.handle.clone()).width(w).into())))
+                        .width(Length::Fill)
+                        .align_x(Alignment::Center),
+                )
+                .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
+                .id(state.pan.clone())
+                .height(Length::Fill)
+                .into()
+            }
+            other => center(page_status(other)),
+        }
+    };
+    // Click/tap halves of the screen to turn pages (direction follows the Reading Mode).
     let (left, right) = if rtl { (Msg::Next, Msg::Prev) } else { (Msg::Prev, Msg::Next) };
     let zones = row![
         mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Message::Reader(left)),
@@ -1667,5 +1955,51 @@ mod tests {
         // Zoomed back out a lot: smaller copy to save memory.
         assert!(needs_redecode(4096, 4096, 2000));
         assert!(!needs_redecode(2000, 2000, 2000));
+    }
+
+    #[test]
+    fn detect_webtoon_recognises_long_strips_and_ignores_manga() {
+        // Standard manga pages (~1.42 aspect ratio) and a double-page spread (~0.71).
+        let manga = [Some((1000, 1420)), Some((1000, 1420)), Some((2000, 1420)), Some((1000, 1420))];
+        assert!(!detect_webtoon(&manga));
+
+        // One tall webtoon strip (>= 3.0).
+        let single_strip = [Some((800, 3200)), None, None];
+        assert!(detect_webtoon(&single_strip));
+
+        // Shorter sliced webtoon pages (median >= 2.2 across 3+ pages).
+        let sliced = [Some((800, 1900)), Some((800, 1850)), Some((800, 2000))];
+        assert!(detect_webtoon(&sliced));
+
+        // Only 2 moderately tall pages isn't enough without a 3x strip.
+        let two_tall = [Some((800, 1900)), Some((800, 1900))];
+        assert!(!detect_webtoon(&two_tall));
+    }
+
+    #[test]
+    fn spread_pairs_handles_cover_and_wide_spreads() {
+        let p = Some((1000, 1420)); // portrait
+        let w = Some((2000, 1420)); // wide double-page spread
+        // Cover alone (0), then (1,2), then 3 alone because 4 is wide, then 4 alone, then (5,6), then 7 alone.
+        let dims = [p, p, p, p, w, p, p, p];
+        assert_eq!(
+            spread_pairs(&dims, true),
+            vec![(0, None), (1, Some(2)), (3, None), (4, None), (5, Some(6)), (7, None)]
+        );
+        // Without cover_single: (0,1), (2,3), (4), (5,6), (7).
+        assert_eq!(
+            spread_pairs(&dims, false),
+            vec![(0, Some(1)), (2, Some(3)), (4, None), (5, Some(6)), (7, None)]
+        );
+    }
+
+    #[test]
+    fn spread_mode_round_trips_and_cycles() {
+        for m in SpreadMode::ALL {
+            assert_eq!(SpreadMode::from_key(m.key()), m);
+        }
+        assert_eq!(SpreadMode::Auto.next(), SpreadMode::Double);
+        assert_eq!(SpreadMode::Double.next(), SpreadMode::Single);
+        assert_eq!(SpreadMode::Single.next(), SpreadMode::Auto);
     }
 }

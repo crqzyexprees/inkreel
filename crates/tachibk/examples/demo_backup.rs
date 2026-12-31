@@ -96,6 +96,7 @@ fn main() {
             filter_list: r#"[{"_type":"CHECKBOX","name":"Gone filter","state":"true","_cmaps":{"name":"java.lang.String","state":"java.lang.Boolean"}}]"#.into(),
             source: MANGADEX_EN,
         }],
+        feeds: vec![tachibk::BackupFeed { source: MANGADEX_EN, global: Some(true), saved_search: None }],
         ..Default::default()
     };
     std::fs::write(&out, backup.encode_gzip().expect("encode")).expect("write");

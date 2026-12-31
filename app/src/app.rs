@@ -99,6 +99,8 @@ pub struct Session {
     /// restored when their tab is opened again.
     pub library_view: Option<library::State>,
     pub browse_view: Option<browse::State>,
+    /// Browse's Feed page: its rows and what they've loaded.
+    pub feed: crate::screens::feed::State,
     /// Library manga failing to update (saved per Profile), by title.
     pub update_failures: Vec<inkreel_core::UpdateFailure>,
     /// Whether the runner has said which Sources are installed yet (until then, nothing can
@@ -106,6 +108,8 @@ pub struct Session {
     pub sources_loaded: bool,
     /// `store.writes()` when what's been done here was last noted for the phone's sync.
     pub noted_writes: u64,
+    /// Cached `phone_client::is_on(&store)` for the 5-minute WebDAV poll subscription.
+    pub phone_dav_on: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,6 +222,8 @@ pub enum Message {
     AutoSynced(i64, Result<Option<usize>, String>),
     /// Time to look at what phones uploaded.
     PhoneEvents,
+    /// Every 5 minutes while a Profile with "My own server" is open, check the WebDAV server.
+    PhonePoll,
     DismissToast,
     Nav(Tab),
     SwitchProfile,
@@ -244,6 +250,7 @@ pub enum Message {
     EditInfo(crate::screens::edit_info::Msg),
     Reader(reader::Msg),
     Browse(browse::Msg),
+    Feed(crate::screens::feed::Msg),
     Extensions(extensions::Msg),
     Settings(settings::Msg),
     Local(local::Msg),
@@ -269,6 +276,7 @@ impl Message {
             Message::CloseRequested(_) => "CloseRequested",
             Message::AutoSynced(..) => "AutoSynced",
             Message::PhoneEvents => "PhoneEvents",
+            Message::PhonePoll => "PhonePoll",
             Message::DismissToast => "DismissToast",
             Message::Nav(_) => "Nav",
             Message::SwitchProfile => "SwitchProfile",
@@ -294,6 +302,7 @@ impl Message {
             Message::EditInfo(_) => "EditInfo",
             Message::Reader(_) => "Reader",
             Message::Browse(_) => "Browse",
+            Message::Feed(_) => "Feed",
             Message::Extensions(_) => "Extensions",
             Message::Settings(_) => "Settings",
             Message::Local(_) => "Local",
@@ -449,8 +458,11 @@ impl App {
             }),
             window::close_requests().map(Message::CloseRequested),
         ];
-        if self.session.is_some() {
+        if let Some(s) = &self.session {
             subs.push(iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::Tick));
+            if s.phone_dav_on {
+                subs.push(iced::time::every(std::time::Duration::from_secs(300)).map(|_| Message::PhonePoll));
+            }
         }
         if self.phone_server.is_some() {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::PhoneEvents));
@@ -577,10 +589,13 @@ impl App {
             library_filters: Default::default(),
             library_view: None,
             browse_view: None,
+            feed: Default::default(),
             update_failures: Vec::new(),
             sources_loaded: false,
             noted_writes: 0,
+            phone_dav_on: false,
         };
+        session.phone_dav_on = crate::phone_client::is_on(&session.store);
         session.library_filters = crate::screens::library::Filters::load(&session.store);
         session.source_lang = session.store.setting(browse::LANG_KEY).ok().flatten().unwrap_or_else(|| "en".into());
         session.show_nsfw = session.store.setting(browse::NSFW_KEY).ok().flatten().as_deref() != Some("0");
@@ -685,7 +700,35 @@ impl App {
                 Task::none()
             }
             Message::PhoneEvents => self.phone_events(),
+            Message::PhonePoll => {
+                let Some(s) = &self.session else { return Task::none() };
+                if !s.phone_dav_on {
+                    return Task::none();
+                }
+                let (data, id) = (self.data.clone(), s.profile.id);
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let store = inkreel_core::ProfileStore::open(&data, id).map_err(|e| e.to_string())?;
+                            note_for_phone(&store);
+                            match crate::phone_client::sync_auto(&store) {
+                                Some(Ok(crate::phone_client::PhoneSyncOutcome::Done(t, _))) => Ok(Some(t)),
+                                Some(Ok(crate::phone_client::PhoneSyncOutcome::NeedsGo(_))) => Ok(Some(0)),
+                                Some(Err(e)) => Err(format!("phone: {e}")),
+                                None => Ok(None),
+                            }
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    move |r| Message::AutoSynced(id, r),
+                )
+            }
             Message::AutoSynced(_, r) => {
+                if let (Screen::Settings(state), Some(s)) = (&mut self.screen, &self.session) {
+                    state.sync_last = s.store.setting("sync_last").ok().flatten().unwrap_or_default();
+                    state.phone_last = s.store.setting("phone_last").ok().flatten().unwrap_or_default();
+                }
                 match r {
                     Ok(Some(taken)) if taken > 0 => {
                         self.toast(format!("Synced: {taken} changes from your other devices"));
@@ -744,6 +787,10 @@ impl App {
                         }
                         s.set_sources(sources);
                         let mut tasks = vec![self.sync_repos_to_runner(), self.check_install_offer()];
+                        // A Feed page opened before the Sources were known loads now.
+                        if matches!(&self.screen, Screen::Browse(b) if b.show_feed) {
+                            tasks.push(Task::done(Message::Feed(crate::screens::feed::Msg::Open)));
+                        }
                         // A Library Update runs every time the app opens (in the background).
                         if !self.session.as_ref().is_some_and(|s| s.update.ran_this_launch) {
                             tasks.push(self.start_library_update());
@@ -838,6 +885,7 @@ impl App {
             Message::EditInfo(msg) => self.update_edit_info(msg),
             Message::Reader(msg) => self.update_reader(msg),
             Message::Browse(msg) => self.update_browse(msg),
+            Message::Feed(msg) => self.update_feed(msg),
             Message::Migrate(msg) => self.update_migrate(msg),
             Message::SourceSettings(msg) => self.update_source_settings(msg),
             Message::Found(generation, source, result) => {
@@ -1023,8 +1071,16 @@ impl App {
                 st.loading = false;
                 st.reload_saved(s);
                 st.close_saved_prompts();
+                // The Feed page picks up Feeds that arrived meanwhile (a Restore, a Sync).
+                let feed = st.show_feed && st.source.is_none();
                 self.screen = Screen::Browse(st);
-                if reload { Task::done(Message::Browse(browse::Msg::Reload)) } else { Task::none() }
+                if reload {
+                    Task::done(Message::Browse(browse::Msg::Reload))
+                } else if feed {
+                    Task::done(Message::Feed(crate::screens::feed::Msg::Open))
+                } else {
+                    Task::none()
+                }
             }
             Tab::Local => {
                 let mut st = local::State::default();
@@ -1118,7 +1174,12 @@ impl App {
             CoverKey::Runner(rid) => {
                 // A Browse listing, or a search-all (Browse or Migrate).
                 let found = match &self.screen {
-                    Screen::Browse(b) => b.results.iter().find(|m| m.id == rid).or_else(|| b.global.as_ref()?.manga(rid)),
+                    Screen::Browse(b) => b
+                        .results
+                        .iter()
+                        .find(|m| m.id == rid)
+                        .or_else(|| b.global.as_ref()?.manga(rid))
+                        .or_else(|| s.feed.manga(rid)),
                     Screen::Migrate(m) => m.search.manga(rid),
                     _ => None,
                 };
@@ -1599,7 +1660,8 @@ pub fn sync_auto_all(store: &ProfileStore) -> Result<Option<usize>, String> {
         Err(e) => errors.push(e.to_string()),
     }
     match crate::phone_client::sync_auto(store) {
-        Some(Ok((t, _))) => taken = Some(taken.unwrap_or(0) + t),
+        Some(Ok(crate::phone_client::PhoneSyncOutcome::Done(t, _))) => taken = Some(taken.unwrap_or(0) + t),
+        Some(Ok(crate::phone_client::PhoneSyncOutcome::NeedsGo(_))) => taken = Some(taken.unwrap_or(0)),
         Some(Err(e)) => errors.push(format!("phone: {e}")),
         None => {}
     }
