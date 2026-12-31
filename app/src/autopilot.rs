@@ -14,6 +14,7 @@
 //!   waitfor runner|update|chapter|pages
 //!   nav home|library|local|browse|extensions|stats|settings
 //!   open <title substring>        open a Library manga
+//!   open-now <title substring>    the same from any screen, without waiting for its chapters
 //!   read                          Continue reading
 //!   key <name>                    tap a key in the reader (right, left, down, space, f, escape…)
 //!   keydown|keyup <name>          hold / release a key (smooth scrolling)
@@ -552,6 +553,16 @@ impl App {
                         ap_wait(self, Wait::Chapter);
                         self.update_library(library::Msg::Open(id))
                     }
+                    None => Task::none(),
+                }
+            }
+            // As `open`, from any screen and without waiting for its chapters (to act on the
+            // page while Sources are still starting).
+            "open-now" => {
+                let q = arg.to_lowercase();
+                let id = self.session.as_ref().and_then(|s| s.library.iter().find(|m| m.title.to_lowercase().contains(&q)).map(|m| m.id));
+                match id {
+                    Some(id) => self.open_manga(id, None),
                     None => Task::none(),
                 }
             }

@@ -253,9 +253,13 @@ static ANILIST_HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock:
 /// Ask AniList what readers of the manga called `title` also liked. One request; the title is
 /// all that's sent.
 pub async fn anilist(title: String, show_adult: bool) -> Result<AniList, AniListError> {
+    anilist_at(ANILIST_URL, title, show_adult).await
+}
+
+async fn anilist_at(url: &str, title: String, show_adult: bool) -> Result<AniList, AniListError> {
     let body = serde_json::json!({ "query": ANILIST_QUERY, "variables": { "s": title } }).to_string();
     let resp = ANILIST_HTTP
-        .post(ANILIST_URL)
+        .post(url)
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
         .body(body)
@@ -810,6 +814,72 @@ mod tests {
         assert_eq!(keywords("【Oshi】 ‘Ko’ — «Aa» 《Bb》"), ["oshi", "ko", "aa", "bb"]);
         assert_eq!(keywords("Kaguya-sama"), ["kaguya-sama"], "a hyphen inside a word stays");
         assert_eq!(keywords("- -- x-"), Vec::<String>::new());
+    }
+
+    /// A stand-in for AniList on this computer: answers one request with `status` and `body`,
+    /// and hands back what it was sent.
+    async fn stand_in(status: u16, body: &'static str) -> (String, tokio::sync::oneshot::Receiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else { return };
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            // Headers, then the body they announce.
+            loop {
+                let Ok(n) = sock.read(&mut buf).await else { return };
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_lowercase();
+                let Some(end) = text.find("\r\n\r\n") else { continue };
+                let len: usize = text.split("content-length:").nth(1).and_then(|r| r.lines().next()).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                if n == 0 || got.len() >= end + 4 + len {
+                    break;
+                }
+            }
+            let resp = format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = tx.send(String::from_utf8_lossy(&got).into_owned());
+        });
+        (url, rx)
+    }
+
+    #[tokio::test]
+    async fn too_many_requests_can_be_retried_and_an_unknown_title_cannot() {
+        let busy = r#"{"errors":[{"message":"Too Many Requests.","status":429}],"data":null}"#;
+        let (url, _) = stand_in(429, busy).await;
+        let e = anilist_at(&url, "A".into(), true).await.unwrap_err();
+        assert_eq!(e, AniListError::TooMany);
+        assert!(e.can_retry());
+        // The row it becomes: the message, with Retry.
+        let mut sec = Section::default();
+        let ticket = sec.begin(false, Some(true));
+        sec.take_anilist(ticket, Err(e));
+        assert!(matches!(&sec.anilist, Some(Row::Failed(m, true)) if m.contains("too many requests")));
+
+        let (url, _) = stand_in(404, r#"{"errors":[{"message":"Not Found.","status":404}],"data":{"Media":null}}"#).await;
+        assert_eq!(anilist_at(&url, "A".into(), true).await, Err(AniListError::Unknown));
+        // Trouble at AniList's end, with a page that isn't an answer.
+        let (url, _) = stand_in(502, "<html>Bad Gateway</html>").await;
+        assert_eq!(anilist_at(&url, "A".into(), true).await, Err(AniListError::Other("HTTP 502".into())));
+        // Nobody there at all.
+        assert!(matches!(anilist_at("http://127.0.0.1:1", "A".into(), true).await, Err(AniListError::Other(_))));
+    }
+
+    #[tokio::test]
+    async fn only_the_title_and_the_apps_name_are_sent() {
+        let (url, sent) = stand_in(200, SAMPLE).await;
+        let a = anilist_at(&url, "One \"Piece\"".into(), true).await.unwrap();
+        assert_eq!(a.matched, "One Piece");
+        let sent = sent.await.unwrap();
+        let (head, body) = sent.split_once("\r\n\r\n").unwrap();
+        let head = head.to_lowercase();
+        assert!(head.contains(&format!("user-agent: inkreel/{}", env!("CARGO_PKG_VERSION"))), "{head}");
+        assert!(!head.contains("cookie") && !head.contains("authorization"), "{head}");
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["variables"], serde_json::json!({ "s": "One \"Piece\"" }));
+        assert_eq!(body.as_object().unwrap().len(), 2, "the query and its one variable");
     }
 
     #[tokio::test]
