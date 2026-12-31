@@ -2,6 +2,7 @@ pub mod browse;
 pub mod downloads;
 pub mod edit_info;
 pub mod extensions;
+pub mod feed;
 pub mod update_failures;
 pub mod history;
 pub mod home;

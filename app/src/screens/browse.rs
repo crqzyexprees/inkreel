@@ -45,6 +45,10 @@ pub struct State {
     pub active_saved: Option<String>,
     /// What running a saved search couldn't do ("2 saved filters no longer exist…").
     pub saved_note: Option<String>,
+    /// A saved search to run once this Source's filters have loaded (opened from a Feed's title).
+    pub pending_saved: Option<i64>,
+    /// The Source list shows the Feed page instead (its rows are on the `Session`).
+    pub show_feed: bool,
 }
 
 /// A question shown under the saved searches.
@@ -79,6 +83,8 @@ impl Default for State {
             saved_menu: None,
             active_saved: None,
             saved_note: None,
+            pending_saved: None,
+            show_feed: false,
         }
     }
 }
@@ -181,6 +187,29 @@ pub enum Msg {
     SavedMenu(i64),
     RenameSaved(i64),
     AskDeleteSaved(i64),
+}
+
+/// What a saved search's filters couldn't apply on this Source, from `apply_saved_json`.
+pub fn saved_note(skipped: Result<usize, ()>) -> Option<String> {
+    match skipped {
+        Ok(0) => None,
+        Ok(1) => Some("1 saved filter no longer exists on this Source".to_owned()),
+        Ok(n) => Some(format!("{n} saved filters no longer exist on this Source")),
+        Err(()) => Some("This saved search's filters couldn't be read".to_owned()),
+    }
+}
+
+/// Fill in a saved search's text and filters and run it. A Source without filters runs the text.
+fn run_saved(state: &mut State, s: &Session, saved: SavedSearch) -> Task<Message> {
+    state.saved_note = match state.filters.as_mut() {
+        Some(list) => saved_note(list.apply_saved_json(&saved.filters_json).map_err(|_| ())),
+        None => None,
+    };
+    state.close_saved_prompts();
+    state.query = saved.query;
+    state.listing = Listing::Search;
+    state.active_saved = Some(saved.name);
+    fetch(state, s, 1)
 }
 
 /// A change to one filter in the panel.
@@ -359,7 +388,21 @@ impl App {
                 }
                 return Task::batch(tasks);
             }
-            Msg::FiltersLoaded(source, result) => state.filters_loaded(source, result),
+            Msg::FiltersLoaded(source, result) => {
+                state.filters_loaded(source, result);
+                if state.source == Some(source)
+                    && let Some(id) = state.pending_saved.take()
+                {
+                    return match state.saved.iter().find(|x| x.id == id).cloned() {
+                        Some(saved) => run_saved(state, s, saved),
+                        // Deleted meanwhile: the Source's first list instead.
+                        None => {
+                            state.listing = Listing::Popular;
+                            fetch(state, s, 1)
+                        }
+                    };
+                }
+            }
             Msg::ToggleFilters => {
                 state.filters_open = !state.filters_open;
                 if !state.filters_open {
@@ -392,7 +435,7 @@ impl App {
             Msg::Sources => {
                 // Back from a Source to the list, keeping any search-all results.
                 let (gq, g) = (std::mem::take(&mut state.global_query), state.global.take());
-                *state = State { global_query: gq, global: g, ..State::default() };
+                *state = State { global_query: gq, global: g, show_feed: state.show_feed, ..State::default() };
             }
             Msg::GlobalQuery(q) => state.global_query = q,
             Msg::GlobalSearch => {
@@ -531,18 +574,10 @@ impl App {
             }
             Msg::RunSaved(id) => {
                 let Some(saved) = state.saved.iter().find(|x| x.id == id).cloned() else { return Task::none() };
-                let Some(list) = state.filters.as_mut() else { return Task::none() };
-                state.saved_note = match list.apply_saved_json(&saved.filters_json) {
-                    Ok(0) => None,
-                    Ok(1) => Some("1 saved filter no longer exists on this Source".to_owned()),
-                    Ok(n) => Some(format!("{n} saved filters no longer exist on this Source")),
-                    Err(_) => Some("This saved search's filters couldn't be read".to_owned()),
-                };
-                state.close_saved_prompts();
-                state.query = saved.query;
-                state.listing = Listing::Search;
-                state.active_saved = Some(saved.name);
-                return fetch(state, s, 1);
+                if state.filters.is_none() {
+                    return Task::none();
+                }
+                return run_saved(state, s, saved);
             }
             Msg::SavedMenu(id) => {
                 let open = state.saved_menu != Some(id);
@@ -563,8 +598,26 @@ impl App {
         Task::none()
     }
 
+    /// From a Feed's title: this Source in Browse, on its Latest (or Popular) list, or with
+    /// that saved search run once the Source's filters are here.
+    pub(crate) fn open_feed_listing(&mut self, source: i64, listing: Listing, saved: Option<i64>) -> Task<Message> {
+        let (Screen::Browse(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
+        let (gq, g) = (std::mem::take(&mut state.global_query), state.global.take());
+        *state = State { global_query: gq, global: g, show_feed: true, source: Some(source), listing, ..State::default() };
+        state.reload_saved(s);
+        match saved {
+            None => Task::batch([fetch(state, s, 1), load_filters(state, s)]),
+            Some(id) => {
+                state.pending_saved = Some(id);
+                state.listing = Listing::Search;
+                state.loading = true;
+                load_filters(state, s)
+            }
+        }
+    }
+
     /// Open a manga from Browse results on its page (stored, not yet in the Library).
-    fn open_found(&mut self, m: RunnerManga) -> Task<Message> {
+    pub(crate) fn open_found(&mut self, m: RunnerManga) -> Task<Message> {
         let Some(s) = &mut self.session else { return Task::none() };
         let details = MangaDetails {
             source: m.source_id,
@@ -758,21 +811,34 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
         }
         None => list.into(),
     };
+    // Search-all results take the page over; otherwise it's the Source list or the Feed.
+    let feed = state.show_feed && state.global.is_none();
+    let page = |label: &'static str, on: bool, msg: Message| {
+        button(ui::text(label).size(15).font(ui::look().semibold)).on_press(msg).padding([6, 16]).style(ui::chip(on))
+    };
+    let mut head = row![].spacing(10).align_y(Alignment::Center);
+    head = if state.global.is_some() {
+        head.push(ui::section_title("Search"))
+    } else {
+        head.push(page("Sources", !feed, Message::Feed(crate::screens::feed::Msg::Sources)))
+            .push(page("Feed", feed, Message::Feed(crate::screens::feed::Msg::Open)))
+    };
+    head = head.push(space().width(Length::Fill));
+    head = if feed {
+        head.push(crate::screens::feed::actions(s))
+    } else {
+        head.push(
+            pick_list(choices, Some(LangChoice(s.source_lang.clone())), |l| Message::Browse(Msg::Lang(l)))
+                .style(ui::select)
+                .font(ui::look().font)
+                .text_size(14),
+        )
+        .push(ui::text_input("Filter Sources", &state.filter).on_input(|v| Message::Browse(Msg::Filter(v))).width(240))
+    };
+    let below = if feed { crate::screens::feed::view(s) } else { below };
     column![
         container(search_all).padding(iced::Padding { top: 14.0, right: 20.0, bottom: 0.0, left: 20.0 }),
-        container(
-            row![
-                ui::section_title(if state.global.is_some() { "Search" } else { "Sources" }),
-                space().width(Length::Fill),
-                pick_list(choices, Some(LangChoice(s.source_lang.clone())), |l| Message::Browse(Msg::Lang(l)))
-                    .style(ui::select).font(ui::look().font)
-                    .text_size(14),
-                ui::text_input("Filter Sources", &state.filter).on_input(|v| Message::Browse(Msg::Filter(v))).width(240)
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center)
-        )
-        .padding([12, 20]),
+        container(head).padding([12, 20]),
         scrollable(container(below).padding([0, 20])).height(Length::Fill),
     ]
     .into()

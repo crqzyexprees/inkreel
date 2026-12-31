@@ -44,6 +44,12 @@
 //!   saved-name <text> / saved-cancel   type into the open name box and submit it / press Cancel
 //!   saved-search <name>           run a saved search
 //!   saved-rename <name>=<new> / saved-delete <name>   through a saved search's right-click menu
+//!   feed open|sources|refresh     Browse: show the Feed page / the Source list / load every row again
+//!   feed add <source>[=<saved search>]   add that Source's Latest list, or one of its saved searches
+//!   feed add-open / feed add-source <source>   the Add Feed panel, left open
+//!   feed up|down|ask-remove|remove|title|manga <n>   row <n> (from 1): move, "Remove?", remove, open its
+//!                                 listing, open its first manga
+//!   feed log                      write every row's state to the log
 //!   log-saved                     write this Source's saved searches, query, filters set, results tab,
 //!                                 note and name box to the log
 //!   log-results                    write the first Browse results to the log
@@ -129,6 +135,8 @@ enum Wait {
     Pages,
     Downloads,
     Browse,
+    /// Every Feed row has its answer.
+    Feed,
     Settings,
     Screenshot,
     /// The novel reader has the book on screen (or gave up).
@@ -284,6 +292,7 @@ impl App {
                     && (r.error.is_some() || r.slots.get(r.current).is_some_and(|s| !matches!(s, reader::Slot::Pending | reader::Slot::Loading)))),
                 Wait::Downloads => self.session.as_ref().is_some_and(|s| !s.downloads.is_busy()),
                 Wait::Browse => matches!(&self.screen, Screen::Browse(b) if !b.loading && (b.source.is_none() || b.filters.is_some() || b.filter_error.is_some() || !b.results.is_empty() || b.error.is_some())),
+                Wait::Feed => self.session.as_ref().is_some_and(|s| s.sources_loaded && s.feed.waiting() == 0),
                 Wait::Settings => matches!(&self.screen, Screen::SourceSettings(st) if !st.loading && !st.saving),
                 Wait::Screenshot => false,
                 Wait::Question => {
@@ -346,6 +355,7 @@ impl App {
                     "chapter" => Wait::Chapter,
                     "downloads" => Wait::Downloads,
                     "browse" => Wait::Browse,
+                    "feed" => Wait::Feed,
                     "settings" => Wait::Settings,
                     "novel" => Wait::Novel,
                     "question" => Wait::Question,
@@ -778,6 +788,8 @@ impl App {
                     self.update_source_settings(crate::screens::source_settings::Msg::Back)
                 }
                 Screen::Manga(_) => self.update_manga(manga::Msg::Back),
+                // A Source's page → the Source list (or the Feed).
+                Screen::Browse(_) => self.update_browse(browse::Msg::Sources),
                 _ => Task::none(),
             },
             "ext-settings" => {
@@ -1059,6 +1071,88 @@ impl App {
                 self.update_browse(browse::Msg::SubmitSavedName)
             }
             "saved-cancel" => self.update_browse(browse::Msg::CancelSaved),
+            // Browse's Feed page. Rows are counted from 1.
+            "feed" => {
+                use crate::screens::feed::{Msg as F, Status};
+                let (verb, rest) = arg.split_once(' ').unwrap_or((arg.as_str(), ""));
+                let nth = |app: &Self| {
+                    let n: usize = rest.trim().parse().ok()?;
+                    app.session.as_ref()?.feed.rows.get(n.checked_sub(1)?).map(|r| r.feed.id)
+                };
+                match verb {
+                    "open" => self.update_feed(F::Open),
+                    "sources" => self.update_feed(F::Sources),
+                    "refresh" => self.update_feed(F::Refresh),
+                    "add-open" => self.update_feed(F::Add),
+                    // feed add <source name>[=<saved search name>]
+                    "add" => {
+                        let (name, saved) = rest.split_once('=').map_or((rest, None), |(a, b)| (a, Some(b)));
+                        let source = self.session.as_ref().and_then(|s| {
+                            let mut found: Vec<_> = s.sources.iter().filter(|x| x.name.eq_ignore_ascii_case(name.trim())).collect();
+                            found.sort_by_key(|x| x.lang != "en");
+                            found.first().map(|x| x.id)
+                        });
+                        let Some(source) = source else {
+                            tracing::warn!("autopilot: no Source called {name}");
+                            return Task::none();
+                        };
+                        let _ = self.update_feed(F::Add);
+                        let _ = self.update_feed(F::AddSource(source));
+                        let pick = match saved {
+                            None => Some(None),
+                            Some(n) => self
+                                .session
+                                .as_ref()
+                                .and_then(|s| s.feed.adding.as_ref())
+                                .and_then(|a| a.saved.iter().find(|x| x.name.eq_ignore_ascii_case(n.trim())))
+                                .map(|x| Some(x.id)),
+                        };
+                        match pick {
+                            Some(p) => self.update_feed(F::AddPick(p)),
+                            None => {
+                                tracing::warn!("autopilot: no such saved search");
+                                Task::none()
+                            }
+                        }
+                    }
+                    "add-source" => {
+                        let source = self.session.as_ref().and_then(|s| s.sources.iter().find(|x| x.name.eq_ignore_ascii_case(rest.trim())).map(|x| x.id));
+                        source.map_or_else(Task::none, |id| self.update_feed(F::AddSource(id)))
+                    }
+                    "up" => nth(self).map_or_else(Task::none, |id| self.update_feed(F::Up(id))),
+                    "down" => nth(self).map_or_else(Task::none, |id| self.update_feed(F::Down(id))),
+                    "ask-remove" => nth(self).map_or_else(Task::none, |id| self.update_feed(F::AskRemove(id))),
+                    "remove" => nth(self).map_or_else(Task::none, |id| self.update_feed(F::Remove(id))),
+                    "title" => nth(self).map_or_else(Task::none, |id| self.update_feed(F::OpenListing(id))),
+                    // The first cover of row <n>.
+                    "manga" => {
+                        let first = nth(self).and_then(|id| {
+                            let s = self.session.as_ref()?;
+                            match &s.feed.rows.iter().find(|r| r.feed.id == id)?.status {
+                                Status::Done(list, _) => list.first().map(|m| m.id),
+                                _ => None,
+                            }
+                        });
+                        first.map_or_else(Task::none, |id| self.update_feed(F::OpenManga(id)))
+                    }
+                    "log" => {
+                        if let Some(s) = &self.session {
+                            for (i, r) in s.feed.rows.iter().enumerate() {
+                                let status = match &r.status {
+                                    Status::Idle => "idle".to_owned(),
+                                    Status::Loading => "loading".to_owned(),
+                                    Status::Done(l, note) => format!("{} found, first: {:?}, note: {note:?}", l.len(), l.first().map(|m| &m.title)),
+                                    Status::Failed(e) => format!("failed: {e}"),
+                                    Status::NoExtension => "no extension".to_owned(),
+                                };
+                                tracing::info!("feed {}: source {} saved {:?}: {status}", i + 1, r.feed.source, r.feed.saved.as_ref().map(|x| &x.name));
+                            }
+                        }
+                        Task::none()
+                    }
+                    _ => Task::none(),
+                }
+            }
             "save-search" | "saved-name-open" | "saved-search" | "saved-rename" | "saved-delete" => {
                 use browse::{Msg as B, SavedConfirm};
                 let find = |app: &Self, name: &str| match &app.screen {

@@ -99,6 +99,8 @@ pub struct Session {
     /// restored when their tab is opened again.
     pub library_view: Option<library::State>,
     pub browse_view: Option<browse::State>,
+    /// Browse's Feed page: its rows and what they've loaded.
+    pub feed: crate::screens::feed::State,
     /// Library manga failing to update (saved per Profile), by title.
     pub update_failures: Vec<inkreel_core::UpdateFailure>,
     /// Whether the runner has said which Sources are installed yet (until then, nothing can
@@ -248,6 +250,7 @@ pub enum Message {
     EditInfo(crate::screens::edit_info::Msg),
     Reader(reader::Msg),
     Browse(browse::Msg),
+    Feed(crate::screens::feed::Msg),
     Extensions(extensions::Msg),
     Settings(settings::Msg),
     Local(local::Msg),
@@ -299,6 +302,7 @@ impl Message {
             Message::EditInfo(_) => "EditInfo",
             Message::Reader(_) => "Reader",
             Message::Browse(_) => "Browse",
+            Message::Feed(_) => "Feed",
             Message::Extensions(_) => "Extensions",
             Message::Settings(_) => "Settings",
             Message::Local(_) => "Local",
@@ -585,6 +589,7 @@ impl App {
             library_filters: Default::default(),
             library_view: None,
             browse_view: None,
+            feed: Default::default(),
             update_failures: Vec::new(),
             sources_loaded: false,
             noted_writes: 0,
@@ -782,6 +787,10 @@ impl App {
                         }
                         s.set_sources(sources);
                         let mut tasks = vec![self.sync_repos_to_runner(), self.check_install_offer()];
+                        // A Feed page opened before the Sources were known loads now.
+                        if matches!(&self.screen, Screen::Browse(b) if b.show_feed) {
+                            tasks.push(Task::done(Message::Feed(crate::screens::feed::Msg::Open)));
+                        }
                         // A Library Update runs every time the app opens (in the background).
                         if !self.session.as_ref().is_some_and(|s| s.update.ran_this_launch) {
                             tasks.push(self.start_library_update());
@@ -876,6 +885,7 @@ impl App {
             Message::EditInfo(msg) => self.update_edit_info(msg),
             Message::Reader(msg) => self.update_reader(msg),
             Message::Browse(msg) => self.update_browse(msg),
+            Message::Feed(msg) => self.update_feed(msg),
             Message::Migrate(msg) => self.update_migrate(msg),
             Message::SourceSettings(msg) => self.update_source_settings(msg),
             Message::Found(generation, source, result) => {
@@ -1061,8 +1071,16 @@ impl App {
                 st.loading = false;
                 st.reload_saved(s);
                 st.close_saved_prompts();
+                // The Feed page picks up Feeds that arrived meanwhile (a Restore, a Sync).
+                let feed = st.show_feed && st.source.is_none();
                 self.screen = Screen::Browse(st);
-                if reload { Task::done(Message::Browse(browse::Msg::Reload)) } else { Task::none() }
+                if reload {
+                    Task::done(Message::Browse(browse::Msg::Reload))
+                } else if feed {
+                    Task::done(Message::Feed(crate::screens::feed::Msg::Open))
+                } else {
+                    Task::none()
+                }
             }
             Tab::Local => {
                 let mut st = local::State::default();
@@ -1156,7 +1174,12 @@ impl App {
             CoverKey::Runner(rid) => {
                 // A Browse listing, or a search-all (Browse or Migrate).
                 let found = match &self.screen {
-                    Screen::Browse(b) => b.results.iter().find(|m| m.id == rid).or_else(|| b.global.as_ref()?.manga(rid)),
+                    Screen::Browse(b) => b
+                        .results
+                        .iter()
+                        .find(|m| m.id == rid)
+                        .or_else(|| b.global.as_ref()?.manga(rid))
+                        .or_else(|| s.feed.manga(rid)),
                     Screen::Migrate(m) => m.search.manga(rid),
                     _ => None,
                 };
