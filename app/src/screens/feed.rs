@@ -115,6 +115,32 @@ pub fn dedup(list: Vec<RunnerManga>) -> Vec<RunnerManga> {
     list.into_iter().filter(|m| seen.insert(m.url.clone())).collect()
 }
 
+/// The Feeds to show, in order: with 18+ hidden (Browse's switch), not those of 18+ Sources.
+pub fn visible(rows: &[Row], adult_sources: &std::collections::HashSet<i64>, show_nsfw: bool) -> Vec<i64> {
+    rows.iter().filter(|r| show_nsfw || !adult_sources.contains(&r.feed.source)).map(|r| r.feed.id).collect()
+}
+
+/// The Feed shown above (or below) `id`.
+pub fn neighbour(visible: &[i64], id: i64, up: bool) -> Option<i64> {
+    let i = visible.iter().position(|x| *x == id)?;
+    let j = if up { i.checked_sub(1)? } else { i + 1 };
+    visible.get(j).copied()
+}
+
+/// `order` with `a` and `b` in each other's place.
+pub fn swapped(mut order: Vec<i64>, a: i64, b: i64) -> Vec<i64> {
+    if let (Some(i), Some(j)) = (order.iter().position(|x| *x == a), order.iter().position(|x| *x == b)) {
+        order.swap(i, j);
+    }
+    order
+}
+
+/// The ids of the Feeds on the page now.
+fn shown(s: &Session) -> Vec<i64> {
+    let adult = s.sources.iter().filter(|x| x.is_nsfw()).map(|x| x.id).collect();
+    visible(&s.feed.rows, &adult, s.show_nsfw)
+}
+
 impl State {
     /// Line the rows up with the Profile's Feeds. A row keeps what it loaded unless its
     /// saved search changed.
@@ -166,7 +192,8 @@ impl State {
     }
 
     pub fn waiting(&self) -> usize {
-        self.rows.iter().filter(|r| matches!(r.status, Status::Idle | Status::Loading)).count()
+        // Idle rows aren't waited for: a hidden 18+ Source's Feed stays that way.
+        self.rows.iter().filter(|r| matches!(r.status, Status::Loading)).count()
     }
 
     /// Every row asked for again.
@@ -190,9 +217,11 @@ fn load(s: &mut Session) -> Task<Message> {
     if !s.sources_loaded {
         return Task::none();
     }
+    let seen = shown(s);
     let mut tasks = Vec::new();
     for i in 0..s.feed.rows.len() {
-        if !matches!(s.feed.rows[i].status, Status::Idle | Status::NoExtension) {
+        // A Feed of a hidden 18+ Source isn't asked for.
+        if !matches!(s.feed.rows[i].status, Status::Idle | Status::NoExtension) || !seen.contains(&s.feed.rows[i].feed.id) {
             continue;
         }
         let feed = s.feed.rows[i].feed.clone();
@@ -282,7 +311,10 @@ impl App {
                 return load(s);
             }
             Msg::Up(id) | Msg::Down(id) => {
-                if let Err(e) = s.store.move_feed(id, matches!(msg, Msg::Up(_))) {
+                // Past the Feed shown next to it, stepping over hidden ones.
+                let Some(other) = neighbour(&shown(s), id, matches!(msg, Msg::Up(_))) else { return Task::none() };
+                let moved = s.store.all_feeds().and_then(|all| s.store.set_feed_order(&swapped(all.into_iter().map(|f| f.id).collect(), id, other)));
+                if let Err(e) = moved {
                     self.error(format!("Couldn't move the Feed: {e}"));
                     return Task::none();
                 }
@@ -342,10 +374,14 @@ pub fn view<'a>(s: &'a Session) -> Element<'a, Message> {
     if s.feed.rows.is_empty() {
         return ui::empty_state("No Feeds yet", "Add a Source's Latest list or one of your saved searches.");
     }
+    let seen = shown(s);
+    if seen.is_empty() {
+        return ui::empty_state("No Feeds to show", "Your Feeds are of 18+ Sources, which are hidden.");
+    }
     let in_library: std::collections::HashSet<(i64, &str)> =
         s.library.iter().filter(|m| m.favorite).map(|m| (m.source, m.url.as_str())).collect();
-    let last = s.feed.rows.len() - 1;
-    let rows = s.feed.rows.iter().enumerate().map(|(i, r)| -> Element<'a, Message> {
+    let last = seen.len() - 1;
+    let rows = s.feed.rows.iter().filter(|r| seen.contains(&r.feed.id)).enumerate().map(|(i, r)| -> Element<'a, Message> {
         let id = r.feed.id;
         let src = s.sources.iter().find(|x| x.id == r.feed.source);
         let name = src.map_or_else(|| s.source_name(r.feed.source), |x| x.name.clone());
@@ -620,6 +656,23 @@ mod tests {
         b.rows[0].ticket = tb;
         b.loaded(ta, 1, Ok((vec![manga(1, "/from-a")], None)));
         assert!(titles(&b, 1).is_none());
+    }
+
+    #[test]
+    fn feeds_of_hidden_18_plus_sources_are_left_out_and_stepped_over() {
+        let mut st = State::default();
+        st.sync_rows(vec![feed(1, None), Feed { source: 18, ..feed(2, None) }, feed(3, None)]);
+        let adult: std::collections::HashSet<i64> = [18].into();
+        assert_eq!(visible(&st.rows, &adult, true), [1, 2, 3]);
+        let seen = visible(&st.rows, &adult, false);
+        assert_eq!(seen, [1, 3]);
+        // ↑ on the third swaps it with the first: the hidden one between isn't a step.
+        assert_eq!(neighbour(&seen, 3, true), Some(1));
+        assert_eq!(neighbour(&seen, 1, false), Some(3));
+        assert_eq!(neighbour(&seen, 1, true), None);
+        assert_eq!(neighbour(&seen, 3, false), None);
+        assert_eq!(neighbour(&seen, 2, true), None);
+        assert_eq!(swapped(vec![1, 2, 3], 3, 1), [3, 2, 1]);
     }
 
     #[test]
