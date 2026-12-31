@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use prost::Message;
 use rusqlite::{OptionalExtension, params};
 use tachibk::{
-    Backup, BackupCategory, BackupChapter, BackupExtensionRepo, BackupHistory, BackupManga, BackupSavedSearch,
+    Backup, BackupCategory, BackupChapter, BackupExtensionRepo, BackupFeed, BackupHistory, BackupManga, BackupSavedSearch,
     BackupSource, BackupTracking, SourcePreferences,
 };
 
@@ -65,6 +65,9 @@ pub struct RestoreReport {
     pub new_repos: Vec<BackupExtensionRepo>,
     /// Saved searches added (one whose Source and name are already here is skipped).
     pub saved_searches_added: usize,
+    /// Feeds added (one already here is skipped). The saved searches they brought along are
+    /// counted in `saved_searches_added`.
+    pub feeds_added: usize,
 }
 
 /// Just the key of a raw `BackupPreference` / `BackupSourcePreferences` message.
@@ -330,6 +333,35 @@ pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
         )?;
     }
 
+    // Feeds: only added. Each carries its own copy of its saved search, matched here by Source
+    // and name (the one already here stays as it is) and made if missing.
+    for feed in &backup.feeds {
+        let search_id = match &feed.saved_search {
+            None => None,
+            Some(saved) => {
+                let name = saved.name.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let filters = if saved.filter_list.trim().is_empty() { "[]" } else { saved.filter_list.as_str() };
+                report.saved_searches_added += tx.execute(
+                    "INSERT OR IGNORE INTO saved_search (source, name, query, filters_json) VALUES (?1, ?2, ?3, ?4)",
+                    params![saved.source, name, saved.query, filters],
+                )?;
+                Some(tx.query_row(
+                    "SELECT id FROM saved_search WHERE source = ?1 AND name = ?2",
+                    params![saved.source, name],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            }
+        };
+        report.feeds_added += tx.execute(
+            "INSERT OR IGNORE INTO feed (source, saved_search, global, position)
+             VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(position), 0) + 1 FROM feed))",
+            params![feed.source, search_id, feed.is_global()],
+        )?;
+    }
+
     tx.commit()?;
     Ok(report)
 }
@@ -497,6 +529,14 @@ pub fn create(store: &ProfileStore) -> Result<Backup> {
         backup.saved_searches.push(row?);
     }
 
+    for f in store.all_feeds()? {
+        backup.feeds.push(BackupFeed {
+            source: f.source,
+            global: Some(f.global),
+            saved_search: f.saved.map(|s| BackupSavedSearch { name: s.name, query: s.query, filter_list: s.filters_json, source: s.source }),
+        });
+    }
+
     Ok(backup)
 }
 
@@ -601,6 +641,98 @@ mod tests {
         assert_eq!(at7.iter().map(|x| (x.name.as_str(), x.filters_json.as_str())).collect::<Vec<_>>(),
                    [("Isekai", "[4]"), ("No filters", "[]")]);
         assert_eq!(restore(&s, &backup).unwrap().saved_searches_added, 0);
+    }
+
+    fn feed(source: i64, global: bool, search: Option<BackupSavedSearch>) -> BackupFeed {
+        BackupFeed { source, global: Some(global), saved_search: search }
+    }
+
+    /// "source" or "source:saved search name", every feed, in order; "(local)" marks a non-global one.
+    fn feed_list(s: &ProfileStore) -> Vec<String> {
+        s.all_feeds().unwrap().into_iter().map(|f| {
+            let mut t = match &f.saved {
+                Some(x) => format!("{}:{}", f.source, x.name),
+                None => f.source.to_string(),
+            };
+            if !f.global {
+                t.push_str("(local)");
+            }
+            t
+        }).collect()
+    }
+
+    #[test]
+    fn restore_adds_feeds_and_their_saved_searches() {
+        let (_tmp, _p, s) = store();
+        let backup = Backup {
+            // A feed's saved search needn't be in field 600: Komikku's restorer reads only the feed's copy.
+            feeds: vec![feed(42, true, None), feed(42, true, Some(saved(42, "Romance", "[]"))), feed(7, false, None)],
+            ..Default::default()
+        };
+        let report = restore(&s, &backup).unwrap();
+        assert_eq!((report.feeds_added, report.saved_searches_added), (3, 1));
+        assert_eq!(feed_list(&s), ["42", "42:Romance", "7(local)"]);
+        assert_eq!(s.saved_searches(42).unwrap()[0].query, "q-Romance");
+        let again = restore(&s, &backup).unwrap();
+        assert_eq!((again.feeds_added, again.saved_searches_added), (0, 0));
+        assert_eq!(feed_list(&s).len(), 3);
+    }
+
+    #[test]
+    fn restore_matches_a_feeds_saved_search_by_source_and_name() {
+        let (_tmp, _p, s) = store();
+        let mine = s.save_search(42, "romance", "my own", "[]").unwrap();
+        let backup = Backup { feeds: vec![feed(42, true, Some(saved(42, "Romance", "[]")))], ..Default::default() };
+        let report = restore(&s, &backup).unwrap();
+        assert_eq!((report.feeds_added, report.saved_searches_added), (1, 0));
+        let feeds = s.feeds().unwrap();
+        let search = feeds[0].saved.as_ref().unwrap();
+        assert_eq!((search.id, search.query.as_str()), (mine, "my own"), "the one already here stays as it is");
+    }
+
+    #[test]
+    fn two_feeds_with_the_same_saved_search_make_one() {
+        let (_tmp, _p, s) = store();
+        let backup = Backup {
+            feeds: vec![feed(42, true, Some(saved(42, "Romance", "[]"))), feed(42, false, Some(saved(42, "Romance", "[]"))), feed(42, true, Some(saved(42, "ROMANCE", "[]")))],
+            ..Default::default()
+        };
+        let report = restore(&s, &backup).unwrap();
+        assert_eq!((report.feeds_added, report.saved_searches_added), (2, 1));
+        assert_eq!(feed_list(&s), ["42:Romance", "42:Romance(local)"]);
+    }
+
+    #[test]
+    fn a_feed_with_a_blank_saved_search_name_is_skipped() {
+        let (_tmp, _p, s) = store();
+        let backup = Backup { feeds: vec![feed(42, true, Some(saved(42, "  ", "[]"))), feed(9, true, None)], ..Default::default() };
+        let report = restore(&s, &backup).unwrap();
+        assert_eq!((report.feeds_added, report.saved_searches_added), (1, 0));
+        assert_eq!(feed_list(&s), ["9"], "not turned into a Latest feed for Source 42");
+    }
+
+    #[test]
+    fn a_feeds_empty_filter_list_is_stored_as_no_filters() {
+        let (_tmp, _p, s) = store();
+        restore(&s, &Backup { feeds: vec![feed(42, true, Some(saved(42, "Plain", "")))], ..Default::default() }).unwrap();
+        assert_eq!(s.saved_searches(42).unwrap()[0].filters_json, "[]");
+    }
+
+    #[test]
+    fn create_lists_feeds_in_order_with_the_search_embedded() {
+        let (_tmp, _p, s) = store();
+        let romance = s.save_search(42, "Romance", "love", r#"[{"_type":"TEXT"}]"#).unwrap();
+        let a = s.add_feed(42, None, true).unwrap().unwrap();
+        s.add_feed(42, Some(romance), true).unwrap();
+        s.add_feed(7, None, false).unwrap();
+        s.move_feed(a, false).unwrap();
+        let out = create(&s).unwrap();
+        let search = BackupSavedSearch { name: "Romance".into(), query: "love".into(), filter_list: r#"[{"_type":"TEXT"}]"#.into(), source: 42 };
+        assert_eq!(out.feeds, [feed(42, true, Some(search)), feed(42, true, None), feed(7, false, None)]);
+        // And back into an empty Profile.
+        let (_tmp2, _p2, other) = store();
+        restore(&other, &out).unwrap();
+        assert_eq!(feed_list(&other), ["42:Romance", "42", "7(local)"]);
     }
 
     #[test]

@@ -444,6 +444,9 @@ pub fn restore_summary(r: &RestoreReport) -> String {
     if r.saved_searches_added > 0 {
         parts.push(format!("{} saved searches", r.saved_searches_added));
     }
+    if r.feeds_added > 0 {
+        parts.push(format!("{} Feeds", r.feeds_added));
+    }
     format!("Backup restored: {}", parts.join(", "))
 }
 
@@ -673,8 +676,9 @@ mod tests {
 
     #[test]
     fn restore_summary_counts_saved_searches() {
-        let r = RestoreReport { manga_added: 1, saved_searches_added: 2, ..Default::default() };
+        let r = RestoreReport { manga_added: 1, saved_searches_added: 2, feeds_added: 3, ..Default::default() };
         assert!(restore_summary(&r).contains("2 saved searches"), "{}", restore_summary(&r));
+        assert!(restore_summary(&r).contains("3 Feeds"), "{}", restore_summary(&r));
         let none = RestoreReport { manga_added: 1, ..Default::default() };
         assert!(!restore_summary(&none).contains("saved search"));
     }

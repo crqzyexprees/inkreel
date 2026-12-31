@@ -45,6 +45,30 @@ pub struct Backup {
     /// Saved searches (TachiyomiSY / Komikku; Mihon ignores them).
     #[prost(message, repeated, tag = "600")]
     pub saved_searches: Vec<BackupSavedSearch>,
+    /// Feeds (Komikku; Mihon ignores them).
+    #[prost(message, repeated, tag = "610")]
+    pub feeds: Vec<BackupFeed>,
+}
+
+/// One feed: a Source's Latest list, or the saved search carried inside it (a whole copy,
+/// not a reference to field 600).
+#[derive(Clone, PartialEq, Message)]
+pub struct BackupFeed {
+    #[prost(int64, tag = "1")]
+    pub source: i64,
+    /// Komikku's default is **true**, so absent means true and `false` has to be written:
+    /// always write it. Read it with [`BackupFeed::is_global`].
+    #[prost(bool, optional, tag = "2")]
+    pub global: Option<bool>,
+    #[prost(message, optional, tag = "9")]
+    pub saved_search: Option<BackupSavedSearch>,
+}
+
+impl BackupFeed {
+    /// On Komikku's Feed page (`false`: on one Source's own feed page).
+    pub fn is_global(&self) -> bool {
+        self.global.unwrap_or(true)
+    }
 }
 
 /// One saved search: a Source's search text and filters under a name. `filter_list` is
@@ -1056,6 +1080,26 @@ mod tests {
         // Field 600, length-delimited: (600 << 3) | 2 = 4802, as a varint.
         assert!(bytes.starts_with(&[0xC2, 0x25]), "{bytes:02x?}");
         assert_eq!(Backup::decode(bytes.as_slice()).unwrap(), backup);
+    }
+
+    #[test]
+    fn feeds_are_field_610() {
+        let romance = BackupSavedSearch { name: "Romance".into(), query: "love".into(), filter_list: "[]".into(), source: 42 };
+        let backup = Backup {
+            feeds: vec![BackupFeed { source: 42, global: Some(false), saved_search: Some(romance.clone()) }],
+            ..Default::default()
+        };
+        let bytes = backup.encode_to_vec();
+        // Field 610, length-delimited: (610 << 3) | 2 = 4882, as a varint; then the length.
+        assert!(bytes.starts_with(&[0x92, 0x26]), "{bytes:02x?}");
+        // source = 42, global = false written out, then the saved search as field 9.
+        assert_eq!(bytes[3..8], [0x08, 42, 0x10, 0x00, 0x4A], "{bytes:02x?}");
+        assert_eq!(bytes[9..], romance.encode_to_vec()[..]);
+        assert_eq!(Backup::decode(bytes.as_slice()).unwrap(), backup);
+        // Komikku leaves `global` out when it's true.
+        let latest = BackupFeed::decode([0x08, 42].as_slice()).unwrap();
+        assert!(latest.is_global());
+        assert_eq!((latest.source, latest.saved_search), (42, None));
     }
 
     #[test]
