@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::store::{
     MangaRide, SEP, category_key, category_value, chapter_key, chapter_value, cmp_of, edit_key, edit_value, manga_key, manga_value, member_key,
-    member_value, parts, saved_search_key, saved_search_value,
+    member_value, feed_key, feed_value, parts, saved_search_key, saved_search_value,
 };
 use super::{Reg, Stamp, State};
 
@@ -238,6 +238,34 @@ pub fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>, held:
         let v = saved_search_value(&s.name, &s.query, &s.filter_list);
         let unchanged = base_saved.get(&(s.source, s.name.to_ascii_lowercase())) == Some(&(s.query.as_str(), s.filter_list.as_str()));
         put(k, now_stamp, Some(v), unchanged);
+    }
+    // Feeds (field 610). Komikku's sync doesn't merge them: every file it uploads after a merge
+    // has none, so they're only in one uploaded as the phone had it (its first). Taken when
+    // there, never a removal when not, and never sent (see `file_edits`). A Feed's place is
+    // Inkreel's own: the phone's come after, in the file's order.
+    let feed_name = |f: &tachibk::BackupFeed| f.saved_search.as_ref().map(|s| s.name.trim().to_owned());
+    let base_feeds: HashSet<String> = base
+        .iter()
+        .flat_map(|b| &b.feeds)
+        .map(|f| feed_key(f.source, f.is_global(), feed_name(f).as_deref()))
+        .collect();
+    let file_saved: HashSet<(i64, String)> = file.saved_searches.iter().map(|s| (s.source, s.name.to_ascii_lowercase())).collect();
+    for (i, f) in file.feeds.iter().enumerate() {
+        let name = feed_name(f);
+        if name.as_deref() == Some("") {
+            continue;
+        }
+        let key = feed_key(f.source, f.is_global(), name.as_deref());
+        let unchanged = base_feeds.contains(&key);
+        // The Feed carries its own copy of its saved search, which field 600 needn't have.
+        if let (Some(s), Some(name)) = (&f.saved_search, &name)
+            && !file_saved.contains(&(f.source, name.to_ascii_lowercase()))
+        {
+            let filters = if s.filter_list.trim().is_empty() { "[]" } else { s.filter_list.as_str() };
+            put(saved_search_key(f.source, name), now_stamp, Some(saved_search_value(name, &s.query, filters)), unchanged);
+        }
+        let ours = held.regs.get(&key).and_then(|r| r.value.clone());
+        put(key, now_stamp, Some(ours.unwrap_or_else(|| feed_value(1000 + i as i64))), unchanged);
     }
     // A category gone from the phone's file isn't a deletion: Komikku's merge never drops one,
     // so it's a copy uploaded unmerged.
@@ -1604,6 +1632,50 @@ mod bridge_tests {
         assert!(r.told > 0);
         let decoded = Backup::decode_bytes(&out).unwrap();
         assert!(decoded.saved_searches.iter().any(|s| s.name == "Laptop Search" && s.query == "fantasy"));
+    }
+
+    /// Komikku's own sync never merges Feeds (its upload leaves field 610 empty), so they
+    /// only show up in a file the phone uploaded unmerged, like its first one. Taken when there.
+    #[test]
+    fn feeds_in_the_phones_file_are_taken_and_none_are_sent() {
+        let mut b = paired();
+        let search = tachibk::BackupSavedSearch { source: 42, name: "Phone Search".into(), query: "mecha".into(), filter_list: "[]".into() };
+        b.phone.db.feeds = vec![
+            tachibk::BackupFeed { source: 42, global: None, saved_search: None },
+            // Its saved search isn't in field 600: the feed's own copy is used.
+            tachibk::BackupFeed { source: 42, global: Some(true), saved_search: Some(search) },
+            tachibk::BackupFeed { source: 7, global: Some(false), saved_search: None },
+            tachibk::BackupFeed { source: 8, global: Some(true), saved_search: Some(tachibk::BackupSavedSearch { name: " ".into(), ..Default::default() }) },
+        ];
+        let mine = b.store.add_feed(99, None, true).unwrap().unwrap();
+        let file = b.phone.backup().encode_to_vec();
+        let (r, out) = bridge(&b.store, &file, b.base.as_deref(), wall()).unwrap();
+        assert!(r.taken > 0);
+        let feeds = b.store.all_feeds().unwrap();
+        let list: Vec<_> = feeds.iter().map(|f| (f.source, f.saved.as_ref().map(|s| s.query.as_str()), f.global)).collect();
+        assert_eq!(list, [(99, None, true), (42, None, true), (42, Some("mecha"), true), (7, None, false)], "the phone's after Inkreel's, in the file's order");
+        assert_eq!(Backup::decode_bytes(&out).unwrap().feeds.len(), 4, "Inkreel's own Feed isn't sent: Komikku would drop it at its next upload");
+
+        // (The Feed's saved search was added to the file's field 600, as any saved search is.)
+        assert!(r.told == 1 && Backup::decode_bytes(&out).unwrap().saved_searches.iter().any(|s| s.name == "Phone Search"), "{r:?}");
+        let file = out;
+        // The same file again is no news; Inkreel's own order stays.
+        b.store.move_feed(mine, false).unwrap();
+        let (r, _) = bridge(&b.store, &file, Some(&file), wall()).unwrap();
+        assert_eq!((r.taken, r.told), (0, 0), "{r:?}");
+        assert_eq!(b.store.all_feeds().unwrap()[0].source, 42);
+
+        // A Feed removed here stays removed while the phone's file still lists it; a file
+        // without Feeds (every merged upload) removes none.
+        let gone = b.store.feeds().unwrap().iter().find(|f| f.source == 42 && f.saved.is_none()).unwrap().id;
+        b.store.remove_feed(gone).unwrap();
+        bridge(&b.store, &file, Some(&file), wall()).unwrap();
+        assert_eq!(b.store.all_feeds().unwrap().len(), 3);
+        let mut without = Backup::decode_bytes(&file).unwrap();
+        without.feeds.clear();
+        let (r, _) = bridge(&b.store, &without.encode_to_vec(), Some(&file), wall()).unwrap();
+        assert_eq!(r.taken, 0, "{r:?}");
+        assert_eq!(b.store.all_feeds().unwrap().len(), 3);
     }
 
     #[test]

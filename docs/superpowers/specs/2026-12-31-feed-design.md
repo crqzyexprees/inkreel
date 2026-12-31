@@ -76,7 +76,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS feed_one ON feed (source, IFNULL(saved_search,
 ## Sync
 
 - **Between computers**: a register per feed, key `f | source | global | saved search name (lowercased, empty for Latest)`, value `[position]`. Applied after saved searches, so the search exists; a feed whose saved search isn't here yet is left for a later sync. Removal carries over like saved searches.
-- **Phone**: as saved searches. Feeds in the phone's file that Inkreel lacks are taken; feeds only Inkreel has are appended to the file (field 610, saved search embedded). Absent from the file is never a removal, and Inkreel never removes a feed from the phone's file (Komikku's own merge never drops one).
+- **Phone** (changed while building, 2026-12-31): Komikku's own sync doesn't pass Feeds on. Its merge (`SyncService.mergeSyncData`) leaves field 610 out, so every file the phone uploads after a merge has no feeds, and what it restores from the merged file has none either. So:
+  - Feeds in the phone's file are taken when they're there (a file uploaded as the phone had it, like its first), saved search included. They go after Inkreel's own, in the file's order.
+  - Absent from the file is never a removal. A Feed removed here stays removed here while the file still lists it.
+  - Inkreel's Feeds are **not** written into the phone's file: the phone would never read them, and its next upload would drop them, so every sync would send them again. To put Feeds on the phone, restore a Backup there.
 
 ## Testing
 
