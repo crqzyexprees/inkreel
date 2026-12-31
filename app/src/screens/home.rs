@@ -94,11 +94,13 @@ impl App {
 }
 
 pub fn view<'a>(state: &'a State, s: &'a Session, fx: &'a crate::fx::Fx) -> Element<'a, Message> {
-    let unread: i64 = s.library.iter().map(|m| m.unread_chapters).sum();
-    let waiting = s.library.iter().filter(|m| m.unread_chapters > 0).count();
-    let summary = match (s.library.len(), unread) {
+    // A merged manga counts once, also when its Sources are shown in the Library.
+    let counted = || s.library.iter().filter(|m| !s.merged_sources.contains(&m.id));
+    let unread: i64 = counted().map(|m| m.unread_chapters).sum();
+    let waiting = counted().filter(|m| m.unread_chapters > 0).count();
+    let summary = match (counted().count(), unread) {
         (0, _) => "Let's set up your shelf.".to_owned(),
-        (_, 0) => format!("You're all caught up on {} manga.", s.library.len()),
+        (n, 0) => format!("You're all caught up on {n} manga."),
         _ => format!("{unread} new chapter{} across {waiting} manga.", if unread == 1 { "" } else { "s" }),
     };
     let mut page = column![column![ui::heading(format!("Welcome back, {}", s.profile.name)), ui::muted(summary).size(15)].spacing(6)]

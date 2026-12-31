@@ -73,6 +73,10 @@ pub struct Session {
     pub runner_state: RunnerState,
     pub covers: HashMap<CoverKey, CoverState>,
     pub library: Vec<LibraryEntry>,
+    /// Every manga in the Library: `library`, and the Sources of merged manga it leaves out.
+    pub library_all: Vec<LibraryEntry>,
+    /// Library manga that a merged manga in the Library stands for.
+    pub merged_sources: std::collections::HashSet<i64>,
     /// What the Library search looks at, for each of `library`; made at the first search after a reload.
     pub library_text: std::cell::OnceCell<Vec<crate::library_search::SearchText>>,
     pub categories: Vec<Category>,
@@ -1478,7 +1482,10 @@ fn repo_prompt(s: &Session) -> Element<'_, Message> {
 
 impl Session {
     pub fn reload_library(&mut self) {
-        self.library = self.store.library().unwrap_or_default();
+        self.library_all = self.store.library_all().unwrap_or_default();
+        self.merged_sources = self.store.merged_sources_in_library().unwrap_or_default();
+        let show_sources = self.store.setting(inkreel_core::library::SHOW_MERGED_SOURCES_KEY).ok().flatten().as_deref() == Some("1");
+        self.library = self.library_all.iter().filter(|m| show_sources || !self.merged_sources.contains(&m.id)).cloned().collect();
         self.library_text.take();
         self.categories = self.store.categories().unwrap_or_default();
         self.update_failures = self.store.update_failures().unwrap_or_default();
@@ -1494,7 +1501,8 @@ impl Session {
     }
 
     pub fn failure(&self, manga_id: i64) -> Option<&inkreel_core::UpdateFailure> {
-        self.failing().into_iter().find(|f| f.manga_id == manga_id)
+        // A merged manga fails where one of its Sources does.
+        self.failing().into_iter().find(|f| f.manga_id == manga_id || f.merged == Some(manga_id))
     }
 
     /// Library manga that Library Update would check but can't, because their Extension isn't
@@ -1504,7 +1512,11 @@ impl Session {
             return 0;
         }
         let installed: std::collections::HashSet<i64> = self.sources.iter().map(|x| x.id).collect();
-        self.library.iter().filter(|m| update::checked(m) && !installed.contains(&m.source)).count()
+        // A merged manga has no Extension of its own; its Sources are counted as themselves.
+        self.library_all
+            .iter()
+            .filter(|m| m.source != inkreel_core::MERGED_SOURCE && update::checked(m) && !installed.contains(&m.source))
+            .count()
     }
 
     pub fn set_sources(&mut self, sources: Vec<SourceInfo>) {
@@ -1604,6 +1616,8 @@ fn new_session(profile: Profile, store: ProfileStore, cfg: RunnerConfig) -> Sess
         runner_state: RunnerState::Starting,
         covers: HashMap::new(),
         library: Vec::new(),
+        library_all: Vec::new(),
+        merged_sources: Default::default(),
         library_text: Default::default(),
         categories: Vec::new(),
         sources: Vec::new(),

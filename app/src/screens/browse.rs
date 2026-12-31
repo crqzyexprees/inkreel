@@ -1029,7 +1029,7 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
         ui::empty_state("Nothing found", if state.listing == Listing::Search { "Try another search, or change the filters." } else { "" })
     } else {
         let in_library: std::collections::HashSet<(i64, &str)> =
-            s.library.iter().map(|m| (m.source, m.url.as_str())).collect();
+            s.library_all.iter().map(|m| (m.source, m.url.as_str())).collect();
         let cards = state.results.iter().map(|m| {
             let key = CoverKey::Runner(m.id);
             let owned = in_library.contains(&(m.source_id, m.url.as_str()));

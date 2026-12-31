@@ -94,7 +94,12 @@ pub struct Report {
 impl Report {
     fn merge(&mut self, other: Report) {
         self.new_chapters += other.new_chapters;
-        self.manga_with_new.extend(other.manga_with_new);
+        // A merged manga with new chapters on two Sources is named once.
+        for title in other.manga_with_new {
+            if !self.manga_with_new.contains(&title) {
+                self.manga_with_new.push(title);
+            }
+        }
         self.failed.extend(other.failed);
     }
 
@@ -134,6 +139,34 @@ struct Target {
     source_title: String,
 }
 
+/// The manga to check: every Library manga that isn't finished and whose Source is installed
+/// (the others are skipped; the Library says how many). A merged manga isn't checked itself:
+/// its Sources are, the ones with "Check for new chapters" on, in the Library or not, each
+/// once, reported under the merged manga's title. `only`: just these manga (a merged manga's
+/// id stands for its Sources).
+fn targets(store: &ProfileStore, library_all: &[inkreel_core::LibraryEntry], installed: &HashSet<i64>, only: Option<&HashSet<i64>>) -> Vec<Target> {
+    let sources = store.merged_update_sources().unwrap_or_default();
+    // Sources of merged manga that aren't in the Library themselves.
+    let outside: Vec<inkreel_core::LibraryEntry> = sources
+        .iter()
+        .filter(|(id, ..)| !library_all.iter().any(|m| m.id == *id))
+        .filter_map(|(id, ..)| store.manga(*id).ok().flatten())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for m in library_all.iter().chain(&outside).filter(|m| m.source != inkreel_core::MERGED_SOURCE) {
+        let (shown, title) = match sources.iter().find(|(id, ..)| *id == m.id) {
+            Some((_, _, false)) => continue,
+            Some((_, merged, true)) => (*merged, library_all.iter().find(|x| x.id == *merged).map_or(&m.title, |x| &x.title)),
+            None => (m.id, &m.title),
+        };
+        if only.is_none_or(|ids| ids.contains(&m.id) || ids.contains(&shown)) && checked(m) && installed.contains(&m.source) && seen.insert(m.id) {
+            out.push(Target { manga_id: m.id, source: m.source, url: m.url.clone(), title: title.clone(), source_title: m.source_title.clone() });
+        }
+    }
+    out
+}
+
 impl App {
     /// Check the whole Library.
     pub fn start_library_update(&mut self) -> Task<Message> {
@@ -152,15 +185,7 @@ impl App {
         }
         let _ = s.store.forget_unchecked_update_failures();
         let installed: HashSet<i64> = s.sources.iter().map(|x| x.id).collect();
-        let targets: Vec<Target> = s
-            .library
-            .iter()
-            .filter(|m| only.as_ref().is_none_or(|ids| ids.contains(&m.id)))
-            // Manga whose Source isn't installed in this Profile are skipped (nothing could be
-            // checked for them); the Library says how many.
-            .filter(|m| checked(m) && installed.contains(&m.source))
-            .map(|m| Target { manga_id: m.id, source: m.source, url: m.url.clone(), title: m.title.clone(), source_title: m.source_title.clone() })
-            .collect();
+        let targets = targets(&s.store, &s.library_all, &installed, only.as_ref());
         if targets.is_empty() {
             return Task::none();
         }
@@ -361,6 +386,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::App;
 
     fn t(id: i64, source: i64) -> Target {
         Target { manga_id: id, source, url: format!("/{id}"), title: format!("M{id}"), source_title: format!("M{id}") }
@@ -371,6 +397,66 @@ mod tests {
         let m = |shown, source| inkreel_core::LibraryEntry { status: shown, source_status: source, ..Default::default() };
         assert!(checked(&m(2, 1)), "edited to Completed, but the Source still adds chapters");
         assert!(!checked(&m(1, 2)));
+    }
+
+    /// A Library with a plain manga (Source 1), and A (Source 1) merged with B (Source 2).
+    fn merged_library() -> (tempfile::TempDir, App, [i64; 4]) {
+        let (dir, mut app) = App::for_test();
+        let (plain, a, b) = (app.test_manga_on(1, "Plain"), app.test_manga_on(1, "A"), app.test_manga_on(2, "B"));
+        let s = app.session.as_mut().unwrap();
+        s.store.set_favorite(plain, true).unwrap();
+        s.store.set_favorite(a, true).unwrap();
+        let m = s.store.merge_manga(a, b).unwrap().id();
+        s.reload_library();
+        (dir, app, [plain, a, b, m])
+    }
+
+    #[test]
+    fn update_targets_cover_a_merged_mangas_sources_once() {
+        let (_dir, mut app, [plain, a, b, m]) = merged_library();
+        let s = app.session.as_mut().unwrap();
+        let installed: HashSet<i64> = [1, 2].into();
+        let list = |s: &crate::app::Session, only: Option<&HashSet<i64>>| -> Vec<(i64, String)> {
+            targets(&s.store, &s.library_all, &installed, only).into_iter().map(|t| (t.manga_id, t.title)).collect()
+        };
+        // The merged manga isn't a target; its Sources are, under its title.
+        assert_eq!(list(s, None), [(a, "A".to_owned()), (b, "A".to_owned()), (plain, "Plain".to_owned())]);
+        // Asked for by the merged manga's id, or by a Source's.
+        assert_eq!(list(s, Some(&[m].into())).len(), 2);
+        assert_eq!(list(s, Some(&[b].into())), [(b, "A".to_owned())]);
+        // A Source taken out of the Library is still checked, once; one with updates off isn't.
+        s.store.set_favorite(b, false).unwrap();
+        s.reload_library();
+        assert_eq!(list(s, None).iter().map(|t| t.0).collect::<Vec<_>>(), [a, plain, b]);
+        let a_ref = s.store.merge_sources(m).unwrap()[0].ref_id;
+        s.store.set_merge_updates(a_ref, false).unwrap();
+        assert_eq!(list(s, None).iter().map(|t| t.0).collect::<Vec<_>>(), [plain, b]);
+        // A Source whose Extension isn't installed is skipped.
+        assert_eq!(targets(&s.store, &s.library_all, &[1].into(), None).len(), 1);
+        // New chapters on two Sources name the merged manga once.
+        let mut report = Report { new_chapters: 1, manga_with_new: vec!["A".into()], failed: vec![] };
+        report.merge(Report { new_chapters: 2, manga_with_new: vec!["A".into(), "Plain".into()], failed: vec![] });
+        assert_eq!((report.new_chapters, report.manga_with_new), (3, vec!["A".to_owned(), "Plain".to_owned()]));
+    }
+
+    #[test]
+    fn a_merged_manga_is_never_a_missing_extension() {
+        let (_dir, mut app, [_plain, _a, b, m]) = merged_library();
+        app.test_sources();
+        let s = app.session.as_mut().unwrap();
+        // Source 1 is installed, Source 2 isn't: B is the one manga that can't be checked.
+        assert_eq!(s.unchecked_missing_extension(), 1);
+        assert_eq!(crate::install_all::uninstalled(&s.library_all, &[1].into()), 1);
+        let pkgs: crate::install_all::SourcePkgs = [(2, ("pkg.two".to_owned(), "Two".to_owned()))].into();
+        let (need, unknown) = crate::install_all::needed(&pkgs, &s.sources, &s.library_all, &[]);
+        assert_eq!((need.iter().map(|n| (n.pkg.as_str(), n.manga)).collect::<Vec<_>>(), unknown), (vec![("pkg.two", 1)], 0));
+        // B's failure shows on the merged manga's page and in the list, under its title.
+        s.store.record_update_failure(b, "boom").unwrap();
+        s.sources_loaded = false;
+        s.reload_library();
+        assert_eq!(s.failure(m).map(|f| (f.manga_id, f.title.as_str())), Some((b, "A")));
+        // "In Library" marks in searches still know the hidden Sources.
+        assert!(s.library_all.iter().any(|x| x.id == b) && !s.library.iter().any(|x| x.id == b));
     }
 
     #[test]

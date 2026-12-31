@@ -605,4 +605,27 @@ mod tests {
         assert_eq!(s.library.iter().map(|e| e.id).collect::<Vec<_>>(), [a]);
         assert!(s.store.merged_for(a).unwrap().is_none());
     }
+
+    #[test]
+    fn the_reader_takes_the_source_from_the_chapter() {
+        let (_dir, mut app) = App::for_test();
+        let (m, a, b) = merged(&mut app);
+        let _ = app.open_manga(m, None);
+        let p = page(&app);
+        // The page's manga is Source 6969, which no chapter can be read from.
+        assert_eq!(p.entry.source, inkreel_core::MERGED_SOURCE);
+        assert_eq!(crate::screens::reader::origin(p, b), (2, "/B".to_owned(), "B".to_owned()));
+        assert_eq!(crate::screens::reader::origin(p, a), (1, "/A".to_owned(), "A".to_owned()));
+        // A plain manga's chapters come from the manga.
+        let _ = app.update_merge(Msg::OpenSource(a));
+        assert_eq!(crate::screens::reader::origin(page(&app), a), (1, "/A".to_owned(), "A".to_owned()));
+        let _ = app.update_manga(manga::Msg::Back);
+        // A chapter hidden behind another's copy (B's 2 behind A's 2) opens as the one shown.
+        let s = app.session.as_ref().unwrap();
+        let b2 = s.store.chapters(b).unwrap().into_iter().find(|c| c.chapter_number == 2.0).unwrap().id;
+        let a2 = s.store.chapters(a).unwrap().into_iter().find(|c| c.chapter_number == 2.0).unwrap().id;
+        let _ = app.open_reader(b2);
+        let Screen::Reader(r) = &app.screen else { panic!("the reader") };
+        assert_eq!((r.chapter.id, r.manga.chapters.len()), (a2, 3));
+    }
 }

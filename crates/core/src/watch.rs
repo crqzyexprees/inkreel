@@ -20,6 +20,8 @@ pub struct UpdateFailure {
     pub count: i64,
     /// Why the latest one failed.
     pub reason: String,
+    /// The merged manga it's a Source of, which `title` then names: that's where it's listed.
+    pub merged: Option<i64>,
 }
 
 impl ProfileStore {
@@ -44,8 +46,12 @@ impl ProfileStore {
     /// finished (Completed / Cancelled). Returns how many were forgotten.
     pub fn forget_unchecked_update_failures(&self) -> Result<usize> {
         Ok(self.db.execute(
-            "DELETE FROM update_failure WHERE manga_id NOT IN
-               (SELECT id FROM manga WHERE favorite = 1 AND status NOT IN (?1, ?2))",
+            // A merged manga's Sources are checked whether or not they're in the Library.
+            &format!(
+                "DELETE FROM update_failure WHERE manga_id NOT IN
+                   (SELECT m.id FROM manga m WHERE (m.favorite = 1 OR {merged} IS NOT NULL) AND m.status NOT IN (?1, ?2))",
+                merged = crate::library::MERGED_OF.replace('X', "m.id")
+            ),
             params![FINISHED_STATUSES[0], FINISHED_STATUSES[1]],
         )?)
     }
@@ -53,10 +59,15 @@ impl ProfileStore {
     /// Manga failing to update, by title. Manga that stopped being checked are left out.
     pub fn update_failures(&self) -> Result<Vec<UpdateFailure>> {
         let mut stmt = self.db.prepare(
-            "SELECT f.manga_id, COALESCE(e.title, m.title), m.source, f.since, f.count, f.reason
-             FROM update_failure f JOIN manga m ON m.id = f.manga_id LEFT JOIN manga_edit e ON e.manga_id = m.id
-             WHERE m.favorite = 1 AND m.status NOT IN (?1, ?2)
-             ORDER BY COALESCE(e.title, m.title) COLLATE NOCASE",
+            // A Source of a merged manga is listed under the merged manga's title.
+            &format!(
+                "SELECT f.manga_id, COALESCE(me.title, mm.title, e.title, m.title) AS shown, m.source, f.since, f.count, f.reason, mm.id
+                 FROM update_failure f JOIN manga m ON m.id = f.manga_id LEFT JOIN manga_edit e ON e.manga_id = m.id
+                 LEFT JOIN manga mm ON mm.id = {merged} LEFT JOIN manga_edit me ON me.manga_id = mm.id
+                 WHERE (m.favorite = 1 OR mm.id IS NOT NULL) AND m.status NOT IN (?1, ?2)
+                 ORDER BY shown COLLATE NOCASE",
+                merged = crate::library::MERGED_OF.replace('X', "m.id")
+            ),
         )?;
         let rows = stmt.query_map(params![FINISHED_STATUSES[0], FINISHED_STATUSES[1]], |r| {
             Ok(UpdateFailure {
@@ -66,6 +77,7 @@ impl ProfileStore {
                 since: r.get(3)?,
                 count: r.get(4)?,
                 reason: r.get(5)?,
+                merged: r.get(6)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

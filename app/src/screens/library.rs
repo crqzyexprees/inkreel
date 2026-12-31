@@ -222,7 +222,9 @@ impl App {
                     let _ = s.store.set_setting(SORT_KEY, sort.key());
                 }
             }
-            Msg::Open(id) => return self.open_manga(id, None),
+            // What's in the Library list opens as itself (a merged manga's Sources are only
+            // in it when the person asked to see them).
+            Msg::Open(id) => return self.open_manga_own(id, None),
             Msg::UpdateNow => return self.start_library_update(),
         }
         Task::none()

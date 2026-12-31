@@ -113,7 +113,8 @@ pub fn view<'a>(_state: &'a State, s: &'a Session) -> Element<'a, Message> {
 }
 
 fn failure_row<'a>(s: &'a Session, f: &'a UpdateFailure) -> Element<'a, Message> {
-    let key = CoverKey::Manga(f.manga_id);
+    // A Source of a merged manga is listed with the merged manga's cover and title.
+    let key = CoverKey::Manga(f.merged.unwrap_or(f.manga_id));
     // Clipped: a cover that didn't load shows the title, which is too long for a thumbnail.
     let cover = container(library::cover_view(s.cover(key), "")).width(52).height(76).clip(true);
     let info = column![

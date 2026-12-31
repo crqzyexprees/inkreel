@@ -89,7 +89,7 @@ impl App {
                     s.sources_loaded = true;
                     // Manga a newly installed Extension can check are checked right away.
                     let ids: HashSet<i64> =
-                        s.library.iter().filter(|m| added.contains(&m.source) && crate::update::checked(m)).map(|m| m.id).collect();
+                        s.library_all.iter().filter(|m| added.contains(&m.source) && crate::update::checked(m)).map(|m| m.id).collect();
                     if ids.is_empty() { Task::none() } else { self.start_library_update_for(Some(ids)) }
                 }
                 Err(e) => {
@@ -211,7 +211,7 @@ impl App {
             }
             Msg::RepoIndex(Err(_)) => {}
             Msg::InstallNeeded => {
-                let (need, _) = needed(&state.source_pkgs, &s.sources, &s.library, &[]);
+                let (need, _) = needed(&state.source_pkgs, &s.sources, &s.library_all, &[]);
                 return self.install_all(need);
             }
         }
@@ -366,7 +366,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     }
 
     let mut page = column![toolbar].spacing(16);
-    let (need, unknown) = needed(&state.source_pkgs, &s.sources, &s.library, &[]);
+    let (need, unknown) = needed(&state.source_pkgs, &s.sources, &s.library_all, &[]);
     if !need.is_empty() || (unknown > 0 && !state.source_pkgs.is_empty()) {
         let total: usize = need.iter().map(|n| n.manga).sum();
         let mut card = column![

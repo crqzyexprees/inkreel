@@ -63,6 +63,8 @@ pub struct MergeSource {
     pub source: i64,
     pub url: String,
     pub title: String,
+    /// The Source's own title for it (what the runner is asked for), whatever it's edited to.
+    pub source_title: String,
     /// Its title, cover and details are the merged manga's.
     pub info: bool,
     /// Checked for new chapters.
@@ -289,7 +291,7 @@ impl ProfileStore {
         let mut stmt = self.db.prepare(
             "SELECT r.id, m.id, r.manga_source, r.manga_url, COALESCE(e.title, m.title, ''), r.info_manga, r.get_chapter_updates,
                     r.chapter_priority, r.download_chapters, COALESCE(m.favorite, 0),
-                    (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id)
+                    (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id), COALESCE(m.title, '')
              FROM merged r LEFT JOIN manga m ON m.id = r.manga_id LEFT JOIN manga_edit e ON e.manga_id = m.id
              WHERE r.merge_id = ?1 AND r.manga_source != ?2
              ORDER BY r.chapter_priority, r.id",
@@ -307,6 +309,7 @@ impl ProfileStore {
                 downloads: r.get(8)?,
                 in_library: r.get(9)?,
                 chapters: r.get(10)?,
+                source_title: r.get(11)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -375,7 +378,32 @@ impl ProfileStore {
 
     pub fn set_merge_updates(&self, ref_id: i64, on: bool) -> Result<()> {
         self.db.execute("UPDATE merged SET get_chapter_updates = ?1 WHERE id = ?2 AND manga_source != ?3", params![on, ref_id, MERGED_SOURCE])?;
+        if !on {
+            // No longer checked, so it can't be failing to update.
+            self.db.execute("DELETE FROM update_failure WHERE manga_id = (SELECT manga_id FROM merged WHERE id = ?1)", [ref_id])?;
+        }
         Ok(())
+    }
+
+    /// The Sources of every merged manga in the Library: (the Source's manga, the merged
+    /// manga, whether it's checked for new chapters). A manga in two merged manga is listed
+    /// once, under the older, and checked if either says so.
+    pub fn merged_update_sources(&self) -> Result<Vec<(i64, i64, bool)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT r.manga_id, r.merge_id, r.get_chapter_updates FROM merged r JOIN manga mm ON mm.id = r.merge_id
+             WHERE r.manga_id IS NOT NULL AND r.manga_source != ?1 AND mm.favorite = 1
+             ORDER BY mm.date_added, mm.id, r.chapter_priority, r.id",
+        )?;
+        let rows = stmt.query_map([MERGED_SOURCE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let mut out: Vec<(i64, i64, bool)> = Vec::new();
+        for row in rows {
+            let (manga, merged, updates): (i64, i64, bool) = row?;
+            match out.iter_mut().find(|x| x.0 == manga) {
+                Some(first) => first.2 |= updates,
+                None => out.push((manga, merged, updates)),
+            }
+        }
+        Ok(out)
     }
 
     /// Take a Source out of its merged manga. The manga itself is untouched. `false`: it's the
@@ -978,5 +1006,55 @@ mod tests {
         let backup = crate::backup::create(&store).unwrap();
         let sources: Vec<i64> = backup.manga.iter().map(|m| m.source.unwrap_or(0)).collect();
         assert_eq!(sources, [1, 2]);
+    }
+
+    #[test]
+    fn migrating_a_source_moves_its_place_in_the_merge() {
+        let (_dir, store) = store();
+        let (m, a, b) = two(&store);
+        let c = manga(&store, 3, "C", false);
+        chapters(&store, c, &[(3.0, ""), (2.0, ""), (1.0, "")]);
+        let b_ref = store.merge_sources(m).unwrap()[1].ref_id;
+        store.set_merge_updates(b_ref, false).unwrap();
+        // The Info Source (A) moves to C: same place, still the Info Source, the title follows.
+        store.migrate_manga(a, c, crate::migrate::MigrateOptions::default()).unwrap();
+        let s = store.merge_sources(m).unwrap();
+        assert_eq!(s.iter().map(|x| (x.manga_id, x.source, x.url.as_str(), x.info, x.updates, x.priority)).collect::<Vec<_>>(), [
+            (Some(c), 3, "/3/C", true, true, 0),
+            (Some(b), 2, "/2/B", false, false, 0),
+        ]);
+        assert_eq!(store.manga(m).unwrap().unwrap().source_title, "C");
+        assert_eq!((store.merged_for(c).unwrap(), store.merged_for(a).unwrap()), (Some(m), None));
+        assert!(store.manga(c).unwrap().unwrap().favorite, "A was in the Library, so C is");
+        // B isn't in the Library: what it migrates to stays out too.
+        store.set_favorite(b, false).unwrap();
+        let d = manga(&store, 4, "D", false);
+        store.migrate_manga(b, d, crate::migrate::MigrateOptions::default()).unwrap();
+        assert!(!store.manga(d).unwrap().unwrap().favorite);
+        assert_eq!(store.merged_for(d).unwrap(), Some(m));
+        // A Copy keeps the old one, in the merge too.
+        let e = manga(&store, 5, "E", false);
+        store.migrate_manga(d, e, crate::migrate::MigrateOptions { remove_old: false, ..Default::default() }).unwrap();
+        assert_eq!((store.merged_for(d).unwrap(), store.merged_for(e).unwrap()), (Some(m), None));
+        // Migrating onto a manga that's a Source already: the old one just leaves.
+        store.migrate_manga(d, c, crate::migrate::MigrateOptions::default()).unwrap();
+        assert_eq!(store.merge_sources(m).unwrap().iter().map(|x| x.manga_id).collect::<Vec<_>>(), [Some(c)]);
+    }
+
+    #[test]
+    fn failures_are_listed_under_the_merged_manga() {
+        let (_dir, store) = store();
+        let (m, a, b) = two(&store);
+        store.set_favorite(b, false).unwrap();
+        store.record_update_failure(b, "boom").unwrap();
+        assert_eq!(store.forget_unchecked_update_failures().unwrap(), 0, "a Source out of the Library is still checked");
+        let f = store.update_failures().unwrap();
+        assert_eq!(f.iter().map(|f| (f.manga_id, f.title.as_str(), f.source, f.merged)).collect::<Vec<_>>(), [(b, "A", 2, Some(m))]);
+        assert_eq!(store.merged_update_sources().unwrap(), [(a, m, true), (b, m, true)]);
+        // Not checked any more: not failing any more.
+        let b_ref = store.merge_sources(m).unwrap()[1].ref_id;
+        store.set_merge_updates(b_ref, false).unwrap();
+        assert!(store.update_failures().unwrap().is_empty());
+        assert_eq!(store.merged_update_sources().unwrap(), [(a, m, true), (b, m, false)]);
     }
 }

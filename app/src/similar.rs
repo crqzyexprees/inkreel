@@ -584,7 +584,7 @@ pub fn view<'a>(section: &'a Section, entry: &'a LibraryEntry, s: &'a Session) -
         }
         Row::Done(list) => {
             let in_library: std::collections::HashSet<(i64, &str)> =
-                s.library.iter().filter(|m| m.favorite).map(|m| (m.source, m.url.as_str())).collect();
+                s.library_all.iter().filter(|m| m.favorite).map(|m| (m.source, m.url.as_str())).collect();
             let cards = list
                 .iter()
                 .map(|m| {

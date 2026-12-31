@@ -481,6 +481,12 @@ impl App {
         let Screen::Manga(_) = &self.screen else { return Task::none() };
         let manga_screen = std::mem::replace(&mut self.screen, Screen::Library(Default::default()));
         let Screen::Manga(m) = manga_screen else { unreachable!() };
+        // On a merged manga, a chapter hidden behind another's copy (History has it, say)
+        // opens as the one in front of it, so next and previous follow the list.
+        let chapter_id = match m.copies.iter().find(|(_, hidden)| hidden.contains(&chapter_id)) {
+            Some((shown, _)) if !m.chapters.iter().any(|c| c.id == chapter_id) => *shown,
+            _ => chapter_id,
+        };
         let mode = reader::effective_mode(&s.store, m.entry.viewer_flags);
         let (mut state, task) = reader::State::open(m, chapter_id, mode, s, self.window);
         state.start_page = page;

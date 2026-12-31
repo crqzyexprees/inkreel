@@ -288,6 +288,18 @@ pub enum Msg {
     CycleSpread,
 }
 
+/// Where a chapter's pages come from: its Source, its manga's address there and its title
+/// there. On a merged manga that's the chapter's own Source, not the page's manga (which has
+/// none): `chapter_manga` is the chapter's `manga_id`.
+pub fn origin(manga: &manga::State, chapter_manga: i64) -> (i64, String, String) {
+    let e = &manga.entry;
+    manga
+        .merge
+        .as_ref()
+        .and_then(|panel| panel.sources.iter().find(|x| x.manga_id == Some(chapter_manga)))
+        .map_or_else(|| (e.source, e.url.clone(), e.source_title.clone()), |x| (x.source, x.url.clone(), x.source_title.clone()))
+}
+
 impl State {
     pub fn open(
         manga: manga::State,
@@ -437,11 +449,13 @@ impl State {
     }
 
     fn list_file(&self) -> PathBuf {
-        pages::cache_file(&self.cache_dir, &format!("list|{}|{}|{}", self.manga.entry.source, self.manga.entry.url, self.chapter.url))
+        let (source, url, _) = origin(&self.manga, self.chapter.manga_id);
+        pages::cache_file(&self.cache_dir, &format!("list|{source}|{url}|{}", self.chapter.url))
     }
 
     fn page_cache(&self, index: usize) -> PathBuf {
-        pages::cache_file(&self.cache_dir, &pages::page_key(self.manga.entry.source, &self.manga.entry.url, &self.chapter.url, index))
+        let (source, url, _) = origin(&self.manga, self.chapter.manga_id);
+        pages::cache_file(&self.cache_dir, &pages::page_key(source, &url, &self.chapter.url, index))
     }
 
     fn list_pages(&mut self, s: &Session) -> Task<Message> {
@@ -478,7 +492,7 @@ impl State {
             );
         }
         let runner = s.runner.clone();
-        let (source, url, title) = (self.manga.entry.source, self.manga.entry.url.clone(), self.manga.entry.source_title.clone());
+        let (source, url, title) = origin(&self.manga, self.chapter.manga_id);
         let chapter_url = self.chapter.url.clone();
         let list_file = self.list_file();
         let generation = self.generation;
@@ -511,12 +525,12 @@ impl State {
         if s.store.download_path(next).ok().flatten().is_some() {
             return Task::none();
         }
-        let Some(chapter_url) = self.manga.chapters.iter().find(|c| c.id == next).map(|c| c.url.clone()) else {
+        let Some((chapter_url, chapter_manga)) = self.manga.chapters.iter().find(|c| c.id == next).map(|c| (c.url.clone(), c.manga_id)) else {
             return Task::none();
         };
         self.preload = Some(Preload { chapter_id: next, listed: None });
         let runner = s.runner.clone();
-        let (source, url, title) = (self.manga.entry.source, self.manga.entry.url.clone(), self.manga.entry.source_title.clone());
+        let (source, url, title) = origin(&self.manga, chapter_manga);
         let list_file = pages::cache_file(&self.cache_dir, &format!("list|{source}|{url}|{chapter_url}"));
         let cache_dir = self.cache_dir.clone();
         let generation = self.generation;

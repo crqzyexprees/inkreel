@@ -170,7 +170,8 @@ fn job(s: &Session, chapter_id: i64) -> Option<Job> {
         target: s.store.download_target(&source_name, &m.source_title, &ch),
         manga_url: m.url,
         manga_title: m.source_title,
-        shown_title: m.title,
+        // Listed under the merged manga it's a Source of.
+        shown_title: s.store.merged_for(m.id).ok().flatten().and_then(|id| s.store.manga(id).ok().flatten()).map_or(m.title, |merged| merged.title),
         chapter_url: ch.url,
         chapter_name: ch.name,
     })
