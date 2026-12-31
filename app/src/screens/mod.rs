@@ -9,6 +9,7 @@ pub mod home;
 pub mod library;
 pub mod local;
 pub mod manga;
+pub mod merge;
 pub mod migrate;
 pub mod profiles;
 pub mod reader;

@@ -247,6 +247,7 @@ pub enum Message {
     Profiles(profiles::Msg),
     Library(library::Msg),
     Manga(manga::Msg),
+    Merge(crate::screens::merge::Msg),
     EditInfo(crate::screens::edit_info::Msg),
     Reader(reader::Msg),
     Browse(browse::Msg),
@@ -300,6 +301,7 @@ impl Message {
             Message::Profiles(_) => "Profiles",
             Message::Library(_) => "Library",
             Message::Manga(_) => "Manga",
+            Message::Merge(_) => "Merge",
             Message::EditInfo(_) => "EditInfo",
             Message::Reader(_) => "Reader",
             Message::Browse(_) => "Browse",
@@ -851,6 +853,7 @@ impl App {
             Message::Profiles(msg) => self.update_profiles(msg),
             Message::Library(msg) => self.update_library(msg),
             Message::Manga(msg) => self.update_manga(msg),
+            Message::Merge(msg) => self.update_merge(msg),
             Message::EditInfo(msg) => self.update_edit_info(msg),
             Message::Reader(msg) => self.update_reader(msg),
             Message::Browse(msg) => self.update_browse(msg),
@@ -1129,12 +1132,24 @@ impl App {
             CoverKey::Local(_) | CoverKey::Icon(_) => unreachable!(),
             CoverKey::Manga(id) => {
                 let Ok(Some(m)) = s.store.manga(id) else { return Task::none() };
+                // A merged manga's cover is its Info Source's, fetched from that Source.
+                let from = (m.source == inkreel_core::MERGED_SOURCE)
+                    .then(|| {
+                        let sources = s.store.merge_sources(id).unwrap_or_default();
+                        let info = sources.iter().find(|x| x.info && x.manga_id.is_some()).or(sources.iter().find(|x| x.manga_id.is_some()))?;
+                        s.store.manga(info.manga_id?).ok().flatten()
+                    })
+                    .flatten();
+                let (source, url, source_title) = match from {
+                    Some(f) => (f.source, f.url, f.source_title),
+                    None => (m.source, m.url, m.source_title),
+                };
                 CoverRequest {
                     cache_file: s.store.covers_dir().join(format!("{id}.jpg")),
                     thumbnail_url: m.thumbnail_url,
-                    source: m.source,
-                    url: m.url,
-                    title: m.source_title,
+                    source,
+                    url,
+                    title: source_title,
                     runner_id: None,
                     custom: m.custom_cover.map(|c| {
                         let kept = s.store.custom_cover_path(id, &c);
@@ -1662,11 +1677,16 @@ impl App {
 
     /// Put a manga in the open Profile and return its id.
     pub fn test_manga(&mut self, title: &str) -> i64 {
+        self.test_manga_on(1, title)
+    }
+
+    /// A manga on a Source of your choosing (only Source 1 has a name, see `test_sources`).
+    pub fn test_manga_on(&mut self, source: i64, title: &str) -> i64 {
         let s = self.session.as_mut().unwrap();
         let id = s
             .store
             .upsert_manga(&inkreel_core::library::MangaDetails {
-                source: 1,
+                source,
                 url: format!("/{title}"),
                 title: title.to_owned(),
                 author: Some("An Author".to_owned()),

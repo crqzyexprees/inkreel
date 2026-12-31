@@ -228,7 +228,14 @@ impl App {
         Task::none()
     }
 
+    /// Open a manga's page. A Source of a merged manga in the Library opens the merged manga.
     pub fn open_manga(&mut self, id: i64, back: Option<Box<Screen>>) -> Task<Message> {
+        let merged = self.session.as_ref().and_then(|s| s.store.merged_for(id).ok().flatten());
+        self.open_manga_own(merged.unwrap_or(id), back)
+    }
+
+    /// Open this very manga's page, also when it's a Source of a merged manga.
+    pub fn open_manga_own(&mut self, id: i64, back: Option<Box<Screen>>) -> Task<Message> {
         let Some(s) = &self.session else { return Task::none() };
         let Ok(Some(entry)) = s.store.manga(id) else {
             self.error("That manga is no longer here");

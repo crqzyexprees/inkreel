@@ -524,6 +524,16 @@ impl ProfileStore {
         Ok(self.merge_sources(manga_id)?.into_iter().filter_map(|s| s.manga_id).collect())
     }
 
+    /// Take a chapter's bookmark off on a merged manga's list: off its hidden copies too, or
+    /// the row would still show it.
+    pub fn clear_bookmark_with_copies(&self, merged: i64, chapter_id: i64) -> Result<()> {
+        let g = self.gathered(merged)?;
+        for id in std::iter::once(chapter_id).chain(g.copies.get(&chapter_id).into_iter().flatten().map(|c| c.id)) {
+            self.set_bookmark(id, false)?;
+        }
+        Ok(())
+    }
+
     /// Mark chapters of a merged manga's list read or unread, and the copies hidden behind
     /// them with them, so a change of order doesn't bring them back as unread.
     pub fn set_chapters_read_with_copies(&self, merged: i64, chapter_ids: &[i64], read: bool) -> Result<()> {
