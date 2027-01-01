@@ -26,9 +26,22 @@ one small thing: `(time, device, value)`, where the value can be a removal recor
 | Edit info (manga) | the person's own title, author, artist, description, tags, status, cover address; **removal record** when reset | |
 | saved search (`source`, name) | name, text, filters; **removal record** when deleted | |
 | Feed (`source`, global or not, its saved search's name or none) | its place in the list; **removal record** when removed | |
+| merged manga's settings (`x`, its address) | its Info Source and Duplicates mode; **removal record** when unmerged | |
+| Source of a merged manga (`r`, its address, `source`, `url`) | Check for new chapters, priority, download new chapters; **removal record** when taken out | the Source manga's title and cover, so a bare manga can be made at once |
 
 Only chapters that were ever opened, read or bookmarked have a register. Removal records are
 kept for good (they are a few dozen bytes each).
+
+**Merged manga.** The merged manga itself (Source 6969) has the manga, category and Edit info
+registers any manga has; its Sources and settings are the two kinds above. The Sources' order
+is their priorities as stored, never renumbered when changes arrive (equal ones, when two
+computers each added a Source, go by Source id and address, the same everywhere): a number that
+changed on a computer is a change made there, so settling can't undo a removal made elsewhere.
+A Source added gets the highest priority + 1. Settings that arrive before any of their Sources
+wait for them rather than read as removed. A merged manga whose last Sources were removed on two
+computers (each the ones the other kept) is taken apart as Unmerge does, not left in the Library
+with no chapters. A computer updated from a build without merged manga makes, once, the merged
+manga it was sent and kept registers for, rather than sending removals for them.
 
 **Change tracking** (`crates/core/src/sync/store.rs`): the table `sync_reg` holds the state as
 last noted. Before each sync Inkreel compares the Library with it and stamps what differs.

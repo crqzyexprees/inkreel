@@ -233,7 +233,7 @@ impl ProfileStore {
                     }
                     let has_info: bool =
                         self.db.query_row("SELECT EXISTS (SELECT 1 FROM merged WHERE merge_id = ?1 AND info_manga = 1)", [id], |r| r.get(0))?;
-                    self.add_reference(id, &a, !has_info, 0)?;
+                    self.add_reference(id, &a, !has_info)?;
                     (id, Merged::Added(id))
                 }
                 other => {
@@ -242,12 +242,12 @@ impl ProfileStore {
                         self.remove_custom_covers(id);
                     }
                     let id = self.new_merged_manga(&a)?;
-                    self.add_reference(id, &a, true, 0)?;
+                    self.add_reference(id, &a, true)?;
                     (id, Merged::New(id))
                 }
             }
         };
-        self.add_reference(merged, &b, false, 0)?;
+        self.add_reference(merged, &b, false)?;
         self.own_reference(merged)?;
         if matches!(outcome, Merged::New(_)) {
             self.db.execute(
@@ -277,17 +277,16 @@ impl ProfileStore {
             .optional()?)
     }
 
-    fn add_reference(&self, merged: i64, m: &Row, info: bool, priority: i64) -> Result<()> {
+    fn add_reference(&self, merged: i64, m: &Row, info: bool) -> Result<()> {
         self.db.execute(
             "INSERT OR IGNORE INTO merged (info_manga, get_chapter_updates, chapter_sort_mode, chapter_priority, download_chapters,
                                            merge_id, merge_url, manga_id, manga_url, manga_source)
              VALUES (?1, 1, 0,
-                     -- Last in the order. Komikku gives every Source 0 (they then go by age), so
-                     -- that's kept until the order has been changed.
-                     (SELECT CASE WHEN COALESCE(MAX(chapter_priority), 0) = 0 THEN ?2 ELSE MAX(chapter_priority) + 1 END
-                      FROM merged WHERE merge_id = ?3 AND manga_source != 6969),
-                     1, ?3, (SELECT url FROM manga WHERE id = ?3), ?4, ?5, ?6)",
-            params![info, priority, merged, m.id, m.url, m.source],
+                     -- Last in the order, with a number of its own: the order is the numbers
+                     -- (see merge_sources), the same on every computer.
+                     (SELECT COALESCE(MAX(chapter_priority) + 1, 0) FROM merged WHERE merge_id = ?2 AND manga_source != 6969),
+                     1, ?2, (SELECT url FROM manga WHERE id = ?2), ?3, ?4, ?5)",
+            params![info, merged, m.id, m.url, m.source],
         )?;
         Ok(())
     }
@@ -334,7 +333,9 @@ impl ProfileStore {
         Ok(id)
     }
 
-    /// A merged manga's Sources, in their order (the first wins a duplicate).
+    /// A merged manga's Sources, in their order (the first wins a duplicate): by priority, and
+    /// equal ones (two computers each added one) by Source id and address, so every computer
+    /// has the same order.
     pub fn merge_sources(&self, merged: i64) -> Result<Vec<MergeSource>> {
         let mut stmt = self.db.prepare(
             "SELECT r.id, m.id, r.manga_source, r.manga_url, COALESCE(e.title, m.title, ''), r.info_manga, r.get_chapter_updates,
@@ -342,7 +343,7 @@ impl ProfileStore {
                     (SELECT COUNT(*) FROM chapter c WHERE c.manga_id = m.id), COALESCE(m.title, '')
              FROM merged r LEFT JOIN manga m ON m.id = r.manga_id LEFT JOIN manga_edit e ON e.manga_id = m.id
              WHERE r.merge_id = ?1 AND r.manga_source != ?2
-             ORDER BY r.chapter_priority, r.id",
+             ORDER BY r.chapter_priority, r.manga_source, r.manga_url",
         )?;
         let rows = stmt.query_map(params![merged, MERGED_SOURCE], |r| {
             Ok(MergeSource {
@@ -447,7 +448,7 @@ impl ProfileStore {
         let mut stmt = self.db.prepare(
             "SELECT r.manga_id, r.merge_id, r.get_chapter_updates FROM merged r JOIN manga mm ON mm.id = r.merge_id
              WHERE r.manga_id IS NOT NULL AND r.manga_source != ?1 AND mm.favorite = 1
-             ORDER BY mm.date_added, mm.id, r.chapter_priority, r.id",
+             ORDER BY mm.date_added, mm.id, r.chapter_priority, r.manga_source, r.manga_url",
         )?;
         let rows = stmt.query_map([MERGED_SOURCE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         let mut out: Vec<(i64, i64, bool)> = Vec::new();
@@ -486,9 +487,24 @@ impl ProfileStore {
         }
         let sources = self.merge_sources(merged)?;
         let tx = self.write_tx()?;
-        if !sources.iter().any(|s| s.in_library)
-            && let Some(keep) = sources.iter().filter(|s| s.manga_id.is_some()).max_by_key(|s| s.info).and_then(|s| s.manga_id)
-        {
+        self.take_apart(merged, &sources)?;
+        tx.commit()?;
+        self.remove_custom_covers(merged);
+        Ok(())
+    }
+
+    /// Unmerge's work, in the caller's transaction; `sources`: the Sources it had (Sync passes
+    /// the ones it has just removed). The custom cover files are the caller's to remove.
+    pub(crate) fn take_apart(&self, merged: i64, sources: &[MergeSource]) -> Result<()> {
+        let in_library = |s: &MergeSource| -> Result<bool> {
+            let Some(id) = s.manga_id else { return Ok(false) };
+            Ok(self.db.query_row("SELECT favorite FROM manga WHERE id = ?1", [id], |r| r.get(0)).optional()?.unwrap_or(false))
+        };
+        let mut any_in = false;
+        for s in sources {
+            any_in |= in_library(s)?;
+        }
+        if !any_in && let Some(keep) = sources.iter().filter(|s| s.manga_id.is_some()).max_by_key(|s| s.info).and_then(|s| s.manga_id) {
             self.set_favorite(keep, true)?;
             self.db.execute(
                 "INSERT OR IGNORE INTO manga_category (manga_id, category_id) SELECT ?1, category_id FROM manga_category WHERE manga_id = ?2",
@@ -501,8 +517,6 @@ impl ProfileStore {
         self.db.execute("DELETE FROM manga_category WHERE manga_id = ?1", [merged])?;
         self.db.execute("DELETE FROM manga_edit WHERE manga_id = ?1", [merged])?;
         self.set_favorite(merged, false)?;
-        tx.commit()?;
-        self.remove_custom_covers(merged);
         Ok(())
     }
 }
@@ -517,8 +531,8 @@ pub struct Gathered {
     pub copies: HashMap<i64, Vec<ChapterInfo>>,
 }
 
-/// Gather the Sources' chapter lists into one. `lists`: each Source's (priority, reference id,
-/// chapters); a lower priority comes first, the reference id settles a tie.
+/// Gather the Sources' chapter lists into one. `lists`: each Source's (place in the order,
+/// reference id, chapters); a lower place comes first, the reference id settles a tie.
 ///
 /// By priority is Komikku's rule exactly: going through the Sources in order, a chapter with
 /// a recognised number is skipped when a Source before it already gave that number. So two
@@ -595,14 +609,14 @@ impl ProfileStore {
     pub fn gathered(&self, merged: i64) -> Result<Gathered> {
         let own_hidden = self.excluded_scanlators(merged)?;
         let mut lists = Vec::new();
-        for s in self.merge_sources(merged)? {
+        for (place, s) in self.merge_sources(merged)?.into_iter().enumerate() {
             // A reference whose manga isn't here has nothing to show.
             let Some(id) = s.manga_id else { continue };
             let mut list = self.chapters_shown(id)?;
             if !own_hidden.is_empty() {
                 list.retain(|c| c.scanlator.as_ref().is_none_or(|x| !own_hidden.contains(x)));
             }
-            lists.push((s.priority, s.ref_id, list));
+            lists.push((place as i64, s.ref_id, list));
         }
         Ok(gather(lists, self.duplicates(merged)?))
     }
@@ -694,8 +708,9 @@ mod tests {
         assert_eq!(e.categories, [cat]);
         assert_eq!(e.author.as_deref(), Some("author of A"));
         assert!(store.is_merged(m).unwrap() && !store.is_merged(a).unwrap());
-        // The original (info), the other, and itself with the mode: a merge made here goes by priority.
-        assert_eq!(references(&store, m), [(1, true, true, 0, 0, true), (2, false, true, 0, 0, true), (MERGED_SOURCE, false, false, 1, -1, false)]);
+        // The original (info), the other, and itself with the mode: a merge made here goes by
+        // priority. Each Source has a number of its own (Komikku gives them all 0).
+        assert_eq!(references(&store, m), [(1, true, true, 0, 0, true), (2, false, true, 0, 1, true), (MERGED_SOURCE, false, false, 1, -1, false)]);
         assert_eq!(store.duplicates(m).unwrap(), Duplicates::ByPriority);
         assert_eq!(titles(&store, m), ["A", "B"]);
         // B joined the Library, in A's category; A is as it was.
@@ -1117,7 +1132,7 @@ mod tests {
         assert!(merged.chapters.is_empty());
         assert_eq!(refs(merged), [
             (true, true, 0, 0, true, "/1/A", "/1/A", 1),
-            (false, true, 0, 0, true, "/1/A", "/2/B", 2),
+            (false, true, 0, 1, true, "/1/A", "/2/B", 2),
             (false, false, 2, -1, false, "/1/A", "/1/A", 6969),
         ]);
         assert!(backup.manga[..2].iter().all(|m| m.merged_manga_references.is_empty()));
@@ -1139,6 +1154,22 @@ mod tests {
         let report = crate::backup::restore(&second, &backup).unwrap();
         assert_eq!((report.merged_added, report.manga_added), (0, 0));
         assert_eq!(titles(&second, got), ["A", "B"]);
+    }
+
+    #[test]
+    fn a_komikku_file_that_gives_every_source_0_keeps_its_order() {
+        let (_dir, _first, _m, mut backup) = backed_up();
+        // As Komikku writes it: every Source 0, in the order they were added (B before A here).
+        let merged = backup.manga.iter_mut().find(|m| m.source == Some(MERGED_SOURCE)).unwrap();
+        merged.merged_manga_references.swap(0, 1);
+        for r in merged.merged_manga_references.iter_mut().filter(|r| r.manga_source_id != MERGED_SOURCE) {
+            r.chapter_priority = 0;
+        }
+        let (_dir2, second) = store();
+        crate::backup::restore(&second, &backup).unwrap();
+        let got = second.find_manga(MERGED_SOURCE, "/1/A").unwrap().unwrap();
+        let s = second.merge_sources(got).unwrap();
+        assert_eq!(s.iter().map(|x| (x.url.as_str(), x.priority)).collect::<Vec<_>>(), [("/2/B", 0), ("/1/A", 1)]);
     }
 
     #[test]
@@ -1248,7 +1279,7 @@ mod tests {
         let s = store.merge_sources(m).unwrap();
         assert_eq!(s.iter().map(|x| (x.manga_id, x.source, x.url.as_str(), x.info, x.updates, x.priority)).collect::<Vec<_>>(), [
             (Some(c), 3, "/3/C", true, true, 0),
-            (Some(b), 2, "/2/B", false, false, 0),
+            (Some(b), 2, "/2/B", false, false, 1),
         ]);
         assert_eq!(store.manga(m).unwrap().unwrap().source_title, "C");
         assert_eq!((store.merged_for(c).unwrap(), store.merged_for(a).unwrap()), (Some(m), None));

@@ -315,7 +315,12 @@ pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
             params![merged, crate::MERGED_SOURCE],
             |r| r.get(0),
         )?;
-        for r in m.merged_manga_references.iter().filter(|r| r.merge_url == m.url()) {
+        // A merged manga new here: its Sources numbered in the file's order (Komikku gives every
+        // Source 0 and goes by age, which is the file's order), as the order here is the numbers.
+        let mut refs: Vec<&tachibk::BackupMergedMangaReference> = m.merged_manga_references.iter().filter(|r| r.merge_url == m.url()).collect();
+        refs.sort_by_key(|r| (r.manga_source_id != crate::MERGED_SOURCE, r.chapter_priority));
+        let mut next = 0;
+        for r in refs {
             let own = r.manga_source_id == crate::MERGED_SOURCE;
             let manga: i64 = if own {
                 merged
@@ -345,8 +350,9 @@ pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
                     r.get_chapter_updates,
                     r.chapter_sort_mode,
                     match last {
-                        Some(n) if !own => n + 1,
-                        _ => r.chapter_priority as i64,
+                        _ if own => r.chapter_priority as i64,
+                        Some(n) => n + 1,
+                        None => next,
                     },
                     r.download_chapters,
                     merged,
@@ -356,8 +362,11 @@ pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
                     r.manga_source_id
                 ],
             )?;
-            if added > 0 && !own && let Some(n) = last.as_mut() {
-                *n += 1;
+            if added > 0 && !own {
+                match last.as_mut() {
+                    Some(n) => *n += 1,
+                    None => next += 1,
+                }
             }
             // One whose manga had gone missing here has it again.
             tx.execute(
