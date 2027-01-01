@@ -89,7 +89,7 @@ impl App {
                     s.sources_loaded = true;
                     // Manga a newly installed Extension can check are checked right away.
                     let ids: HashSet<i64> =
-                        s.library_all.iter().filter(|m| added.contains(&m.source) && crate::update::checked(m)).map(|m| m.id).collect();
+                        s.extension_users.iter().filter(|m| added.contains(&m.source) && crate::update::checked(m)).map(|m| m.id).collect();
                     if ids.is_empty() { Task::none() } else { self.start_library_update_for(Some(ids)) }
                 }
                 Err(e) => {

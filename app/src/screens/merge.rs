@@ -849,4 +849,28 @@ mod tests {
         let _ = app.update_similar(crate::similar::Msg::Toggle);
         assert_eq!(page(&app).similar.asked_on, Some(1));
     }
+
+    #[test]
+    fn library_search_finds_a_merged_manga_by_its_sources() {
+        let (_dir, mut app) = App::for_test();
+        let (m, _a, _b) = merged(&mut app);
+        let s = app.session.as_ref().unwrap();
+        let found = |q: &str| -> Vec<i64> {
+            let q = crate::library_search::Query::parse(q);
+            s.library.iter().zip(s.library_text()).filter(|(_, t)| q.matches(t)).map(|(e, _)| e.id).collect()
+        };
+        assert_eq!(found("source:test"), [m]);
+        assert_eq!(found("source:\"source 2\""), [m]);
+        assert!(found("6969").is_empty());
+    }
+
+    #[test]
+    fn a_source_out_of_the_library_of_a_merged_manga_in_it_counts_as_in_the_library() {
+        let (_dir, mut app) = App::for_test();
+        let (_m, _a, b) = merged(&mut app);
+        let s = app.session.as_mut().unwrap();
+        s.store.set_favorite(b, false).unwrap();
+        s.reload_library();
+        assert!(s.in_library_keys().contains(&(2, "/B")), "its page opens the merged manga in the Library");
+    }
 }

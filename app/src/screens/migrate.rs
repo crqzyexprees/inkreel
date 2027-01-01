@@ -136,9 +136,13 @@ impl App {
                 state.busy = false;
                 match result {
                     Ok((to, report)) => {
-                        // Both may look different now: picked covers move along (Edit info).
+                        // Both may look different now: picked covers move along (Edit info). So
+                        // may the merged manga it's a Source of (its Info Source's picture).
                         s.covers.remove(&CoverKey::Manga(to));
                         s.covers.remove(&CoverKey::Manga(state.from.id));
+                        if let Ok(Some(merged)) = s.store.merged_for(to) {
+                            s.covers.remove(&CoverKey::Manga(merged));
+                        }
                         if let Some(p) = &state.picked {
                             s.reuse_cover(p.id, to);
                         }

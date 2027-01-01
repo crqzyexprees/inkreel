@@ -1600,12 +1600,26 @@ impl Session {
     pub fn library_text(&self) -> &[crate::library_search::SearchText] {
         self.library_text.get_or_init(|| {
             let mut names: HashMap<i64, String> = HashMap::new();
-            let text = |m: &LibraryEntry| {
-                let name = names.entry(m.source).or_insert_with(|| self.source_name(m.source));
-                crate::library_search::SearchText::new(m, name)
-            };
-            self.library.iter().map(text).collect()
+            let mut name = |source: i64| names.entry(source).or_insert_with(|| self.source_name(source)).clone();
+            let mut out = Vec::with_capacity(self.library.len());
+            for m in &self.library {
+                // A merged manga is on each of its Sources.
+                let on = if m.source == inkreel_core::MERGED_SOURCE {
+                    let sources = self.store.merge_sources(m.id).unwrap_or_default();
+                    sources.iter().map(|x| name(x.source)).collect::<Vec<_>>().join(" · ")
+                } else {
+                    name(m.source)
+                };
+                out.push(crate::library_search::SearchText::new(m, &on));
+            }
+            out
         })
+    }
+
+    /// (Source, address) of every manga whose page is in the Library: Library manga, and the
+    /// Sources of merged manga in it that aren't in it themselves (they open the merged manga).
+    pub fn in_library_keys(&self) -> std::collections::HashSet<(i64, &str)> {
+        self.extension_users.iter().map(|m| (m.source, m.url.as_str())).collect()
     }
 
     pub fn source_name(&self, id: i64) -> String {

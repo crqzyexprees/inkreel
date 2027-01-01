@@ -598,8 +598,7 @@ pub fn view<'a>(section: &'a Section, entry: &'a LibraryEntry, s: &'a Session) -
             col = col.push(row_head(on_source, Some(format!("Nothing similar on {source_name}")), None));
         }
         Row::Done(list) => {
-            let in_library: std::collections::HashSet<(i64, &str)> =
-                s.library_all.iter().filter(|m| m.favorite).map(|m| (m.source, m.url.as_str())).collect();
+            let in_library = s.in_library_keys();
             let cards = list
                 .iter()
                 .map(|m| {

@@ -167,6 +167,12 @@ impl App {
         let installed: HashSet<i64> = s.sources.iter().map(|x| x.id).collect();
         let before = users_uninstalled(&s.extension_users, &installed);
         s.reload_library();
+        // A merged manga whose Info Source changed elsewhere has its cover fetched again.
+        for m in s.library_all.iter().filter(|m| m.source == inkreel_core::MERGED_SOURCE) {
+            if !s.store.covers_dir().join(format!("{}.jpg", m.id)).is_file() {
+                s.covers.remove(&crate::app::CoverKey::Manga(m.id));
+            }
+        }
         if users_uninstalled(&s.extension_users, &installed) > before && s.install_offer.is_none() {
             s.install_offer = Some(Offer::new(vec![]));
         }

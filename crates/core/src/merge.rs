@@ -282,6 +282,7 @@ impl ProfileStore {
                         self.db.execute("DELETE FROM manga WHERE id = ?1", [id])?;
                         // Now, not after the commit: the new one can have the same id.
                         self.remove_custom_covers(id);
+                        self.remove_cached_cover(id);
                     }
                     let id = self.new_merged_manga(&a)?;
                     self.add_reference(id, &a, true)?;
@@ -480,6 +481,10 @@ impl ProfileStore {
     /// Bring the merged manga's details up to date with its Info Source's (after a Refresh).
     /// Should it have none (the one it had left), the first Source becomes it.
     pub fn copy_merge_info(&self, merged: i64) -> Result<()> {
+        let picture = |db: &rusqlite::Connection| -> Result<Option<String>> {
+            Ok(db.query_row("SELECT thumbnail_url FROM manga WHERE id = ?1", [merged], |r| r.get(0)).optional()?.flatten())
+        };
+        let before = picture(&self.db)?;
         let sources = self.merge_sources(merged)?;
         if !sources.iter().any(|s| s.info)
             && let Some(first) = sources.iter().find(|s| s.manga_id.is_some()).or(sources.first())
@@ -495,7 +500,16 @@ impl ProfileStore {
                                        WHERE r.merge_id = ?1 AND r.info_manga = 1 AND r.manga_source != ?2)",
             params![merged, MERGED_SOURCE],
         )?;
+        // Its cover is the Info Source's: a new picture is fetched again.
+        if picture(&self.db)? != before {
+            self.remove_cached_cover(merged);
+        }
         Ok(())
+    }
+
+    /// The cover picture kept for `id` (the fetched one, not a picked one).
+    pub(crate) fn remove_cached_cover(&self, id: i64) {
+        let _ = std::fs::remove_file(self.covers_dir().join(format!("{id}.jpg")));
     }
 
     pub fn set_merge_updates(&self, ref_id: i64, on: bool) -> Result<()> {
@@ -1066,6 +1080,35 @@ mod tests {
         assert!(store.update_failures().unwrap().is_empty());
         store.forget_unchecked_update_failures().unwrap();
         assert!(store.update_failures().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_info_source_picture_drops_the_cached_cover() {
+        let (_dir, store) = store();
+        let pic = |id: i64, url: &str| {
+            store.db.execute("UPDATE manga SET thumbnail_url = ?1 WHERE id = ?2", params![url, id]).unwrap();
+        };
+        let (a, b) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true));
+        pic(a, "https://a/cover.jpg");
+        pic(b, "https://b/cover.jpg");
+        let m = store.merge_manga(a, b).unwrap().id();
+        let cached = store.covers_dir().join(format!("{m}.jpg"));
+        std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        std::fs::write(&cached, b"jpg").unwrap();
+        // The same picture: kept.
+        store.copy_merge_info(m).unwrap();
+        assert!(cached.is_file());
+        // Another Info Source with another picture (set here, by migrating, or by Sync): fetched again.
+        let b_ref = store.merge_sources(m).unwrap()[1].ref_id;
+        store.set_merge_info(b_ref).unwrap();
+        assert!(!cached.is_file());
+        // A merged manga made afresh where an old one was (the id can be the same): no old picture.
+        std::fs::write(&cached, b"jpg").unwrap();
+        store.unmerge(m).unwrap();
+        store.set_favorite(m, false).unwrap();
+        let c = manga(&store, 3, "C", true);
+        let Merged::New(m2) = store.merge_manga(a, c).unwrap() else { panic!("a fresh one") };
+        assert!(!store.covers_dir().join(format!("{m2}.jpg")).is_file() && !cached.is_file());
     }
 
     // ---- one chapter list -------------------------------------------------------------------

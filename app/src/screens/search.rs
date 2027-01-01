@@ -145,8 +145,7 @@ pub fn view<'a>(
         let msg = if g.query.is_empty() { "Type a title and press Enter." } else { "No installed Sources in this language." };
         return ui::empty_state("Search all sources", msg);
     }
-    let in_library: std::collections::HashSet<(i64, &str)> =
-        s.library_all.iter().filter(|m| m.favorite).map(|m| (m.source, m.url.as_str())).collect();
+    let in_library = s.in_library_keys();
     let mut order: Vec<&Row> = g.rows.iter().collect();
     order.sort_by_key(|r| match &r.status {
         Status::Done(m) if !m.is_empty() => 0,
