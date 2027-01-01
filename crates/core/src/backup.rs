@@ -448,7 +448,8 @@ pub fn create(store: &ProfileStore) -> Result<Backup> {
               OR EXISTS (SELECT 1 FROM tracking t WHERE t.manga_id = m.id)
               -- A merged manga always (it has no history of its own to qualify by), and each
               -- of its Sources: Komikku drops a reference whose manga isn't in the file.
-              OR source = 6969
+              -- (One that was unmerged is left behind empty and out of the Library: not that.)
+              OR (source = 6969 AND EXISTS (SELECT 1 FROM merged r WHERE r.merge_id = m.id AND r.manga_source != 6969))
               OR id IN (SELECT manga_id FROM merged)
            ORDER BY source = 6969, id"#,
     )?;

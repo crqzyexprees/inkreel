@@ -495,7 +495,12 @@ impl ProfileStore {
                 params![keep, merged],
             )?;
         }
-        self.db.execute("DELETE FROM manga WHERE id = ?1", [merged])?;
+        // The row stays, out of the Library and empty: that is how Sync tells the other
+        // computers (a manga that vanished would say nothing). Merging again starts afresh.
+        self.db.execute("DELETE FROM merged WHERE merge_id = ?1", [merged])?;
+        self.db.execute("DELETE FROM manga_category WHERE manga_id = ?1", [merged])?;
+        self.db.execute("DELETE FROM manga_edit WHERE manga_id = ?1", [merged])?;
+        self.set_favorite(merged, false)?;
         tx.commit()?;
         self.remove_custom_covers(merged);
         Ok(())
@@ -810,13 +815,39 @@ mod tests {
     }
 
     #[test]
+    fn unmerge_leaves_the_merged_manga_out_of_the_library_without_sources() {
+        let (_dir, store) = store();
+        let cat = store.create_category("c").unwrap();
+        let (a, b) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true));
+        let m = store.merge_manga(a, b).unwrap().id();
+        store.set_manga_categories(m, &[cat]).unwrap();
+        store.db.execute("INSERT INTO manga_edit (manga_id, title) VALUES (?1, 'Mine')", [m]).unwrap();
+        store.unmerge(m).unwrap();
+        // It stays, out of the Library and empty: that is what Sync tells the other computers.
+        assert_eq!(store.find_manga(MERGED_SOURCE, "/1/A").unwrap(), Some(m));
+        let e = store.manga(m).unwrap().unwrap();
+        assert!(!e.favorite && e.categories.is_empty());
+        assert_eq!(e.title, "A", "its edits went with it");
+        assert!(store.merge_sources(m).unwrap().is_empty());
+        let mut ids: Vec<i64> = store.library().unwrap().iter().map(|x| x.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [a, b]);
+        assert!(crate::backup::create(&store).unwrap().manga.iter().all(|x| x.source != Some(6969)));
+        // Merged again: a fresh one.
+        let again = store.merge_manga(a, b).unwrap();
+        assert!(matches!(again, Merged::New(_)), "{again:?}");
+        assert_eq!(store.duplicates(again.id()).unwrap(), Duplicates::ByPriority);
+        assert_eq!(titles(&store, again.id()), ["A", "B"]);
+    }
+
+    #[test]
     fn unmerge_puts_the_manga_back() {
         let (_dir, store) = store();
         let cat = store.create_category("c").unwrap();
         let (a, b) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true));
         let m = store.merge_manga(a, b).unwrap().id();
         store.unmerge(m).unwrap();
-        assert!(store.manga(m).unwrap().is_none());
+        assert!(!store.manga(m).unwrap().unwrap().favorite);
         assert_eq!((store.merged_for(a).unwrap(), store.merged_for(b).unwrap()), (None, None));
         assert!(store.manga(a).unwrap().unwrap().favorite && store.manga(b).unwrap().unwrap().favorite);
         let left: i64 = store.db.query_row("SELECT COUNT(*) FROM merged", [], |r| r.get(0)).unwrap();

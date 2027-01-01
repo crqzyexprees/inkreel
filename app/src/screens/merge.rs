@@ -493,7 +493,7 @@ mod tests {
         let _ = app.update_merge(Msg::Confirmed);
         assert!(matches!(app.screen, Screen::Library(_)));
         let s = app.session.as_ref().unwrap();
-        assert!(s.store.manga(m).unwrap().is_none());
+        assert!(!s.store.manga(m).unwrap().unwrap().favorite && s.store.merge_sources(m).unwrap().is_empty());
         assert!(s.library.iter().any(|e| e.id == a) && s.library.iter().any(|e| e.id == b));
     }
 

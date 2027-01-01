@@ -82,10 +82,25 @@ pub(crate) fn manga_key(source: i64, url: &str) -> String {
     format!("m{SEP}{source}{SEP}{url}")
 }
 
-/// A register about a merged manga (Source 6969): its Library state, a chapter, a category
-/// it's in, or its Edit info.
-fn of_a_merged_manga(key: &str) -> bool {
-    key.starts_with(['m', 'c', 'g', 'e']) && key.split(SEP).nth(1) == Some("6969")
+/// A merged manga's own settings: which Source is its Info Source, and its Duplicates mode.
+/// One register, so two computers can't end with two Info Sources.
+pub(crate) fn merged_key(merge_url: &str) -> String {
+    format!("x{SEP}{merge_url}")
+}
+
+pub(crate) fn merged_value(info: Option<(i64, &str)>, mode: i64) -> Vec<u8> {
+    value(&json!([info.map(|i| i.0), info.map(|i| i.1), mode]), &json!([]))
+}
+
+/// One Source of a merged manga.
+pub(crate) fn merge_source_key(merge_url: &str, source: i64, url: &str) -> String {
+    format!("r{SEP}{merge_url}{SEP}{source}{SEP}{url}")
+}
+
+/// `place`: where it is in the order (0 first). The Source manga's title and cover ride
+/// along, so a computer that doesn't have that manga can make it at once.
+pub(crate) fn merge_source_value(updates: bool, place: i64, downloads: bool, title: Option<&str>, cover: Option<&str>) -> Vec<u8> {
+    value(&json!([updates as i64, place, downloads as i64]), &json!([title, cover]))
 }
 
 pub(crate) fn chapter_key(source: i64, manga_url: &str, chapter_url: &str) -> String {
@@ -290,10 +305,8 @@ impl ProfileStore {
         let mut manga: HashMap<i64, M> = HashMap::new();
         {
             let mut stmt = self.db.prepare(
-                // Merged manga (Source 6969) stay on this computer until Sync carries their
-                // Sources' places too: sent alone, one would arrive as an entry with no chapters.
                 "SELECT id, source, url, favorite, favorite_modified_at, title, artist, author, description, genre,
-                        status, thumbnail_url, date_added FROM manga WHERE source != 6969",
+                        status, thumbnail_url, date_added FROM manga",
             )?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
@@ -439,13 +452,54 @@ impl ProfileStore {
                 present.insert(key);
             }
         }
+        // Merged manga: their Sources, in order, and their own settings.
+        {
+            let mut stmt = self.db.prepare(
+                "SELECT r.merge_url, r.manga_source, r.manga_url, r.get_chapter_updates, r.download_chapters, r.info_manga,
+                        r.chapter_sort_mode, m.title, m.thumbnail_url
+                 FROM merged r LEFT JOIN manga m ON m.id = r.manga_id
+                 ORDER BY r.merge_id, r.manga_source = 6969, r.chapter_priority, r.id",
+            )?;
+            let mut rows = stmt.query([])?;
+            // The merged manga being read: its address, how many Sources so far, its Info Source.
+            let mut at: Option<(String, i64, Option<(i64, String)>)> = None;
+            while let Some(r) = rows.next()? {
+                let (merge_url, source, url): (String, i64, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+                if at.as_ref().is_none_or(|a| a.0 != merge_url) {
+                    at = Some((merge_url.clone(), 0, None));
+                }
+                let cur = at.as_mut().expect("set above");
+                let (key, v) = if source == crate::MERGED_SOURCE {
+                    // Its own reference comes last (see ORDER BY).
+                    (merged_key(&merge_url), merged_value(cur.2.as_ref().map(|i| (i.0, i.1.as_str())), r.get(6)?))
+                } else {
+                    if r.get::<_, bool>(5)? {
+                        cur.2 = Some((source, url.clone()));
+                    }
+                    let v = merge_source_value(
+                        r.get(3)?,
+                        cur.1,
+                        r.get(4)?,
+                        r.get::<_, Option<String>>(7)?.as_deref(),
+                        r.get::<_, Option<String>>(8)?.as_deref(),
+                    );
+                    cur.1 += 1;
+                    (merge_source_key(&merge_url, source, &url), v)
+                };
+                present.insert(key.clone());
+                // A title or cover that changed is not a change to the merge.
+                if state.regs.get(&key).and_then(|h| h.value.as_deref()).map(|h| split(h).0) == Some(split(&v).0) {
+                    continue;
+                }
+                if state.set_local(&key, Some(v), now_ms, dev) {
+                    changed.push(key);
+                }
+            }
+        }
         let gone: Vec<String> = state
             .regs
             .iter()
-            .filter(|(k, r)| k.starts_with(['k', 'g', 'e', 's', 'f']) && r.value.is_some() && !present.contains(*k))
-            // Merged manga aren't captured yet (see above), so what's held about one, from
-            // a sync before that was so, isn't something removed here.
-            .filter(|(k, _)| !of_a_merged_manga(k))
+            .filter(|(k, r)| k.starts_with(['k', 'g', 'e', 's', 'f', 'r', 'x']) && r.value.is_some() && !present.contains(*k))
             // A Feed whose saved search hasn't arrived yet (its file is still being copied) was
             // never made here: that's not a Feed removed here.
             .filter(|(k, _)| !feed_waits_for_its_search(k, &state))
@@ -512,13 +566,65 @@ impl ProfileStore {
             })
             .filter(|f| !changed.contains(f) && state.regs.get(f).is_some_and(|r| r.value.is_some()))
             .collect();
-        // Feeds after saved searches: a Feed points at one.
-        for kind in ['m', 'k', 'c', 'g', 'e', 's', 'f'] {
-            // Nothing is made or changed here for a merged manga that another device told of.
-            for key in changed.iter().chain(&waiting).filter(|k| k.starts_with(kind) && !of_a_merged_manga(k)) {
+        // Merged manga whose Sources or settings changed: put in order once all is applied.
+        let mut merged_touched: BTreeSet<String> = BTreeSet::new();
+        // Feeds after saved searches: a Feed points at one. A merged manga's Sources after
+        // the manga themselves.
+        for kind in ['m', 'k', 'c', 'g', 'e', 's', 'f', 'r', 'x'] {
+            for key in changed.iter().chain(&waiting).filter(|k| k.starts_with(kind)) {
                 let reg = &state.regs[key];
                 let mut it = key.splitn(4, SEP).skip(1);
                 match kind {
+                    'r' => {
+                        let (Some(merge_url), Some(source), Some(url)) = (it.next(), it.next().and_then(|s| s.parse::<i64>().ok()), it.next()) else { continue };
+                        match reg.value.as_deref().and_then(parts) {
+                            None => {
+                                let Some(merged) = self.find_manga(crate::MERGED_SOURCE, merge_url)? else { continue };
+                                self.db.execute(
+                                    "DELETE FROM merged WHERE merge_id = ?1 AND manga_source = ?2 AND manga_url = ?3",
+                                    params![merged, source, url],
+                                )?;
+                            }
+                            Some((c, ride)) => {
+                                let merged = self.manga_id_or_stub(crate::MERGED_SOURCE, merge_url, state)?;
+                                let manga = match self.find_manga(source, url)? {
+                                    Some(id) => id,
+                                    // Not here (out of the Library and unread, it isn't synced
+                                    // by itself): a bare manga, which a Refresh fills in.
+                                    None => {
+                                        self.db.execute(
+                                            "INSERT INTO manga (source, url, title, thumbnail_url) VALUES (?1, ?2, ?3, ?4)",
+                                            params![source, url, ride[0].as_str().unwrap_or(url), ride[1].as_str()],
+                                        )?;
+                                        self.db.last_insert_rowid()
+                                    }
+                                };
+                                self.db.execute(
+                                    "INSERT INTO merged (info_manga, get_chapter_updates, chapter_sort_mode, chapter_priority,
+                                                         download_chapters, merge_id, merge_url, manga_id, manga_url, manga_source)
+                                     VALUES (0, ?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                                     ON CONFLICT (merge_id, manga_source, manga_url) DO UPDATE SET
+                                       get_chapter_updates = excluded.get_chapter_updates, chapter_priority = excluded.chapter_priority,
+                                       download_chapters = excluded.download_chapters, manga_id = COALESCE(manga_id, excluded.manga_id)",
+                                    params![c[0].as_i64().unwrap_or(1) != 0, c[1].as_i64().unwrap_or(0), c[2].as_i64().unwrap_or(1) != 0, merged, merge_url, manga, url, source],
+                                )?;
+                                if c[0].as_i64() == Some(0) {
+                                    self.db.execute("DELETE FROM update_failure WHERE manga_id = ?1", [manga])?;
+                                }
+                            }
+                        }
+                        merged_touched.insert(merge_url.to_owned());
+                    }
+                    'x' => {
+                        let Some(merge_url) = it.next() else { continue };
+                        if reg.value.is_none()
+                            && let Some(merged) = self.find_manga(crate::MERGED_SOURCE, merge_url)?
+                        {
+                            // Unmerged elsewhere: its own reference goes (its Sources' go by theirs).
+                            self.db.execute("DELETE FROM merged WHERE merge_id = ?1 AND manga_source = ?2", params![merged, crate::MERGED_SOURCE])?;
+                        }
+                        merged_touched.insert(merge_url.to_owned());
+                    }
                     'm' => {
                         let (Some(source), Some(url)) = (it.next().and_then(|s| s.parse::<i64>().ok()), it.next()) else { continue };
                         let Some((cmp, _)) = reg.value.as_deref().and_then(parts) else { continue };
@@ -677,7 +783,52 @@ impl ProfileStore {
                 }
             }
         }
+        for merge_url in &merged_touched {
+            self.settle_merged(merge_url, state)?;
+        }
         Ok(())
+    }
+
+    /// After a merged manga's Sources or settings arrived: its Sources are numbered in order
+    /// (equal places, as when two computers each added one, go by Source id and address, the
+    /// same everywhere), and it has the Info Source and Duplicates mode its register names.
+    fn settle_merged(&self, merge_url: &str, state: &State) -> Result<()> {
+        let Some(merged) = self.find_manga(crate::MERGED_SOURCE, merge_url)? else { return Ok(()) };
+        let own = crate::MERGED_SOURCE;
+        let refs: Vec<i64> = {
+            let mut stmt = self.db.prepare(
+                "SELECT id FROM merged WHERE merge_id = ?1 AND manga_source != ?2 ORDER BY chapter_priority, manga_source, manga_url",
+            )?;
+            stmt.query_map(params![merged, own], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        for (place, id) in refs.iter().enumerate() {
+            self.db.execute("UPDATE merged SET chapter_priority = ?1 WHERE id = ?2", params![place as i64, id])?;
+        }
+        let Some((c, _)) = state.regs.get(&merged_key(merge_url)).and_then(|r| r.value.as_deref()).and_then(parts) else { return Ok(()) };
+        self.db.execute(
+            "INSERT INTO merged (info_manga, get_chapter_updates, chapter_sort_mode, chapter_priority, download_chapters,
+                                 merge_id, merge_url, manga_id, manga_url, manga_source)
+             VALUES (0, 0, ?1, -1, 0, ?2, ?3, ?2, ?3, ?4)
+             ON CONFLICT (merge_id, manga_source, manga_url) DO UPDATE SET chapter_sort_mode = excluded.chapter_sort_mode",
+            params![c[2].as_i64().unwrap_or(0), merged, merge_url, own],
+        )?;
+        if refs.is_empty() {
+            return Ok(());
+        }
+        // The Source named, if it's here; else the one that was; else the first.
+        let named: Option<i64> = match (c[0].as_i64(), c[1].as_str()) {
+            (Some(source), Some(url)) => self
+                .db
+                .query_row("SELECT id FROM merged WHERE merge_id = ?1 AND manga_source = ?2 AND manga_url = ?3", params![merged, source, url], |r| r.get(0))
+                .optional()?,
+            _ => None,
+        };
+        let held: Option<i64> = self
+            .db
+            .query_row("SELECT MIN(id) FROM merged WHERE merge_id = ?1 AND manga_source != ?2 AND info_manga = 1", params![merged, own], |r| r.get(0))?;
+        let info = named.or(held).unwrap_or(refs[0]);
+        self.db.execute("UPDATE merged SET info_manga = (id = ?1) WHERE merge_id = ?2 AND manga_source != ?3", params![info, merged, own])?;
+        self.copy_merge_info(merged)
     }
 
     /// Notes local changes, merges the given states, writes what they won into the Library.
@@ -1003,6 +1154,124 @@ mod tests {
         q("SELECT 'f', f.source, f.global, s.name FROM feed f LEFT JOIN saved_search s ON s.id = f.saved_search ORDER BY f.position, f.id", &mut out);
         q("SELECT 'g', m.url, c.name FROM manga_category mc JOIN manga m ON m.id = mc.manga_id JOIN category c ON c.id = mc.category_id ORDER BY 2, 3", &mut out);
         out
+    }
+
+    // ---- Merged manga --------------------------------------------------------------------
+
+    /// One Sync of each device in turn, `rounds` times.
+    fn sync_all(folder: &Path, key: &SyncKey, devices: &[&Device], rounds: usize) {
+        for _ in 0..rounds {
+            for d in devices {
+                d.store.sync_with_folder(folder, key).unwrap();
+            }
+        }
+    }
+
+    /// A merged manga's Sources as (address, Info Source, updates), in order; and its mode.
+    fn merged_picture(store: &ProfileStore) -> (Vec<(String, bool, bool)>, crate::Duplicates, bool) {
+        let m = store.find_manga(6969, "/manga/1").unwrap().expect("the merged manga");
+        let sources = store.merge_sources(m).unwrap().into_iter().map(|s| (s.url, s.info, s.updates)).collect();
+        (sources, store.duplicates(m).unwrap(), store.manga(m).unwrap().unwrap().favorite)
+    }
+
+    /// A has manga 1 and 2 (in the Library, 3 chapters each) merged.
+    fn merged_on_a() -> (tempfile::TempDir, SyncKey, Device, Device, i64) {
+        let (folder, key, a, b) = (tempfile::tempdir().unwrap(), SyncKey::generate(), device(), device());
+        let (m1, m2) = (add(&a.store, 1, 3), add(&a.store, 2, 3));
+        a.store.set_favorite(m1, true).unwrap();
+        a.store.set_favorite(m2, true).unwrap();
+        let m = a.store.merge_manga(m1, m2).unwrap().id();
+        (folder, key, a, b, m)
+    }
+
+    #[test]
+    fn a_merged_manga_made_on_one_computer_appears_on_the_other() {
+        let (folder, key, a, b, m) = merged_on_a();
+        a.store.set_duplicates(m, crate::Duplicates::MostChapters).unwrap();
+        let second = a.store.merge_sources(m).unwrap()[1].clone();
+        a.store.set_merge_updates(second.ref_id, false).unwrap();
+        // Out of the Library and unread, manga 2 isn't synced by itself: its place carries it.
+        a.store.set_favorite(second.manga_id.unwrap(), false).unwrap();
+        sync_all(folder.path(), &key, &[&a, &b], 1);
+
+        let want = (vec![("/manga/1".to_owned(), true, true), ("/manga/2".to_owned(), false, false)], crate::Duplicates::MostChapters, true);
+        assert_eq!(merged_picture(&b.store), want);
+        assert_eq!(merged_picture(&a.store), want);
+        let mb = b.store.find_manga(6969, "/manga/1").unwrap().unwrap();
+        let s = b.store.merge_sources(mb).unwrap();
+        assert_eq!((s[1].title.as_str(), s[1].in_library), ("Manga 2", false));
+        assert_eq!(b.store.manga(mb).unwrap().unwrap().title, "Manga 1");
+        assert_eq!(b.store.library().unwrap().iter().map(|e| e.id).collect::<Vec<_>>(), [mb]);
+        // Settled: nothing more to say on either side.
+        for d in [&a, &b, &a] {
+            assert_eq!(d.store.sync_with_folder(folder.path(), &key).unwrap().local_changes, 0);
+        }
+    }
+
+    #[test]
+    fn changes_to_a_merged_manga_carry_over() {
+        let (folder, key, a, b, m) = merged_on_a();
+        let m3 = add(&a.store, 3, 3);
+        a.store.merge_manga(m, m3).unwrap();
+        sync_all(folder.path(), &key, &[&a, &b], 1);
+        // On B: the third goes up one and becomes the Info Source; every copy is shown.
+        let mb = b.store.find_manga(6969, "/manga/1").unwrap().unwrap();
+        let third = b.store.merge_sources(mb).unwrap()[2].ref_id;
+        b.store.move_merge_source(third, true).unwrap();
+        b.store.set_merge_info(third).unwrap();
+        b.store.set_duplicates(mb, crate::Duplicates::All).unwrap();
+        sync_all(folder.path(), &key, &[&b, &a], 1);
+        let want = (
+            vec![("/manga/1".to_owned(), false, true), ("/manga/3".to_owned(), true, true), ("/manga/2".to_owned(), false, true)],
+            crate::Duplicates::All,
+            true,
+        );
+        assert_eq!(merged_picture(&a.store), want);
+        assert_eq!(a.store.manga(m).unwrap().unwrap().title, "Manga 3", "the Info Source's title shows");
+        // On A: the first Source is removed.
+        let first = a.store.merge_sources(m).unwrap()[0].ref_id;
+        assert!(a.store.remove_merge_source(first).unwrap());
+        sync_all(folder.path(), &key, &[&a, &b], 1);
+        assert_eq!(merged_picture(&b.store).0, [("/manga/3".to_owned(), true, true), ("/manga/2".to_owned(), false, true)]);
+        assert_eq!(merged_picture(&a.store), merged_picture(&b.store));
+    }
+
+    #[test]
+    fn two_computers_adding_different_sources_both_keep_them() {
+        let (folder, key, a, b, m) = merged_on_a();
+        sync_all(folder.path(), &key, &[&a, &b], 1);
+        let mb = b.store.find_manga(6969, "/manga/1").unwrap().unwrap();
+        // Before they sync again, each adds a Source.
+        a.store.merge_manga(m, add(&a.store, 3, 1)).unwrap();
+        b.store.merge_manga(mb, add(&b.store, 4, 1)).unwrap();
+        // (Each puts the other's Source after its own, then says where its own ended up:
+        // three rounds for that to go round.)
+        sync_all(folder.path(), &key, &[&a, &b], 3);
+        let urls = |d: &Device| merged_picture(&d.store).0.into_iter().map(|s| s.0).collect::<Vec<_>>();
+        assert_eq!(urls(&a), ["/manga/1", "/manga/2", "/manga/3", "/manga/4"]);
+        assert_eq!(merged_picture(&a.store), merged_picture(&b.store));
+        // And it stays put: no back-and-forth.
+        for d in [&a, &b, &a, &b] {
+            assert_eq!(d.store.sync_with_folder(folder.path(), &key).unwrap().local_changes, 0);
+        }
+    }
+
+    #[test]
+    fn unmerge_carries_over() {
+        let (folder, key, a, b, m) = merged_on_a();
+        sync_all(folder.path(), &key, &[&a, &b], 1);
+        a.store.unmerge(m).unwrap();
+        sync_all(folder.path(), &key, &[&a, &b], 1);
+        assert_eq!(merged_picture(&b.store), (vec![], crate::Duplicates::All, false));
+        let shown: Vec<String> = b.store.library().unwrap().into_iter().map(|e| e.url).collect();
+        assert_eq!(shown.len(), 2, "both manga show again: {shown:?}");
+        // Merged again on B: it comes back on A, with only the Sources it has now.
+        let (b1, b2) = (b.store.find_manga(42, "/manga/1").unwrap().unwrap(), b.store.find_manga(42, "/manga/2").unwrap().unwrap());
+        b.store.merge_manga(b2, b1).unwrap();
+        sync_all(folder.path(), &key, &[&b, &a], 1);
+        let ma = a.store.find_manga(6969, "/manga/2").unwrap().expect("the new merged manga");
+        assert_eq!(a.store.merge_sources(ma).unwrap().iter().map(|s| s.url.as_str()).collect::<Vec<_>>(), ["/manga/2", "/manga/1"]);
+        assert!(a.store.merge_sources(m).unwrap().is_empty());
     }
 
     #[test]
