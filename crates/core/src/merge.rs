@@ -228,6 +228,8 @@ impl ProfileStore {
             return Err(Error::Merge(format!("Already part of {}", self.shown_title(elsewhere))));
         }
 
+        // A merged manga dropped to be made afresh: its cover pictures go once this is committed.
+        let mut dropped = None;
         let (merged, outcome) = if a.source == MERGED_SOURCE {
             if self.reference(a.id, b.source, &b.url)?.is_some() {
                 return Ok(Merged::Already(a.id));
@@ -261,7 +263,7 @@ impl ProfileStore {
                 other => {
                     if let Some((id, _)) = other {
                         self.db.execute("DELETE FROM manga WHERE id = ?1", [id])?;
-                        self.remove_custom_covers(id);
+                        dropped = Some(id);
                     }
                     let id = self.new_merged_manga(&a)?;
                     self.add_reference(id, &a, true)?;
@@ -289,6 +291,9 @@ impl ProfileStore {
             }
         }
         tx.commit()?;
+        if let Some(id) = dropped {
+            self.remove_custom_covers(id);
+        }
         Ok(outcome)
     }
 

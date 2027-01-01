@@ -250,13 +250,18 @@ the Duplicates mode, the Info Source, Check for new chapters) is sent as a new *
 same entry at `<first address>#inkreel-<n>`, in the Library, with Inkreel's Sources, and the
 old one out of the Library (its Library state only, so the phone keeps its own copy of the rest).
 Here it stays one merged manga under its first address; the other computers never see an issue
-address. Of the phone's entries for one merged manga the highest issue is current. A Source
-added or removed on the phone is taken from the current one, and from an older one the phone
-changed before it took the newer issue. A copy from before the phone took the latest issue takes
-nothing. Komikku uploads what it merged before it restores it, so a Source it couldn't keep (its
-manga isn't on the phone) shows one sync later; that isn't read as a removal, and the issue isn't
-sent again while nothing changes on either side, or until that manga reaches the phone. Restoring
-a Backup made on the phone takes only each merged manga's latest issue, at its first address.
+address. Of the phone's entries for one merged manga the highest issue is current. What the
+phone changed (a Source added, removed or moved, the Duplicates mode, the Info Source, Check for
+new chapters) is read against what it had when it last saw Inkreel's: its last file, or the issue
+it has taken since. It is taken from the current entry, and from an older one the phone changed
+before it took the newer issue. A copy from before the phone took the latest issue takes nothing.
+Komikku uploads what it merged before it restores it, and its restore drops a Source whose manga
+the phone hasn't got. So the file after an issue is read against what was sent less those
+Sources (a manga the phone has is in its file or a Source of one of its merged manga there), and
+no newer issue is sent before it. A Source it couldn't keep isn't read as a removal, and the
+issue isn't sent again while nothing changes on either side, or until that manga reaches the
+phone. The phone's order is its own: a Source it adds goes where it put it. Restoring a Backup
+made on the phone takes only each merged manga's latest issue, at its first address.
 
 What is not promised:
 
@@ -267,6 +272,9 @@ What is not promised:
   info comes back (Komikku takes the newer copy whole and only adds Sources).
 - **A Backup made here** has each merged manga at its first address: restored on a phone that
   has later issues, that address joins the phone's Library next to the latest issue.
+- **A merged manga's old copy uploaded again** (another phone, or an old Backup restored on the
+  phone): the issue it lacks is sent again; a change made here to that merged manga meanwhile
+  can be undone by the phone's copy.
 - **One phone per Profile.** Two Komikku devices on one file can tie against each other and
   never agree; Inkreel sees only whichever uploaded last.
 - **Komikku's tie can cost a sync.** When versions tie Komikku keeps its own copy; Inkreel then

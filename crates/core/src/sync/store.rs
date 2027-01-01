@@ -308,6 +308,7 @@ impl ProfileStore {
             let held: BTreeSet<String> =
                 state.regs.iter().filter(|(k, r)| k.starts_with('f') && r.value.is_some()).map(|(k, _)| k.clone()).collect();
             if !held.is_empty() {
+                // Feeds only: nothing is taken apart.
                 self.apply(&state, &held, now_ms)?;
             }
             self.set_setting("sync_feeds", "1")?;
@@ -562,6 +563,7 @@ impl ProfileStore {
                 .map(|(k, _)| k.clone())
                 .collect();
             if !held.is_empty() {
+                // Values only, no removals: nothing is taken apart.
                 self.apply(&state, &held, real_now)?;
             }
             self.set_setting("sync_merges", "1")?;
@@ -607,8 +609,9 @@ impl ProfileStore {
         Ok(self.db.last_insert_rowid())
     }
 
-    /// Writes registers another device won into the Library.
-    fn apply(&self, state: &State, changed: &BTreeSet<String>, now_ms: u64) -> Result<()> {
+    /// Writes registers another device won into the Library. Returns the merged manga taken apart,
+    /// whose cover pictures are to be deleted once this is committed.
+    fn apply(&self, state: &State, changed: &BTreeSet<String>, now_ms: u64) -> Result<Vec<i64>> {
         // A saved search that arrives brings in the Feeds that were waiting for it.
         let waiting: BTreeSet<String> = changed
             .iter()
@@ -840,19 +843,21 @@ impl ProfileStore {
                 }
             }
         }
+        let mut taken_apart = Vec::new();
         for (merge_url, removed) in &merged_touched {
-            self.settle_merged(merge_url, state, removed)?;
+            taken_apart.extend(self.settle_merged(merge_url, state, removed)?);
         }
-        Ok(())
+        Ok(taken_apart)
     }
 
     /// After a merged manga's Sources or settings arrived: it has the Info Source and Duplicates
     /// mode its register names (the order is the priorities, see [`ProfileStore::merge_sources`]).
     /// One whose last Sources were `removed` now (two computers each removed the ones the other
     /// kept) is taken apart as Unmerge does, rather than left in the Library with no chapters.
-    /// Until its Sources arrive there's nothing to settle.
-    fn settle_merged(&self, merge_url: &str, state: &State, removed: &[crate::MergeSource]) -> Result<()> {
-        let Some(merged) = self.find_manga(crate::MERGED_SOURCE, merge_url)? else { return Ok(()) };
+    /// Until its Sources arrive there's nothing to settle. Returns the merged manga if it was taken
+    /// apart.
+    fn settle_merged(&self, merge_url: &str, state: &State, removed: &[crate::MergeSource]) -> Result<Option<i64>> {
+        let Some(merged) = self.find_manga(crate::MERGED_SOURCE, merge_url)? else { return Ok(None) };
         let own = crate::MERGED_SOURCE;
         let refs: Vec<i64> = {
             let mut stmt = self.db.prepare(
@@ -861,13 +866,13 @@ impl ProfileStore {
             stmt.query_map(params![merged, own], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
         };
         if refs.is_empty() {
-            if !removed.is_empty() {
-                self.take_apart(merged, removed)?;
-                self.remove_custom_covers(merged);
+            if removed.is_empty() {
+                return Ok(None);
             }
-            return Ok(());
+            self.take_apart(merged, removed)?;
+            return Ok(Some(merged));
         }
-        let Some((c, _)) = state.regs.get(&merged_key(merge_url)).and_then(|r| r.value.as_deref()).and_then(parts) else { return Ok(()) };
+        let Some((c, _)) = state.regs.get(&merged_key(merge_url)).and_then(|r| r.value.as_deref()).and_then(parts) else { return Ok(None) };
         self.db.execute(
             "INSERT INTO merged (info_manga, get_chapter_updates, chapter_sort_mode, chapter_priority, download_chapters,
                                  merge_id, merge_url, manga_id, manga_url, manga_source)
@@ -888,7 +893,8 @@ impl ProfileStore {
             .query_row("SELECT MIN(id) FROM merged WHERE merge_id = ?1 AND manga_source != ?2 AND info_manga = 1", params![merged, own], |r| r.get(0))?;
         let info = named.or(held).unwrap_or(refs[0]);
         self.db.execute("UPDATE merged SET info_manga = (id = ?1) WHERE merge_id = ?2 AND manga_source != ?3", params![info, merged, own])?;
-        self.copy_merge_info(merged)
+        self.copy_merge_info(merged)?;
+        Ok(None)
     }
 
     /// Notes local changes, merges the given states, writes what they won into the Library.
@@ -907,10 +913,13 @@ impl ProfileStore {
             clock.observe(wall_ms, r.newest());
             changed.extend(state.merge(r));
         }
-        self.apply(&state, &changed, wall_ms)?;
+        let taken_apart = self.apply(&state, &changed, wall_ms)?;
         self.save_regs(&state, changed.iter())?;
         self.set_sync_clock(&clock)?;
         tx.commit()?;
+        for merged in taken_apart {
+            self.remove_custom_covers(merged);
+        }
         Ok((local_changes, changed.len(), state))
     }
 
