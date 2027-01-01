@@ -351,7 +351,8 @@ impl App {
             }
             Msg::ToggleLibrary => {
                 let fav = !state.entry.favorite;
-                if let Err(e) = s.store.set_favorite(state.entry.id, fav) {
+                // A merged manga goes and comes back with its Sources.
+                if let Err(e) = s.store.set_in_library(state.entry.id, fav) {
                     self.error(e.to_string());
                     return Task::none();
                 }

@@ -72,8 +72,11 @@ pub struct Merging {
     pub taken: std::collections::HashSet<(i64, String)>,
     /// The result clicked, while "Merge … into …?" is asked.
     pub pick: Option<RunnerManga>,
-    /// What else the question has to say: an earlier merged manga is reused, or replaced.
+    /// What else the question has to say: an earlier merged manga is reused, or replaced, or
+    /// the one merged into comes back to the Library; or why it can't be merged.
     pub note: Option<String>,
+    /// The result picked is a Source of another merged manga: no Merge to press.
+    pub refused: bool,
 }
 
 /// A question shown under the saved searches.

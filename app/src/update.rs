@@ -159,10 +159,12 @@ fn gained(store: &ProfileStore, before: &[(i64, HashSet<i64>)]) -> Vec<(i64, usi
 /// The manga to check: every Library manga that isn't finished and whose Source is installed
 /// (the others are skipped; the Library says how many). A merged manga isn't checked itself:
 /// its Sources are, the ones with "Check for new chapters" on, in the Library or not, each
-/// once, reported under the merged manga's title. `only`: just these manga (a merged manga's
-/// id stands for its Sources).
+/// once, reported under the merged manga's title; while it's out of the Library they aren't
+/// (the phone can leave them in its Library). `only`: just these manga (a merged manga's id
+/// stands for its Sources).
 fn targets(store: &ProfileStore, library_all: &[inkreel_core::LibraryEntry], installed: &HashSet<i64>, only: Option<&HashSet<i64>>) -> Vec<Target> {
     let sources = store.merged_update_sources().unwrap_or_default();
+    let of_merged = store.merged_sources().unwrap_or_default();
     // Sources of merged manga that aren't in the Library themselves.
     let outside: Vec<inkreel_core::LibraryEntry> = sources
         .iter()
@@ -175,6 +177,7 @@ fn targets(store: &ProfileStore, library_all: &[inkreel_core::LibraryEntry], ins
         let (shown, title, merged) = match sources.iter().find(|(id, ..)| *id == m.id) {
             Some((_, _, false)) => continue,
             Some((_, merged, true)) => (*merged, library_all.iter().find(|x| x.id == *merged).map_or(&m.title, |x| &x.title), Some(*merged)),
+            None if of_merged.contains(&m.id) => continue,
             None => (m.id, &m.title, None),
         };
         if only.is_none_or(|ids| ids.contains(&m.id) || ids.contains(&shown)) && checked(m) && installed.contains(&m.source) && seen.insert(m.id) {
@@ -475,6 +478,23 @@ mod tests {
         let mut report = Report { new_chapters: 1, manga_with_new: vec!["A".into()], failed: vec![] };
         report.merge(Report { new_chapters: 2, manga_with_new: vec!["A".into(), "Plain".into()], failed: vec![] });
         assert_eq!((report.new_chapters, report.manga_with_new), (3, vec!["A".to_owned(), "Plain".to_owned()]));
+    }
+
+    #[test]
+    fn a_merged_manga_out_of_the_library_isnt_checked() {
+        let (_dir, mut app, [plain, _a, _b, m]) = merged_library();
+        let s = app.session.as_mut().unwrap();
+        let installed: HashSet<i64> = [1, 2].into();
+        let ids = |s: &crate::app::Session| -> Vec<i64> { targets(&s.store, &s.library_all, &installed, None).into_iter().map(|t| t.manga_id).collect() };
+        // Taken out on the phone, its Sources left in the Library there.
+        s.store.set_favorite(m, false).unwrap();
+        s.reload_library();
+        assert_eq!(ids(s), [plain]);
+        // Taken out here.
+        s.store.set_in_library(m, true).unwrap();
+        s.store.set_in_library(m, false).unwrap();
+        s.reload_library();
+        assert_eq!(ids(s), [plain]);
     }
 
     #[test]

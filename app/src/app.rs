@@ -78,7 +78,7 @@ pub struct Session {
     /// Every manga whose Source is read from: `library_all`, plus the Sources of merged
     /// manga that aren't in the Library themselves. What needs an Extension.
     pub extension_users: Vec<LibraryEntry>,
-    /// Library manga that a merged manga in the Library stands for.
+    /// Manga that a merged manga stands for (its Sources; it may be out of the Library).
     pub merged_sources: std::collections::HashSet<i64>,
     /// What the Library search looks at, for each of `library`; made at the first search after a reload.
     pub library_text: std::cell::OnceCell<Vec<crate::library_search::SearchText>>,
@@ -1493,7 +1493,7 @@ fn repo_prompt(s: &Session) -> Element<'_, Message> {
 impl Session {
     pub fn reload_library(&mut self) {
         self.library_all = self.store.library_all().unwrap_or_default();
-        self.merged_sources = self.store.merged_sources_in_library().unwrap_or_default();
+        self.merged_sources = self.store.merged_sources().unwrap_or_default();
         self.extension_users = self.library_all.iter().cloned().chain(self.store.merged_sources_outside().unwrap_or_default()).collect();
         let show_sources = self.store.setting(inkreel_core::library::SHOW_MERGED_SOURCES_KEY).ok().flatten().as_deref() == Some("1");
         self.library = self.library_all.iter().filter(|m| show_sources || !self.merged_sources.contains(&m.id)).cloned().collect();

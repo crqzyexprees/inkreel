@@ -189,8 +189,12 @@ fn chapter_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChapterInfo> {
 pub(crate) const OWNERS: &str =
     "(SELECT ?1 UNION SELECT manga_id FROM merged WHERE merge_id = ?1 AND manga_source != 6969 AND manga_id IS NOT NULL)";
 
-/// The merged manga in the Library that manga `X` is a Source of, or NULL (`X` is replaced).
-pub(crate) const MERGED_OF: &str = "(SELECT r.merge_id FROM merged r JOIN manga mm ON mm.id = r.merge_id      WHERE r.manga_id = X AND r.manga_source != 6969 AND mm.favorite = 1 ORDER BY mm.date_added, mm.id LIMIT 1)";
+/// The merged manga that manga `X` is a Source of, in the Library or not (one in it first), or
+/// NULL (`X` is replaced): a merged manga is one manga either way.
+pub(crate) const MERGED_OF: &str = "(SELECT r.merge_id FROM merged r JOIN manga mm ON mm.id = r.merge_id      WHERE r.manga_id = X AND r.manga_source != 6969 ORDER BY mm.favorite DESC, mm.date_added, mm.id LIMIT 1)";
+
+/// [`MERGED_OF`], only a merged manga in the Library (the one Library Update checks `X` for).
+pub(crate) const MERGED_IN_LIBRARY_OF: &str = "(SELECT r.merge_id FROM merged r JOIN manga mm ON mm.id = r.merge_id      WHERE r.manga_id = X AND r.manga_source != 6969 AND mm.favorite = 1 ORDER BY mm.date_added, mm.id LIMIT 1)";
 
 const CHAPTER_SELECT: &str = "SELECT id, manga_id, url, name, scanlator, read, bookmark, last_page_read, \
      date_upload, chapter_number, source_order FROM chapter";
@@ -420,11 +424,12 @@ impl ProfileStore {
 
     /// Manga in the Library (favorites), newest first within the UI's chosen sort.
     /// The Library as it's shown: a merged manga stands for its Sources, which are left out
-    /// (unless the person asked to see them too, setting [`SHOW_MERGED_SOURCES_KEY`]).
+    /// (unless the person asked to see them too, setting [`SHOW_MERGED_SOURCES_KEY`]), also
+    /// when it's out of the Library itself.
     pub fn library(&self) -> Result<Vec<LibraryEntry>> {
         let mut all = self.library_all()?;
         if self.setting(SHOW_MERGED_SOURCES_KEY)?.as_deref() != Some("1") {
-            let hidden = self.merged_sources_in_library()?;
+            let hidden = self.merged_sources()?;
             all.retain(|m| !hidden.contains(&m.id));
         }
         Ok(all)
@@ -746,11 +751,11 @@ impl ProfileStore {
         Ok(out)
     }
 
-    /// Manga in the Library that a merged manga in the Library stands for.
-    pub fn merged_sources_in_library(&self) -> Result<std::collections::HashSet<i64>> {
+    /// The Sources of every merged manga (in the Library or not): it stands for them.
+    pub fn merged_sources(&self) -> Result<std::collections::HashSet<i64>> {
         let mut stmt = self.db.prepare(
             "SELECT r.manga_id FROM merged r JOIN manga mm ON mm.id = r.merge_id
-             WHERE r.manga_id IS NOT NULL AND r.manga_source != 6969 AND mm.favorite = 1",
+             WHERE r.manga_id IS NOT NULL AND r.manga_source != 6969",
         )?;
         let ids = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(ids)

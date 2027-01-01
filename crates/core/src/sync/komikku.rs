@@ -2061,6 +2061,35 @@ mod bridge_tests {
     }
 
     #[test]
+    fn a_merged_manga_taken_out_here_and_back_follows_on_the_phone() {
+        let (mut b, m) = merged_and_synced();
+        b.store.set_in_library(m, false).unwrap();
+        b.settle(6);
+        assert_eq!(merged_on_phone(&b), [("/manga/1".to_owned(), false, urls(&[1, 2, 3]))]);
+        assert!((1..=3).all(|n| !b.phone.is_favorite(42, &format!("/manga/{n}"))), "its Sources go with it there too");
+        b.store.set_in_library(m, true).unwrap();
+        b.settle(6);
+        assert_eq!(current_on_phone(&b), [("/manga/1".to_owned(), true, urls(&[1, 2, 3]))]);
+        assert!((1..=3).all(|n| b.phone.is_favorite(42, &format!("/manga/{n}"))));
+        assert_eq!(merged_here(&b.store), (true, urls(&[1, 2, 3]), crate::Duplicates::ByPriority));
+    }
+
+    #[test]
+    fn a_merged_manga_taken_out_on_the_phone_is_out_here_whole() {
+        let (mut b, m) = merged_and_synced();
+        // Komikku leaves its Sources in its Library.
+        b.phone.set_favorite(6969, "/manga/1", false);
+        b.settle(6);
+        assert!(!b.store.manga(m).unwrap().unwrap().favorite);
+        assert!(b.store.library().unwrap().is_empty(), "its Sources don't show on their own");
+        assert_eq!(b.store.merge_sources(m).unwrap().len(), 3);
+        // Back in the phone's Library: back here.
+        b.phone.set_favorite(6969, "/manga/1", true);
+        b.settle(6);
+        assert_eq!(b.store.library().unwrap().iter().map(|e| e.id).collect::<Vec<_>>(), [m]);
+    }
+
+    #[test]
     fn migrating_a_source_here_follows_on_the_phone() {
         let (mut b, m) = merged_and_synced();
         let old = b.store.find_manga(42, "/manga/2").unwrap().unwrap();

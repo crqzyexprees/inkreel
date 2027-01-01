@@ -24,6 +24,16 @@ pub struct UpdateFailure {
     pub merged: Option<i64>,
 }
 
+/// Whether Library Update checks manga `m`: in the Library and no merged manga's Source (a
+/// merged manga out of the Library still stands for it), or a Source of one in the Library.
+fn checked_sql() -> String {
+    format!(
+        "((m.favorite = 1 AND {any} IS NULL) OR {in_library} IS NOT NULL)",
+        any = crate::library::MERGED_OF.replace('X', "m.id"),
+        in_library = crate::library::MERGED_IN_LIBRARY_OF.replace('X', "m.id")
+    )
+}
+
 impl ProfileStore {
     /// One more failed Library Update for this manga: keeps when it started failing, counts
     /// this one, and keeps only the latest reason.
@@ -46,11 +56,12 @@ impl ProfileStore {
     /// finished (Completed / Cancelled). Returns how many were forgotten.
     pub fn forget_unchecked_update_failures(&self) -> Result<usize> {
         Ok(self.db.execute(
-            // A merged manga's Sources are checked whether or not they're in the Library.
+            // A merged manga's Sources are checked whether or not they're in the Library, while
+            // it's in it.
             &format!(
                 "DELETE FROM update_failure WHERE manga_id NOT IN
-                   (SELECT m.id FROM manga m WHERE (m.favorite = 1 OR {merged} IS NOT NULL) AND m.status NOT IN (?1, ?2))",
-                merged = crate::library::MERGED_OF.replace('X', "m.id")
+                   (SELECT m.id FROM manga m WHERE {checked} AND m.status NOT IN (?1, ?2))",
+                checked = checked_sql()
             ),
             params![FINISHED_STATUSES[0], FINISHED_STATUSES[1]],
         )?)
@@ -64,9 +75,10 @@ impl ProfileStore {
                 "SELECT f.manga_id, COALESCE(me.title, mm.title, e.title, m.title) AS shown, m.source, f.since, f.count, f.reason, mm.id
                  FROM update_failure f JOIN manga m ON m.id = f.manga_id LEFT JOIN manga_edit e ON e.manga_id = m.id
                  LEFT JOIN manga mm ON mm.id = {merged} LEFT JOIN manga_edit me ON me.manga_id = mm.id
-                 WHERE (m.favorite = 1 OR mm.id IS NOT NULL) AND m.status NOT IN (?1, ?2)
+                 WHERE {checked} AND m.status NOT IN (?1, ?2)
                  ORDER BY shown COLLATE NOCASE",
-                merged = crate::library::MERGED_OF.replace('X', "m.id")
+                merged = crate::library::MERGED_IN_LIBRARY_OF.replace('X', "m.id"),
+                checked = checked_sql()
             ),
         )?;
         let rows = stmt.query_map(params![FINISHED_STATUSES[0], FINISHED_STATUSES[1]], |r| {

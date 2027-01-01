@@ -95,7 +95,7 @@ impl App {
             let mut taken: std::collections::HashSet<(i64, String)> = [(state.entry.source, state.entry.url.clone())].into();
             taken.extend(state.merge.iter().flat_map(|p| &p.sources).map(|x| (x.source, x.url.clone())));
             let query = state.entry.source_title.clone();
-            return self.search_all_for(query, Some(Merging { into, taken, pick: None, note: None }));
+            return self.search_all_for(query, Some(Merging { into, taken, pick: None, note: None, refused: false }));
         }
         let merged = state.entry.id;
         let Some(panel) = &mut state.merge else { return Task::none() };
@@ -190,11 +190,27 @@ impl App {
         match msg {
             Msg::Picked(m) => {
                 if !merging.taken.contains(&(m.source_id, m.url.clone())) {
+                    let picked = m.title.clone();
+                    let (source, url) = (m.source_id, m.url.clone());
                     merging.pick = Some(m);
                     let title = state.global_back.as_ref().map(|b| b.title.clone()).unwrap_or_default();
                     let earlier = s.store.earlier_merge(into).ok().flatten();
+                    // Already a Source of another merged manga: said now, not after the yes.
+                    let elsewhere = s
+                        .store
+                        .find_manga(source, &url)
+                        .ok()
+                        .flatten()
+                        .and_then(|id| s.store.merged_elsewhere(into, id).ok().flatten())
+                        .and_then(|id| s.store.manga(id).ok().flatten());
                     let merging = state.global_back.as_mut().and_then(|b| b.merging.as_mut()).expect("checked above");
+                    merging.refused = elsewhere.is_some();
+                    if let Some(other) = elsewhere {
+                        merging.note = Some(format!("{picked} is already part of {}: remove it there first.", other.title));
+                        return Task::none();
+                    }
                     merging.note = earlier.map(|e| match e {
+                        inkreel_core::Earlier::Back => format!("{title} is out of the Library: it comes back to it, with its Sources and this one."),
                         inkreel_core::Earlier::Reused => format!("{title} already has a merged manga in the Library: both are added to it."),
                         inkreel_core::Earlier::Replaced(n) => format!(
                             "An earlier merged manga of {title}, taken out of the Library, is replaced by this one: its {}, edits and categories go.",
@@ -206,8 +222,12 @@ impl App {
             Msg::Cancel => {
                 merging.pick = None;
                 merging.note = None;
+                merging.refused = false;
             }
             Msg::MergeConfirmed => {
+                if merging.refused {
+                    return Task::none();
+                }
                 let Some(m) = merging.pick.take() else { return Task::none() };
                 // Keep the result as a manga, as opening it would.
                 let saved = s.store.upsert_manga(&inkreel_core::library::MangaDetails {
@@ -276,7 +296,7 @@ pub fn picking<'a>(back: Option<&'a crate::screens::browse::GlobalBack>, s: &'a 
                     .push(merging.note.as_ref().map(|note| ui::muted(note.as_str()).size(13)))
                     .spacing(4)
                     .width(Length::Fill),
-                button(ui::text("Merge").size(14)).on_press(Message::Merge(Msg::MergeConfirmed)).style(ui::primary),
+                button(ui::text("Merge").size(14)).on_press_maybe((!merging.refused).then_some(Message::Merge(Msg::MergeConfirmed))).style(ui::primary),
                 button(ui::text("Cancel").size(14)).on_press(Message::Merge(Msg::Cancel)).style(ui::secondary),
             ]
             .spacing(8)
@@ -433,11 +453,11 @@ mod tests {
         assert!(page(&app).merge.is_none());
         let _ = app.update_manga(manga::Msg::Back);
         assert_eq!(page(&app).entry.id, m);
-        // Out of the Library, its Sources open as themselves.
+        // Out of the Library, its Sources still open it.
         let _ = app.update_manga(manga::Msg::ToggleLibrary);
         let _ = app.update_manga(manga::Msg::Back);
         let _ = app.open_manga(b, None);
-        assert_eq!(page(&app).entry.id, b);
+        assert_eq!(page(&app).entry.id, m);
     }
 
     #[test]
@@ -601,9 +621,12 @@ mod tests {
         let _ = app.open_manga(c, None);
         let _ = app.update_merge(Msg::Add);
         let _ = app.update_merge(Msg::Picked(found(2, "A on two")));
+        // Said with the question, with no Merge to press.
+        assert!(merging(&app).refused);
+        assert_eq!(merging(&app).note.as_deref(), Some("A on two is already part of A: remove it there first."));
         let _ = app.update_merge(Msg::MergeConfirmed);
         assert!(matches!(app.screen, Screen::Browse(_)));
-        assert_eq!(app.toast.as_ref().map(|t| t.text.as_str()), Some("Already part of A"));
+        assert_eq!(app.session.as_ref().unwrap().store.merged_for(c).unwrap(), None, "nothing merged");
     }
 
     #[test]
@@ -724,5 +747,60 @@ mod tests {
             merging(&app).note.as_deref(),
             Some("An earlier merged manga of A, taken out of the Library, is replaced by this one: its 2 Sources, edits and categories go.")
         );
+    }
+
+    #[test]
+    fn the_question_refuses_a_result_that_is_part_of_another_merged_manga() {
+        let (_dir, mut app) = App::for_test();
+        let _ = picking_for_a(&mut app);
+        let _ = app.update_merge(Msg::Picked(found(2, "A on two")));
+        let _ = app.update_merge(Msg::MergeConfirmed);
+        let m = page(&app).entry.id;
+        // D merged with E elsewhere.
+        let s = app.session.as_mut().unwrap();
+        let (d, e) = (
+            s.store.upsert_manga(&inkreel_core::library::MangaDetails { source: 3, url: "/D".into(), title: "D".into(), ..Default::default() }).unwrap(),
+            s.store.upsert_manga(&inkreel_core::library::MangaDetails { source: 4, url: "/E".into(), title: "E".into(), ..Default::default() }).unwrap(),
+        );
+        s.store.merge_manga(d, e).unwrap();
+        let _ = app.update_merge(Msg::Add);
+        let _ = app.update_merge(Msg::Picked(found(4, "E")));
+        assert!(merging(&app).refused);
+        assert_eq!(merging(&app).note.as_deref(), Some("E is already part of D: remove it there first."));
+        let _ = app.update_merge(Msg::MergeConfirmed);
+        assert_eq!(app.session.as_ref().unwrap().store.merge_sources(m).unwrap().len(), 2, "nothing merged");
+        assert!(matches!(app.screen, Screen::Browse(_)), "still picking");
+        // Another result can be.
+        let _ = app.update_merge(Msg::Cancel);
+        let _ = app.update_merge(Msg::Picked(found(5, "A on five")));
+        assert!(!merging(&app).refused);
+    }
+
+    #[test]
+    fn a_merged_manga_out_of_the_library_is_reached_through_its_sources() {
+        let (_dir, mut app) = App::for_test();
+        let a = picking_for_a(&mut app);
+        let _ = app.update_merge(Msg::Picked(found(2, "A on two")));
+        let _ = app.update_merge(Msg::MergeConfirmed);
+        let m = page(&app).entry.id;
+        // Out of the Library, with its Sources.
+        let _ = app.update_manga(manga::Msg::ToggleLibrary);
+        let s = app.session.as_ref().unwrap();
+        assert!(s.library.is_empty() && s.library_all.is_empty());
+        // A Source opens it (as from History or Browse), and the question says it comes back.
+        let _ = app.update_manga(manga::Msg::Back);
+        let _ = app.open_manga(a, None);
+        assert_eq!(page(&app).entry.id, m);
+        let _ = app.update_merge(Msg::Add);
+        let _ = app.update_merge(Msg::Picked(found(3, "A on three")));
+        assert_eq!(merging(&app).note.as_deref(), Some("A is out of the Library: it comes back to it, with its Sources and this one."));
+        let _ = app.update_merge(Msg::Cancel);
+        let _ = app.update_browse(crate::screens::browse::Msg::CloseGlobal);
+        // In Library puts it back whole.
+        let _ = app.open_manga(a, None);
+        let _ = app.update_manga(manga::Msg::ToggleLibrary);
+        let s = app.session.as_ref().unwrap();
+        assert_eq!(s.library.iter().map(|e| e.id).collect::<Vec<_>>(), [m]);
+        assert_eq!(s.library_all.len(), 3);
     }
 }

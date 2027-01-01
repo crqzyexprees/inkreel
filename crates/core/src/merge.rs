@@ -121,9 +121,11 @@ impl Merged {
     }
 }
 
-/// A merged manga already at the address a new merge would use.
+/// A merged manga already at the address a new merge would use, or the one merged into.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Earlier {
+    /// The one merged into is out of the Library: it comes back to it, Sources and all.
+    Back,
     /// In the Library: the merge goes into it.
     Reused,
     /// Out of the Library: it's deleted and made afresh; how many Sources go with it.
@@ -161,26 +163,41 @@ impl ProfileStore {
         Ok(self.db.query_row("SELECT source FROM manga WHERE id = ?1", [manga_id], |r| r.get::<_, i64>(0)).optional()? == Some(MERGED_SOURCE))
     }
 
-    /// The merged manga in the Library that this manga is a Source of (the oldest, should the
-    /// phone have put it in two).
+    /// The merged manga that this manga is a Source of, in the Library or not: it's one manga
+    /// either way. Should the phone have put it in two, one in the Library, then the oldest.
     pub fn merged_for(&self, manga_id: i64) -> Result<Option<i64>> {
         Ok(self
             .db
             .query_row(
                 "SELECT r.merge_id FROM merged r JOIN manga mm ON mm.id = r.merge_id
-                 WHERE r.manga_id = ?1 AND r.manga_source != ?2 AND mm.favorite = 1
-                 ORDER BY mm.date_added, mm.id LIMIT 1",
+                 WHERE r.manga_id = ?1 AND r.manga_source != ?2
+                 ORDER BY mm.favorite DESC, mm.date_added, mm.id LIMIT 1",
                 params![manga_id, MERGED_SOURCE],
                 |r| r.get(0),
             )
             .optional()?)
     }
 
-    /// What merging from this (plain) manga would meet: a merged manga made from it before.
+    /// The merged manga `other` is a Source of, when merging it with `into` can't take it from
+    /// there (it can from an earlier merged manga at `into`'s address, which the merge replaces).
+    pub fn merged_elsewhere(&self, into: i64, other: i64) -> Result<Option<i64>> {
+        let into = self.merged_for(into)?.unwrap_or(into);
+        let a = self.merge_row(into)?;
+        let Some(elsewhere) = self.merged_for(other)?.filter(|&m| m != a.id) else { return Ok(None) };
+        if a.source != MERGED_SOURCE && self.find_manga(MERGED_SOURCE, &a.url)? == Some(elsewhere) {
+            return Ok(None);
+        }
+        Ok(Some(elsewhere))
+    }
+
+    /// What merging from this manga would meet: the merged manga it is (or is a Source of)
+    /// out of the Library, or a merged manga made from it before.
     pub fn earlier_merge(&self, into: i64) -> Result<Option<Earlier>> {
         let a = self.merge_row(into)?;
-        if a.source == MERGED_SOURCE || self.merged_for(into)?.is_some() {
-            return Ok(None);
+        let merged = if a.source == MERGED_SOURCE { Some(a.id) } else { self.merged_for(into)? };
+        if let Some(m) = merged {
+            let back = !self.merge_row(m)?.favorite && !self.merge_sources(m)?.is_empty();
+            return Ok(back.then_some(Earlier::Back));
         }
         let old: Option<(i64, bool)> = self
             .db
@@ -221,15 +238,17 @@ impl ProfileStore {
         if a.source == 0 || b.source == 0 {
             return Err(Error::Merge("Local Library items can't be merged".into()));
         }
-        if let Some(elsewhere) = self.merged_for(b.id)?
-            && elsewhere != a.id
-            && !(a.source != MERGED_SOURCE && self.find_manga(MERGED_SOURCE, &a.url)? == Some(elsewhere))
-        {
+        if let Some(elsewhere) = self.merged_elsewhere(a.id, b.id)? {
             return Err(Error::Merge(format!("Already part of {}", self.shown_title(elsewhere))));
         }
 
         let (merged, outcome) = if a.source == MERGED_SOURCE {
             if self.reference(a.id, b.source, &b.url)?.is_some() {
+                // Out of the Library, it comes back to it all the same.
+                if !a.favorite {
+                    self.put_in_library(a.id, true)?;
+                    tx.commit()?;
+                }
                 return Ok(Merged::Already(a.id));
             }
             (a.id, Merged::Added(a.id))
@@ -272,6 +291,10 @@ impl ProfileStore {
         };
         self.add_reference(merged, &b, false)?;
         self.own_reference(merged)?;
+        // One out of the Library comes back to it with its Sources.
+        if a.source == MERGED_SOURCE && !a.favorite {
+            self.put_in_library(merged, true)?;
+        }
         if matches!(outcome, Merged::New(_)) {
             self.db.execute(
                 "UPDATE merged SET chapter_sort_mode = ?1 WHERE merge_id = ?2 AND manga_source = ?3",
@@ -291,6 +314,26 @@ impl ProfileStore {
         }
         tx.commit()?;
         Ok(outcome)
+    }
+
+    /// In the Library or out of it. A merged manga goes and comes back with its Sources: it's
+    /// one manga, in the Library or not (its Sources open it, History shows it, Library Update
+    /// checks them only while it's in the Library).
+    pub fn set_in_library(&self, manga_id: i64, on: bool) -> Result<()> {
+        let tx = self.write_tx()?;
+        self.put_in_library(manga_id, on)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// [`Self::set_in_library`], in the caller's transaction.
+    fn put_in_library(&self, manga_id: i64, on: bool) -> Result<()> {
+        if self.is_merged(manga_id)? {
+            for id in self.merge_sources(manga_id)?.into_iter().filter_map(|s| s.manga_id) {
+                self.set_favorite(id, on)?;
+            }
+        }
+        self.set_favorite(manga_id, on)
     }
 
     fn reference(&self, merged: i64, source: i64, url: &str) -> Result<Option<i64>> {
@@ -502,8 +545,9 @@ impl ProfileStore {
     }
 
     /// Undo a merge: the merged manga goes, with the edits and categories it was given; its
-    /// Sources show in the Library again. If none of them is in the Library, the Info Source
-    /// is put in it, in the merged manga's categories, so the manga doesn't vanish.
+    /// Sources show in the Library again. If the merged manga was in the Library and none of
+    /// them is, the Info Source is put in it, in the merged manga's categories, so the manga
+    /// doesn't vanish.
     pub fn unmerge(&self, merged: i64) -> Result<()> {
         if !self.is_merged(merged)? {
             return Ok(());
@@ -523,11 +567,14 @@ impl ProfileStore {
             let Some(id) = s.manga_id else { return Ok(false) };
             Ok(self.db.query_row("SELECT favorite FROM manga WHERE id = ?1", [id], |r| r.get(0)).optional()?.unwrap_or(false))
         };
+        // (Sync applies the merged manga's Library state first: one taken out of it elsewhere
+        // before it was unmerged is out of it here too.)
+        let was_in: bool = self.db.query_row("SELECT favorite FROM manga WHERE id = ?1", [merged], |r| r.get(0)).optional()?.unwrap_or(false);
         let mut any_in = false;
         for s in sources {
             any_in |= in_library(s)?;
         }
-        if !any_in && let Some(keep) = sources.iter().filter(|s| s.manga_id.is_some()).max_by_key(|s| s.info).and_then(|s| s.manga_id) {
+        if was_in && !any_in && let Some(keep) = sources.iter().filter(|s| s.manga_id.is_some()).max_by_key(|s| s.info).and_then(|s| s.manga_id) {
             self.set_favorite(keep, true)?;
             self.db.execute(
                 "INSERT OR IGNORE INTO manga_category (manga_id, category_id) SELECT ?1, category_id FROM manga_category WHERE manga_id = ?2",
@@ -789,8 +836,15 @@ mod tests {
         // In the Library: merging A again puts it back into that one.
         assert_eq!(store.merge_manga(a, c).unwrap(), Merged::Added(m));
         assert_eq!(titles(&store, m), ["B", "A", "C"]);
-        // Out of the Library: it's dropped and a fresh one made.
-        store.set_favorite(m, false).unwrap();
+        // Out of the Library with A in it: it's still A's merged manga, and comes back.
+        store.set_in_library(m, false).unwrap();
+        assert_eq!(store.merge_manga(a, c).unwrap(), Merged::Already(m));
+        assert!(store.manga(m).unwrap().unwrap().favorite && store.manga(b).unwrap().unwrap().favorite);
+        // Out of the Library with A taken out of it: it's dropped and a fresh one made.
+        let a_ref = store.merge_sources(m).unwrap().into_iter().find(|s| s.manga_id == Some(a)).unwrap().ref_id;
+        assert!(store.remove_merge_source(a_ref).unwrap());
+        store.set_in_library(m, false).unwrap();
+        assert_eq!(store.earlier_merge(a).unwrap(), Some(Earlier::Replaced(2)));
         let Merged::New(m2) = store.merge_manga(a, c).unwrap() else { panic!("a fresh one") };
         assert_eq!(titles(&store, m2), ["A", "C"], "B went with the old one");
         assert!(store.manga(m2).unwrap().unwrap().favorite);
@@ -906,12 +960,12 @@ mod tests {
     }
 
     #[test]
-    fn merged_for_only_counts_merged_manga_in_the_library_and_picks_the_oldest() {
+    fn merged_for_prefers_one_in_the_library_then_the_oldest() {
         let (_dir, store) = store();
         let (a, b, c) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true), manga(&store, 3, "C", true));
         let m = store.merge_manga(a, b).unwrap().id();
         store.set_favorite(m, false).unwrap();
-        assert_eq!(store.merged_for(b).unwrap(), None, "out of the Library, its Sources are plain manga again");
+        assert_eq!(store.merged_for(b).unwrap(), Some(m), "out of the Library, it's still what its Sources stand for");
         store.set_favorite(m, true).unwrap();
         // As the phone could send it: B in a second merged manga too.
         let m2 = store.merge_manga(c, manga(&store, 4, "D", true)).unwrap().id();
@@ -925,10 +979,93 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.merged_for(b).unwrap(), Some(m));
+        store.set_favorite(m, false).unwrap();
+        assert_eq!(store.merged_for(b).unwrap(), Some(m2), "the one in the Library");
+        store.set_favorite(m, true).unwrap();
         // A reference whose manga is gone is still listed, without one.
         store.db.execute("DELETE FROM manga WHERE id = ?1", [a]).unwrap();
         let s = store.merge_sources(m).unwrap();
         assert_eq!((s[0].manga_id, s[0].source, s[0].url.as_str(), s[0].title.as_str()), (None, 1, "/1/A", ""));
+    }
+
+    // ---- out of the Library: still one manga ----------------------------------------------
+
+    #[test]
+    fn a_merged_manga_out_of_the_library_is_one_manga_still() {
+        let (_dir, store) = store();
+        let (a, b) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true));
+        let m = store.merge_manga(a, b).unwrap().id();
+        store.set_manga_edit(m, &MangaEdit { title: Some("Mine".into()), ..Default::default() }).unwrap();
+        store.set_in_library(m, false).unwrap();
+        let fav = |id| store.manga(id).unwrap().unwrap().favorite;
+        assert!(!fav(m) && !fav(a) && !fav(b), "its Sources go with it");
+        assert!(store.library().unwrap().is_empty());
+        assert_eq!((store.merged_for(a).unwrap(), store.merged_for(b).unwrap()), (Some(m), Some(m)), "its Sources still stand for it");
+        store.set_in_library(m, true).unwrap();
+        assert!(fav(m) && fav(a) && fav(b), "and come back with it");
+        assert_eq!(store.library().unwrap().iter().map(|e| e.id).collect::<Vec<_>>(), [m]);
+        assert_eq!(store.manga_edit(m).unwrap().title.as_deref(), Some("Mine"));
+        assert_eq!(store.merge_sources(m).unwrap().len(), 2);
+        // Out of the Library on the phone only (Komikku leaves its Sources in it): they don't
+        // show on their own here.
+        store.set_favorite(m, false).unwrap();
+        assert!(store.library().unwrap().is_empty());
+        assert_eq!(store.merged_sources().unwrap(), [a, b].into());
+        // A plain manga is only itself.
+        let c = manga(&store, 3, "C", true);
+        store.set_in_library(c, false).unwrap();
+        assert!(!fav(c) && fav(a));
+    }
+
+    #[test]
+    fn merging_with_a_source_of_a_merged_manga_out_of_the_library_brings_it_back() {
+        let (_dir, store) = store();
+        let (a, b, c) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true), manga(&store, 3, "C", false));
+        let m = store.merge_manga(a, b).unwrap().id();
+        store.set_in_library(m, false).unwrap();
+        assert_eq!(store.earlier_merge(b).unwrap(), Some(Earlier::Back));
+        assert_eq!(store.earlier_merge(m).unwrap(), Some(Earlier::Back));
+        assert_eq!(store.merge_manga(b, c).unwrap(), Merged::Added(m));
+        let fav = |id| store.manga(id).unwrap().unwrap().favorite;
+        assert!(fav(m) && fav(a) && fav(b) && fav(c));
+        assert_eq!(store.merge_sources(m).unwrap().len(), 3);
+        assert_eq!(store.earlier_merge(b).unwrap(), None);
+    }
+
+    #[test]
+    fn unmerging_a_merged_manga_out_of_the_library_leaves_its_sources_out() {
+        let (_dir, store) = store();
+        let (a, b) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true));
+        let m = store.merge_manga(a, b).unwrap().id();
+        store.set_in_library(m, false).unwrap();
+        store.unmerge(m).unwrap();
+        assert!(store.library().unwrap().is_empty(), "nothing was in the Library to vanish");
+        assert_eq!(store.merged_for(a).unwrap(), None);
+    }
+
+    #[test]
+    fn history_and_failures_of_a_merged_manga_out_of_the_library() {
+        let (_dir, store) = store();
+        let (a, b) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true));
+        store.sync_chapters(a, &[crate::library::SourceChapter { url: "/a/1".into(), name: "1".into(), chapter_number: 1.0, ..Default::default() }]).unwrap();
+        let m = store.merge_manga(a, b).unwrap().id();
+        let ch = store.chapters(a).unwrap()[0].id;
+        store.record_progress(ch, 3, false, 1000).unwrap();
+        store.record_update_failure(b, "HTTP error 404").unwrap();
+        store.set_in_library(m, false).unwrap();
+        // History shows the merged manga, not its Source, so it opens it.
+        assert_eq!(store.recent(10).unwrap().into_iter().map(|(e, _)| e.id).collect::<Vec<_>>(), [m]);
+        assert_eq!(store.history(10).unwrap().into_iter().map(|h| h.manga_id).collect::<Vec<_>>(), [m]);
+        assert_eq!(store.reading_time_by_manga().unwrap().into_iter().map(|r| r.0).collect::<Vec<_>>(), [m]);
+        // Not checked any more: no failures for it.
+        store.record_update_failure(b, "HTTP error 404").unwrap();
+        assert!(store.update_failures().unwrap().is_empty());
+        // Its Sources left in the Library (by the phone): still not checked for it.
+        store.set_favorite(a, true).unwrap();
+        store.record_update_failure(a, "HTTP error 404").unwrap();
+        assert!(store.update_failures().unwrap().is_empty());
+        store.forget_unchecked_update_failures().unwrap();
+        assert!(store.update_failures().unwrap().is_empty());
     }
 
     // ---- one chapter list -------------------------------------------------------------------
@@ -1053,9 +1190,9 @@ mod tests {
         store.set_setting(crate::library::SHOW_MERGED_SOURCES_KEY, "1").unwrap();
         assert_eq!(store.library().unwrap().len(), 4);
         store.set_setting(crate::library::SHOW_MERGED_SOURCES_KEY, "0").unwrap();
-        // Out of the Library, its Sources are plain manga again.
+        // Out of the Library (the phone left its Sources in it there): it still stands for them.
         store.set_favorite(m, false).unwrap();
-        assert_eq!(ids(store.library().unwrap()), [a, b, other]);
+        assert_eq!(ids(store.library().unwrap()), [other]);
     }
 
     #[test]

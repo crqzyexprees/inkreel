@@ -31,7 +31,7 @@ pub struct State {
 impl State {
     pub fn load(store: &ProfileStore) -> Self {
         // A merged manga counts once: its Sources are left out even when the Library shows them.
-        let hidden = store.merged_sources_in_library().unwrap_or_default();
+        let hidden = store.merged_sources().unwrap_or_default();
         let mut lib = store.library().unwrap_or_default();
         lib.retain(|m| !hidden.contains(&m.id));
         let per: Vec<(String, i64)> =
