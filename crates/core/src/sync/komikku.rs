@@ -810,8 +810,17 @@ pub(crate) fn file_edits_with(file: &tachibk::Backup, merged: &State, offset: i6
             // Sent as this very entry, and the phone has what it kept of it: it would again, while
             // none of the manga it couldn't keep has reached it since. And not before the phone
             // has shown what it kept of it (changes made there meanwhile are read against that).
+            // Changed since on the phone (and so here), it's still what it would keep of ours:
+            // ours less the Sources it couldn't keep of that issue.
             let reached = ours.sources.iter().any(|s| !theirs.sources.iter().any(|t| t.0 == s.0 && t.1 == s.1) && in_phone_file.contains(&(s.0, s.1.as_str())));
-            let kept_as_sent = !reached && last.is_some_and(|i| i.sent == ours && i.kept.as_ref() == Some(&theirs));
+            let would_keep = |i: &Issue| {
+                let kept = i.kept.as_ref()?;
+                let same = |x: &(i64, String, bool, bool), y: &(i64, String, bool, bool)| x.0 == y.0 && x.1 == y.1;
+                let dropped = |s: &(i64, String, bool, bool)| i.sent.sources.iter().any(|x| same(x, s)) && !kept.sources.iter().any(|k| same(k, s));
+                Some(MergePic { sources: ours.sources.iter().filter(|s| !dropped(s)).cloned().collect(), ..ours.clone() }.settled())
+            };
+            let kept_as_sent =
+                !reached && last.is_some_and(|i| (i.sent == ours && i.kept.as_ref() == Some(&theirs)) || would_keep(i).as_ref() == Some(&theirs));
             if kept_as_sent || last.is_some_and(|i| i.kept.is_none()) {
                 // (Falls through: its Library state and categories are still kept in step.)
             } else {
@@ -2494,6 +2503,7 @@ mod bridge_tests {
         b.settle(8);
         assert_eq!(merged_here(&b.store).2, crate::Duplicates::All);
         assert_eq!(sources_here(&b.store).into_iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(), [("/manga/1".to_owned(), false), ("/manga/2".to_owned(), true)]);
+        assert_eq!(current_on_phone(&b)[0].0, current[0].0, "no new issue for it");
     }
 
     // ---- Found by the deep scan ----
@@ -2615,6 +2625,67 @@ mod bridge_tests {
         set_mode_on_phone(&mut b, &current, 2);
         b.client_settle(10);
         assert_eq!((merged_here(&b.store).1, merged_here(&b.store).2), (urls(&[1, 2]), crate::Duplicates::MostChapters));
+    }
+
+    // ---- Found on the real phone, second run ----
+
+    /// Manga 4 added here to the merged manga `m` (1, 2, 3), out of the Library: the phone
+    /// can't keep it. Synced until quiet; the address of the phone's entry.
+    fn with_one_the_phone_cant_keep(b: &mut Bench, m: i64, by_server: bool) -> String {
+        let extra = add_here(&b.store, 4, 2);
+        b.store.merge_manga(m, extra).unwrap();
+        b.store.set_favorite(extra, false).unwrap();
+        sync_quiet(b, by_server);
+        assert_eq!(current_on_phone(b).into_iter().map(|e| e.2).collect::<Vec<_>>(), [urls(&[1, 2, 3])]);
+        current_on_phone(b)[0].0.clone()
+    }
+
+    fn sync_quiet(b: &mut Bench, by_server: bool) {
+        if by_server {
+            b.client_settle(12);
+        } else {
+            rounds(b, 4);
+            b.settle(8);
+        }
+    }
+
+    #[test]
+    fn a_mode_changed_on_the_phone_beside_a_source_it_cant_keep_sends_no_new_issue() {
+        for by_server in [false, true] {
+            let (mut b, m) = if by_server { merged_and_synced_by_server() } else { merged_and_synced() };
+            let at = with_one_the_phone_cant_keep(&mut b, m, by_server);
+            set_mode_on_phone(&mut b, &at, 2);
+            sync_quiet(&mut b, by_server);
+            assert_eq!((merged_here(&b.store).1, merged_here(&b.store).2), (urls(&[1, 2, 3, 4]), crate::Duplicates::MostChapters), "by server: {by_server}");
+            assert_eq!(current_on_phone(&b)[0].0, at, "no new issue for it (by server: {by_server})");
+            assert_eq!(mode_on_phone(&mut b, &at), 2);
+        }
+    }
+
+    #[test]
+    fn a_source_removed_on_the_phone_beside_one_it_cant_keep_sends_no_new_issue() {
+        for by_server in [false, true] {
+            let (mut b, m) = if by_server { merged_and_synced_by_server() } else { merged_and_synced() };
+            let at = with_one_the_phone_cant_keep(&mut b, m, by_server);
+            phone_entry(&mut b, &at).merged_manga_references.retain(|r| r.manga_url != "/manga/2");
+            sync_quiet(&mut b, by_server);
+            assert_eq!(merged_here(&b.store).1, urls(&[1, 3, 4]), "by server: {by_server}");
+            assert_eq!(current_on_phone(&b), [(at, true, urls(&[1, 3]))], "no new issue for it (by server: {by_server})");
+        }
+    }
+
+    #[test]
+    fn a_mode_changed_here_beside_a_source_the_phone_cant_keep_reaches_it() {
+        for by_server in [false, true] {
+            let (mut b, m) = if by_server { merged_and_synced_by_server() } else { merged_and_synced() };
+            let at = with_one_the_phone_cant_keep(&mut b, m, by_server);
+            b.store.set_duplicates(m, crate::Duplicates::MostChapters).unwrap();
+            sync_quiet(&mut b, by_server);
+            let now = current_on_phone(&b);
+            assert_ne!(now[0].0, at, "a new issue carries it (by server: {by_server})");
+            assert_eq!((now[0].2.clone(), mode_on_phone(&mut b, &now[0].0.clone())), (urls(&[1, 2, 3]), 2));
+            assert_eq!(merged_here(&b.store).1, urls(&[1, 2, 3, 4]));
+        }
     }
 
     #[test]

@@ -262,8 +262,9 @@ merged manga entries there), and no newer issue is sent before it. On the phone'
 Komikku only uploads and restores at the next, so a file still holding a Source it can't have
 kept waits for one more. An Info Source the phone couldn't keep stays as it is here when the
 mode is changed there. A Source it couldn't keep isn't read as a removal, and the
-issue isn't sent again while nothing changes on either side, or until that manga reaches the
-phone. The phone's order is its own: a Source it adds goes where it put it, and a Source it
+issue isn't sent again while the phone has what it would keep of this Profile's (this Profile's
+less the Sources it couldn't keep of that issue: a change made there, a mode or a Source
+removed, sends no new issue), or until that manga reaches the phone. The phone's order is its own: a Source it adds goes where it put it, and a Source it
 moves only because it added or removed one before it doesn't bring back one removed here. A new
 issue carries this Profile's categories and Edit info (none: none), the rest of the phone's
 copy as it was. A merged manga made again on the phone after it was unmerged here (out of the
