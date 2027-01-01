@@ -201,7 +201,14 @@ impl StandInPhone {
                     let date_added = if !d.is_favorite() { rm.date_added } else { d.date_added };
                     if rm.version > d.version {
                         let (chapters, history, categories) = (std::mem::take(&mut d.chapters), std::mem::take(&mut d.history), d.categories.clone());
-                        *d = BackupManga { chapters, history, categories, ..rm.clone() };
+                        // A merged manga's references are only ever added to (`MangaRestorer`).
+                        let mut refs = std::mem::take(&mut d.merged_manga_references);
+                        for r in &rm.merged_manga_references {
+                            if !refs.iter().any(|x| x.merge_url == r.merge_url && x.manga_url == r.manga_url) {
+                                refs.push(r.clone());
+                            }
+                        }
+                        *d = BackupManga { chapters, history, categories, merged_manga_references: refs, ..rm.clone() };
                     }
                     d.favorite = Some(true);
                     d.date_added = date_added;
@@ -251,6 +258,11 @@ impl StandInPhone {
                     None => d.history.push(h.clone()),
                 }
             }
+        }
+        // A reference whose manga the phone doesn't have is skipped (`MangaRestorer`).
+        let have: HashSet<(i64, String)> = self.db.manga.iter().map(key).collect();
+        for m in self.db.manga.iter_mut().filter(|m| m.source_id() == 6969) {
+            m.merged_manga_references.retain(|r| r.manga_source_id == 6969 || have.contains(&(r.manga_source_id, r.manga_url.clone())));
         }
     }
 
