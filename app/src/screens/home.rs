@@ -47,9 +47,11 @@ impl State {
             })
             .take(12)
             .collect();
+        // A merged manga counts once, also when its Sources are shown in the Library.
+        let sources = store.merged_sources().unwrap_or_default();
         let mut fresh: Vec<LibraryEntry> = library
             .iter()
-            .filter(|m| m.unread_chapters > 0 && !resume.iter().any(|r| r.entry.id == m.id))
+            .filter(|m| m.unread_chapters > 0 && !sources.contains(&m.id) && !resume.iter().any(|r| r.entry.id == m.id))
             .cloned()
             .collect();
         fresh.sort_by_key(|m| (std::cmp::Reverse(m.last_read), std::cmp::Reverse(m.unread_chapters)));

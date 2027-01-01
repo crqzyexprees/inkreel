@@ -317,11 +317,13 @@ pub struct Section {
     pub source: Row<Vec<RunnerManga>>,
     /// `None`: AniList is switched off.
     pub anilist: Option<Row<AniList>>,
+    /// The Source the row asks (a merged manga's Info Source's); `None`: not asked yet.
+    pub asked_on: Option<i64>,
 }
 
 impl Default for Section {
     fn default() -> Self {
-        Self { open: false, ticket: 0, source: Row::Idle, anilist: None }
+        Self { open: false, ticket: 0, source: Row::Idle, anilist: None, asked_on: None }
     }
 }
 
@@ -464,6 +466,7 @@ fn ask(section: &mut Section, s: &Session, entry: &LibraryEntry, source: bool, a
                 })
                 .flatten();
             let from = info.as_ref().unwrap_or(entry);
+            section.asked_on = Some(from.source);
             if s.sources.iter().any(|x| x.id == from.source) {
                 tasks.push(ask_source(s, from, entry.id, ticket));
             } else {
@@ -583,7 +586,7 @@ pub fn view<'a>(section: &'a Section, entry: &'a LibraryEntry, s: &'a Session) -
     );
     let mut col = column![head].spacing(10);
 
-    let source_name = s.source_name(entry.source);
+    let source_name = s.source_name(section.asked_on.unwrap_or(entry.source));
     let on_source = "On this Source".to_owned();
     match &section.source {
         Row::Idle | Row::Loading => col = col.push(row_head(on_source, Some("Searching…".to_owned()), None)),

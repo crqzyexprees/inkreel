@@ -324,18 +324,25 @@ impl State {
 
     fn shell(mut manga: manga::State, chapter_id: i64, mode: ReadingMode, s: &Session, window: Size) -> Self {
         // A chapter left out of the list (its scanlator is hidden) can still be opened, e.g.
-        // from a page bookmark: put it back in its place for this visit.
+        // from a page bookmark: put it back in its place for this visit. A merged manga's
+        // hidden copy isn't put in: the chapter of its number stands for it (`place`).
+        let mut copy = None;
         if !manga.chapters.iter().any(|c| c.id == chapter_id)
             && let Ok(Some(c)) = s.store.chapter(chapter_id)
         {
-            let at = manga.chapters.partition_point(|x| x.source_order < c.source_order);
-            manga.chapters.insert(at, c);
+            if manga.copies.values().any(|l| l.contains(&chapter_id)) {
+                copy = Some(c);
+            } else {
+                let at = manga.chapters.partition_point(|x| x.source_order < c.source_order);
+                manga.chapters.insert(at, c);
+            }
         }
         let chapter = manga
             .chapters
             .iter()
             .find(|c| c.id == chapter_id)
             .cloned()
+            .or(copy)
             .expect("chapter belongs to this manga");
         let cache_dir = s.store.covers_dir().parent().expect("profile dir").join("pages");
         let width_pct = match s.store.setting(WIDTH_KEY).ok().flatten().and_then(|v| v.parse::<f32>().ok()) {
@@ -666,7 +673,11 @@ impl State {
         self.save_progress(store);
         // Never for Local items: the person's own files are never deleted.
         if self.local.is_none() && !self.slots.is_empty() && (self.finished || self.current + 1 >= self.slots.len()) {
-            crate::downloads::maybe_delete_after_read(store, self.chapter.id);
+            // On a merged manga the copy read can be a hidden one's download: each goes.
+            let copies = self.manga.copies.get(&self.chapter.id).cloned().unwrap_or_default();
+            for id in std::iter::once(self.chapter.id).chain(copies) {
+                crate::downloads::maybe_delete_after_read(store, id);
+            }
         }
     }
 
@@ -774,7 +785,7 @@ impl State {
     /// Reading-order index of the open chapter (0 = first/oldest).
     fn chapter_index(&self) -> usize {
         let n = self.manga.chapters.len();
-        let i = self.manga.chapters.iter().position(|c| c.id == self.chapter.id).unwrap_or(0);
+        let i = self.place().unwrap_or(0);
         n.saturating_sub(1) - i.min(n.saturating_sub(1))
     }
 
@@ -2033,5 +2044,65 @@ mod tests {
         assert_eq!(SpreadMode::Auto.next(), SpreadMode::Double);
         assert_eq!(SpreadMode::Double.next(), SpreadMode::Single);
         assert_eq!(SpreadMode::Single.next(), SpreadMode::Auto);
+    }
+
+    /// A (Source 1: 2, 1) merged with B (Source 2: 3, 2); A's 2 is shown, B's behind it.
+    fn merged_two(app: &mut crate::app::App) -> (i64, i64, i64) {
+        app.test_sources();
+        let (a, b) = (app.test_manga_on(1, "A"), app.test_manga_on(2, "B"));
+        let s = app.session.as_mut().unwrap();
+        for (m, ns) in [(a, [2.0, 1.0]), (b, [3.0, 2.0])] {
+            let list: Vec<inkreel_core::library::SourceChapter> = ns
+                .iter()
+                .enumerate()
+                .map(|(i, n)| inkreel_core::library::SourceChapter { url: format!("{m}:{n}"), name: format!("{m}:{n}"), chapter_number: *n, source_order: i as i64, ..Default::default() })
+                .collect();
+            s.store.sync_chapters(m, &list).unwrap();
+        }
+        s.store.set_favorite(a, true).unwrap();
+        let m = s.store.merge_manga(a, b).unwrap().id();
+        s.reload_library();
+        (m, a, b)
+    }
+
+    fn chapter_of(app: &crate::app::App, manga: i64, n: f64) -> i64 {
+        app.session.as_ref().unwrap().store.chapters(manga).unwrap().into_iter().find(|c| c.chapter_number == n).unwrap().id
+    }
+
+    #[test]
+    fn deleting_after_reading_takes_the_hidden_copys_download_too() {
+        let (dir, mut app) = crate::app::App::for_test();
+        let (m, a, b) = merged_two(&mut app);
+        let (a2, b2) = (chapter_of(&app, a, 2.0), chapter_of(&app, b, 2.0));
+        let s = app.session.as_ref().unwrap();
+        s.store.set_setting(crate::downloads::DELETE_AFTER_READ_KEY, "1").unwrap();
+        let file = dir.path().join("b2.cbz");
+        std::fs::write(&file, b"cbz").unwrap();
+        s.store.record_download(b2, &file, 3, 10).unwrap();
+        let _ = app.open_manga(m, None);
+        let _ = app.open_reader(a2);
+        let crate::app::Screen::Reader(r) = &mut app.screen else { panic!("the reader") };
+        r.slots = vec![Slot::Pending];
+        r.finished = true;
+        r.leave(&app.session.as_ref().unwrap().store);
+        assert!(app.session.as_ref().unwrap().store.downloaded_chapters(b).unwrap().is_empty(), "B's copy was the one read");
+    }
+
+    #[test]
+    fn the_chapter_rail_holds_when_the_chapter_read_becomes_a_hidden_copy() {
+        let (_dir, mut app) = crate::app::App::for_test();
+        let (m, _a, b) = merged_two(&mut app);
+        let b2 = chapter_of(&app, b, 2.0);
+        let s = app.session.as_ref().unwrap();
+        let b_ref = s.store.merge_sources(m).unwrap()[1].ref_id;
+        s.store.move_merge_source(b_ref, true).unwrap();
+        let _ = app.open_manga(m, None);
+        let _ = app.open_reader(b2);
+        let s = app.session.as_ref().unwrap();
+        s.store.move_merge_source(b_ref, false).unwrap();
+        let crate::app::Screen::Reader(r) = &mut app.screen else { panic!("the reader") };
+        r.manga.chapters = s.store.chapters_shown(m).unwrap();
+        // Oldest first: 1, 2, 3; the 2 is read.
+        assert_eq!(r.chapter_index(), 1);
     }
 }

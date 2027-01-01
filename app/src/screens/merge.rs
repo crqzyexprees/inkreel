@@ -803,4 +803,50 @@ mod tests {
         assert_eq!(s.library.iter().map(|e| e.id).collect::<Vec<_>>(), [m]);
         assert_eq!(s.library_all.len(), 3);
     }
+
+    #[test]
+    fn the_chapter_list_counts_a_hidden_copys_download_and_bookmarks() {
+        let (dir, mut app) = App::for_test();
+        let (m, a, b) = merged(&mut app);
+        let s = app.session.as_ref().unwrap();
+        let of = |manga: i64, n: f64| s.store.chapters(manga).unwrap().into_iter().find(|c| c.chapter_number == n).unwrap().id;
+        let (a2, b2) = (of(a, 2.0), of(b, 2.0));
+        let file = dir.path().join("b2.cbz");
+        std::fs::write(&file, b"cbz").unwrap();
+        s.store.record_download(b2, &file, 3, 10).unwrap();
+        s.store.set_page_bookmark("chapter", b2, 2, true).unwrap();
+        let _ = app.open_manga(m, None);
+        let view = page(&app).view.cycle(inkreel_core::chapter_view::ChapterFilter::Downloaded);
+        if let Screen::Manga(p) = &mut app.screen {
+            p.view = view;
+        }
+        assert_eq!(page(&app).shown_chapters().into_iter().map(|c| c.id).collect::<Vec<_>>(), [a2], "A's 2 stands for B's downloaded 2");
+        assert_eq!(page(&app).bookmarks_on(a2), 1);
+        // That bookmark opens B's 2 (its page is of that copy), and the list stays one 2.
+        let _ = app.open_reader_at(b2, Some(2));
+        let Screen::Reader(r) = &app.screen else { panic!("the reader") };
+        assert_eq!(r.chapter.id, b2);
+        assert_eq!(r.manga.chapters.iter().filter(|c| c.chapter_number == 2.0).count(), 1);
+    }
+
+    #[test]
+    fn home_shows_a_merged_manga_once_when_its_sources_are_shown_too() {
+        let (_dir, mut app) = App::for_test();
+        let (m, _a, _b) = merged(&mut app);
+        let s = app.session.as_mut().unwrap();
+        s.store.set_setting(inkreel_core::library::SHOW_MERGED_SOURCES_KEY, "1").unwrap();
+        s.reload_library();
+        assert_eq!(s.library.len(), 3);
+        let home = crate::screens::home::State::load(&s.store, &s.library);
+        assert_eq!(home.fresh.iter().map(|e| e.id).collect::<Vec<_>>(), [m]);
+    }
+
+    #[test]
+    fn similar_titles_name_the_info_source() {
+        let (_dir, mut app) = App::for_test();
+        let (m, _a, _b) = merged(&mut app);
+        let _ = app.open_manga(m, None);
+        let _ = app.update_similar(crate::similar::Msg::Toggle);
+        assert_eq!(page(&app).similar.asked_on, Some(1));
+    }
 }

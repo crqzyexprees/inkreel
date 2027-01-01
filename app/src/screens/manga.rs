@@ -139,6 +139,19 @@ impl State {
         self.downloaded.contains(&chapter) || self.copies.get(&chapter).is_some_and(|l| l.iter().any(|c| self.downloaded.contains(c)))
     }
 
+    /// The chapters the list shows with its filters and sort. On a merged manga a chapter is
+    /// downloaded when a hidden copy of it is.
+    pub fn shown_chapters(&self) -> Vec<&ChapterInfo> {
+        let downloaded: std::collections::HashSet<i64> = self.chapters.iter().filter(|c| self.is_downloaded(c.id)).map(|c| c.id).collect();
+        self.view.apply(&self.chapters, &downloaded)
+    }
+
+    /// Page bookmarks on a chapter, its hidden copies' included.
+    pub fn bookmarks_on(&self, chapter: i64) -> usize {
+        let copies = self.copies.get(&chapter);
+        self.bookmarks.iter().filter(|b| b.0 == chapter || copies.is_some_and(|l| l.contains(&b.0))).count()
+    }
+
     /// The chapter "Continue" / "Start" should open: the oldest unread one.
     pub fn next_to_read(&self) -> Option<&ChapterInfo> {
         self.chapters.iter().rev().find(|c| !c.read).or(self.chapters.last())
@@ -279,13 +292,14 @@ impl App {
                 state.error = None;
                 if let Some(panel) = &state.merge {
                     // Every Source that's checked for new chapters, each as its own manga.
-                    let ids: Vec<i64> = panel.sources.iter().filter(|x| x.updates).filter_map(|x| x.manga_id).collect();
+                    // (Only those still here: one that isn't would never answer.)
+                    let sources: Vec<_> =
+                        panel.sources.iter().filter(|x| x.updates).filter_map(|x| x.manga_id).filter_map(|id| s.store.manga(id).ok().flatten()).collect();
                     state.refresh_failures.clear();
-                    state.refreshing = ids.clone();
-                    state.loading = !ids.is_empty();
-                    let tasks: Vec<_> = ids
+                    state.refreshing = sources.iter().map(|m| m.id).collect();
+                    state.loading = !sources.is_empty();
+                    let tasks: Vec<_> = sources
                         .into_iter()
-                        .filter_map(|id| s.store.manga(id).ok().flatten())
                         .map(|m| {
                             let details = force || s.store.source_details(m.id).ok().flatten().is_none_or(|d| d.description.is_none());
                             let id = m.id;
@@ -483,9 +497,10 @@ impl App {
         let manga_screen = std::mem::replace(&mut self.screen, Screen::Library(Default::default()));
         let Screen::Manga(m) = manga_screen else { unreachable!() };
         // On a merged manga, a chapter hidden behind another's copy (History has it, say)
-        // opens as the one in front of it, so next and previous follow the list.
+        // opens as the one in front of it, so next and previous follow the list. Not a page
+        // bookmark on it: that page is of that copy.
         let chapter_id = match m.copies.iter().find(|(_, hidden)| hidden.contains(&chapter_id)) {
-            Some((shown, _)) if !m.chapters.iter().any(|c| c.id == chapter_id) => *shown,
+            Some((shown, _)) if page.is_none() && !m.chapters.iter().any(|c| c.id == chapter_id) => *shown,
             _ => chapter_id,
         };
         let mode = reader::effective_mode(&s.store, m.entry.viewer_flags);
@@ -738,7 +753,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let header = row![cover, meta.width(Length::Fill)].spacing(24);
 
     let unread = state.chapters.iter().filter(|c| !c.read).count();
-    let shown = state.view.apply(&state.chapters, &state.downloaded);
+    let shown = state.shown_chapters();
     let mut counts = row![ui::text(format!("{} chapters", state.chapters.len())).size(18), ui::muted(format!("{unread} unread"))]
         .spacing(12)
         .align_y(Alignment::Center);
@@ -765,7 +780,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             .placeholder(if state.downloaded.is_empty() {
                 "Download…".to_owned()
             } else {
-                format!("Downloaded {}", state.downloaded.len())
+                format!("Downloaded {}", state.chapters.iter().filter(|c| state.is_downloaded(c.id)).count())
             })
             .text_size(14),
     ]
@@ -786,7 +801,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         };
         // On a merged manga, which Source the chapter is from.
         let from = state.merge.as_ref().and_then(|p| p.source_of(c.manga_id)).map(|source| s.source_name(source));
-        list = list.push(chapter_row(c, dl, state.page_counts.get(&c.id).copied(), state.bookmarks.iter().filter(|b| b.0 == c.id).count(), from));
+        list = list.push(chapter_row(c, dl, state.page_counts.get(&c.id).copied(), state.bookmarks_on(c.id), from));
     }
     if state.chapters.is_empty() {
         list = list.push(ui::muted(if state.loading {
