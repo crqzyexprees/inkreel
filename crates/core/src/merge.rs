@@ -228,8 +228,6 @@ impl ProfileStore {
             return Err(Error::Merge(format!("Already part of {}", self.shown_title(elsewhere))));
         }
 
-        // A merged manga dropped to be made afresh: its cover pictures go once this is committed.
-        let mut dropped = None;
         let (merged, outcome) = if a.source == MERGED_SOURCE {
             if self.reference(a.id, b.source, &b.url)?.is_some() {
                 return Ok(Merged::Already(a.id));
@@ -263,7 +261,8 @@ impl ProfileStore {
                 other => {
                     if let Some((id, _)) = other {
                         self.db.execute("DELETE FROM manga WHERE id = ?1", [id])?;
-                        dropped = Some(id);
+                        // Now, not after the commit: the new one can have the same id.
+                        self.remove_custom_covers(id);
                     }
                     let id = self.new_merged_manga(&a)?;
                     self.add_reference(id, &a, true)?;
@@ -291,9 +290,6 @@ impl ProfileStore {
             }
         }
         tx.commit()?;
-        if let Some(id) = dropped {
-            self.remove_custom_covers(id);
-        }
         Ok(outcome)
     }
 
@@ -1181,6 +1177,18 @@ mod tests {
         let report = crate::backup::restore(&second, &backup).unwrap();
         assert_eq!((report.merged_added, report.manga_added), (0, 0));
         assert_eq!(titles(&second, got), ["A", "B"]);
+    }
+
+    #[test]
+    fn merging_again_after_unmerge_keeps_the_picked_cover() {
+        let (_d, store) = store();
+        let (a, b) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true));
+        store.set_manga_edit(a, &MangaEdit { cover: Some(crate::CustomCover::File), ..Default::default() }).unwrap();
+        store.save_custom_cover(a, &crate::CustomCover::File, b"mine").unwrap();
+        let first = store.merge_manga(a, b).unwrap().id();
+        store.unmerge(first).unwrap();
+        let again = store.merge_manga(a, b).unwrap().id();
+        assert!(store.custom_cover_path(again, &crate::CustomCover::File).exists());
     }
 
     #[test]

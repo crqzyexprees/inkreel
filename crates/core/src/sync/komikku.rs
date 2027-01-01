@@ -234,8 +234,16 @@ fn merged_news(
     held: &State,
     ride: impl Fn(i64, &str) -> (Option<String>, Option<String>) + Copy,
 ) -> Vec<MergedNews> {
-    let now = pic_regs(identity, now, held, ride);
-    let mut then = then.map(|t| pic_regs(identity, t, held, ride)).unwrap_or_default();
+    // An Info Source as the phone had it isn't news, though the mode beside it may be: when
+    // this Profile's is one the phone couldn't keep, the phone's falls back to its first Source.
+    let (mut now, mut then) = (now.clone(), then.cloned());
+    if let Some(t) = then.as_mut().filter(|t| t.info == now.info)
+        && let Some((ours, _)) = our_pic(held, identity)
+    {
+        (now.info, t.info) = (ours.info.clone(), ours.info);
+    }
+    let now = pic_regs(identity, &now, held, ride);
+    let mut then = then.map(|t| pic_regs(identity, &t, held, ride)).unwrap_or_default();
     let mut out: Vec<MergedNews> = now.iter().map(|(k, v)| MergedNews { key: k.clone(), value: Some(v.clone()), seen: then.remove(k) }).collect();
     if !behind {
         out.extend(then.into_iter().filter(|(k, _)| k.starts_with('r')).map(|(key, v)| MergedNews { key, value: None, seen: Some(v) }));
@@ -243,14 +251,17 @@ fn merged_news(
     out
 }
 
-/// `pic`, an issue of a merged manga as sent, less the Sources Komikku can't have kept of it: it
-/// drops a reference whose manga it hasn't got, and a manga it has is in its `file` or a Source
-/// of one of its merged manga there.
-fn keepable(pic: MergePic, file: &tachibk::Backup) -> MergePic {
+/// `pic`, the issue at `address` as sent, less the Sources Komikku can't have kept of it: its
+/// restore drops a reference whose manga the phone hasn't got. `file` is the phone's first with
+/// that issue (what it restored); a manga it has is in it, or a Source of another of its merged
+/// manga entries there. One that reached it since came too late.
+fn keepable(pic: MergePic, file: &tachibk::Backup, address: &str) -> MergePic {
     let has = |source: i64, url: &str| {
         file.manga.iter().any(|m| {
             (m.source_id() == source && m.url.as_deref() == Some(url))
-                || (m.source_id() == crate::MERGED_SOURCE && m.merged_manga_references.iter().any(|r| r.manga_source_id == source && r.manga_url == url))
+                || (m.source_id() == crate::MERGED_SOURCE
+                    && m.url.as_deref() != Some(address)
+                    && m.merged_manga_references.iter().any(|r| r.manga_source_id == source && r.manga_url == url))
         })
     };
     MergePic { sources: pic.sources.into_iter().filter(|s| has(s.0, &s.1)).collect(), ..pic }.settled()
@@ -302,25 +313,39 @@ fn settling(issued: &Issued, file: &tachibk::Backup, base: Option<&tachibk::Back
 }
 
 /// `issued`, with what the phone kept of each issue it shows in `file`, just uploaded, for the
-/// first time since it took it ([`settling`]).
+/// first time since it took it ([`settling`]). Still holding a Source it can't have kept, it
+/// hasn't restored the issue yet (Komikku's first sync of a phone with a Library only uploads):
+/// that's known a file later.
 fn with_kept(issued: &Issued, file: &tachibk::Backup, base: Option<&tachibk::Backup>) -> Issued {
     let mut out = issued.clone();
     let current = current_merged(file);
     for id in settling(issued, file, base) {
-        if let (Some(i), Some(&at)) = (out.get_mut(&id), current.get(id.as_str())) {
-            i.kept = Some(phone_pic(&file.manga[at]));
+        if let (Some(i), Some(&at), Some(b)) = (out.get_mut(&id), current.get(id.as_str()), base) {
+            let pic = phone_pic(&file.manga[at]);
+            let can = keepable(i.sent.clone(), b, &i.address);
+            let same = |x: &(i64, String, bool, bool), y: &(i64, String, bool, bool)| x.0 == y.0 && x.1 == y.1;
+            let cant = |s: &(i64, String, bool, bool)| i.sent.sources.iter().any(|x| same(x, s)) && !can.sources.iter().any(|c| same(c, s));
+            let unrestored = pic.sources.iter().any(cant);
+            if unrestored && !i.waited {
+                i.waited = true;
+            } else {
+                i.kept = Some(pic);
+            }
         }
     }
     out
 }
 
 /// The issue of a merged manga last sent to the phone: its address, the picture sent, and what
-/// the phone kept of it when it first had it (see [`settling`]).
+/// the phone kept of it when it first had it (see [`settling`]); `waited`: a file more was
+/// waited for to know it (see [`with_kept`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Issue {
     address: String,
     sent: MergePic,
     kept: Option<MergePic>,
+    #[serde(default)]
+    waited: bool,
 }
 
 /// The issues last sent to the phone, by identity. A phone that won't keep a Source (one whose
@@ -435,11 +460,11 @@ pub(crate) fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>
             }
             let sent = issued.get(url).filter(|i| i.address == address);
             match (base_merged.get(address), sent) {
-                (Some(w), _) if settling.contains(url) => seen = Some(keepable(phone_pic(w), file)),
+                (Some(w), _) if settling.contains(url) => seen = base.map(|b| keepable(phone_pic(w), b, address)),
                 (Some(w), _) => seen = Some(phone_pic(w)),
                 (None, Some(i)) => {
                     own = i.kept.is_some();
-                    seen = Some(i.kept.clone().unwrap_or_else(|| keepable(i.sent.clone(), file)));
+                    seen = Some(i.kept.clone().unwrap_or_else(|| keepable(i.sent.clone(), file, address)));
                 }
                 (None, None) => unknown_issue = then.is_some_and(|then| n > then),
             }
@@ -782,7 +807,7 @@ pub(crate) fn file_edits_with(file: &tachibk::Backup, merged: &State, offset: i6
                 // The same issue again (the phone's file is from before it took it): what it kept
                 // of it still stands.
                 if !issued.get(url).is_some_and(|i| i.address == next && i.sent == ours) {
-                    issued.insert(url.to_owned(), Issue { address: next, sent: ours, kept: None });
+                    issued.insert(url.to_owned(), Issue { address: next, sent: ours, kept: None, waited: false });
                 }
                 continue;
             }
@@ -923,7 +948,7 @@ pub(crate) fn file_edits_with(file: &tachibk::Backup, merged: &State, offset: i6
             m.merged_manga_references = issue_refs(url, &pic);
             m.chapters.clear();
             m.history.clear();
-            issued.insert(url.to_owned(), Issue { address: url.to_owned(), sent: pic.clone(), kept: None });
+            issued.insert(url.to_owned(), Issue { address: url.to_owned(), sent: pic.clone(), kept: None, waited: false });
         }
         e.add_manga.push(m);
     }
@@ -1660,10 +1685,13 @@ mod bridge_tests {
             BridgeReport { taken: got.taken + put.taken, told: got.told + put.told }
         }
 
-        /// Rounds until a sync brings nothing either way (at most `n`).
+        /// Rounds until two syncs in a row bring nothing either way (at most `n`): one quiet sync
+        /// can come before one that isn't (what the phone kept of an issue shows a sync later).
         fn settle(&mut self, n: usize) {
+            let mut quiet = 0;
             for _ in 0..n {
-                if self.round() == BridgeReport::default() {
+                quiet = if self.round() == BridgeReport::default() { quiet + 1 } else { 0 };
+                if quiet == 2 {
                     return;
                 }
             }
@@ -2253,6 +2281,82 @@ mod bridge_tests {
         b.settle(8);
         assert_eq!(sources_here(&b.store), [("/manga/1".to_owned(), false, true), ("/manga/2".to_owned(), true, false)]);
         assert_eq!(current_on_phone(&b)[0].0, at, "no new issue for it");
+    }
+
+    // ---- Found by the third review ----
+
+    /// `n` syncs, quiet or not (one with nothing to do can come before one that has).
+    fn rounds(b: &mut Bench, n: usize) {
+        for _ in 0..n {
+            b.round();
+        }
+    }
+
+    /// Manga 1 and 2 merged here, manga 2 then out of the Library: it doesn't reach the phone,
+    /// which takes the merged manga with manga 1 only.
+    fn merged_with_one_the_phone_hasnt(b: &Bench) -> (i64, i64) {
+        let (m1, m2) = (add_here(&b.store, 1, 2), add_here(&b.store, 2, 2));
+        let m = b.store.merge_manga(m1, m2).unwrap().id();
+        b.store.set_favorite(m2, false).unwrap();
+        (m, m2)
+    }
+
+    #[test]
+    fn a_source_the_phone_couldnt_keep_stays_when_its_manga_reaches_the_phone_meanwhile() {
+        let mut b = bench();
+        let (m, _) = merged_with_one_the_phone_hasnt(&b);
+        b.round();
+        b.phone.add(phone_manga(2, 2));
+        rounds(&mut b, 4);
+        b.settle(8);
+        assert_eq!(merged_here(&b.store).1, urls(&[1, 2]));
+        let current = current_on_phone(&b);
+        assert_eq!((current.len(), &current[0].2), (1, &urls(&[1, 2])), "sent again once the phone has manga 2");
+        assert_eq!(b.store.merge_sources(m).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_source_the_phone_couldnt_keep_stays_when_its_manga_joins_the_library_here_meanwhile() {
+        let mut b = bench();
+        let (_, m2) = merged_with_one_the_phone_hasnt(&b);
+        b.round();
+        b.store.set_favorite(m2, true).unwrap();
+        rounds(&mut b, 4);
+        b.settle(8);
+        assert_eq!(merged_here(&b.store).1, urls(&[1, 2]));
+        let current = current_on_phone(&b);
+        assert_eq!((current.len(), &current[0].2), (1, &urls(&[1, 2])));
+    }
+
+    #[test]
+    fn a_source_the_phone_couldnt_keep_stays_after_a_first_sync_that_only_uploads() {
+        let mut b = bench();
+        // A phone with a Library: Komikku's first sync only uploads, it restores at the next.
+        b.phone.add(phone_manga(9, 1));
+        merged_with_one_the_phone_hasnt(&b);
+        rounds(&mut b, 4);
+        b.settle(8);
+        assert_eq!(merged_here(&b.store).1, urls(&[1, 2]));
+        assert_eq!(merged_on_phone(&b), [("/manga/1".to_owned(), true, urls(&[1]))], "and not sent again and again");
+    }
+
+    #[test]
+    fn a_mode_changed_on_the_phone_keeps_an_info_source_it_couldnt_keep() {
+        let mut b = bench();
+        let (m1, m2) = (add_here(&b.store, 1, 2), add_here(&b.store, 2, 2));
+        let m = b.store.merge_manga(m1, m2).unwrap().id();
+        let second = b.store.merge_sources(m).unwrap()[1].ref_id;
+        b.store.set_merge_info(second).unwrap();
+        b.store.set_favorite(m2, false).unwrap();
+        rounds(&mut b, 4);
+        b.settle(8);
+        let current = current_on_phone(&b);
+        assert_eq!(current[0].2, urls(&[1]));
+        set_mode_on_phone(&mut b, &current[0].0.clone(), 0);
+        rounds(&mut b, 4);
+        b.settle(8);
+        assert_eq!(merged_here(&b.store).2, crate::Duplicates::All);
+        assert_eq!(sources_here(&b.store).into_iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(), [("/manga/1".to_owned(), false), ("/manga/2".to_owned(), true)]);
     }
 
     #[test]

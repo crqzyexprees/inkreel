@@ -257,8 +257,11 @@ it has taken since. It is taken from the current entry, and from an older one th
 before it took the newer issue. A copy from before the phone took the latest issue takes nothing.
 Komikku uploads what it merged before it restores it, and its restore drops a Source whose manga
 the phone hasn't got. So the file after an issue is read against what was sent less those
-Sources (a manga the phone has is in its file or a Source of one of its merged manga there), and
-no newer issue is sent before it. A Source it couldn't keep isn't read as a removal, and the
+Sources (a manga the phone had is in its first file with the issue, or a Source of another of its
+merged manga entries there), and no newer issue is sent before it. On the phone's first sync
+Komikku only uploads and restores at the next, so a file still holding a Source it can't have
+kept waits for one more. An Info Source the phone couldn't keep stays as it is here when the
+mode is changed there. A Source it couldn't keep isn't read as a removal, and the
 issue isn't sent again while nothing changes on either side, or until that manga reaches the
 phone. The phone's order is its own: a Source it adds goes where it put it. Restoring a Backup
 made on the phone takes only each merged manga's latest issue, at its first address.
@@ -272,6 +275,9 @@ What is not promised:
   info comes back (Komikku takes the newer copy whole and only adds Sources).
 - **A Backup made here** has each merged manga at its first address: restored on a phone that
   has later issues, that address joins the phone's Library next to the latest issue.
+- **A Source removed on the phone right after an issue,** when its manga is on the phone but
+  not in its Library and no other merged manga there has it, isn't read as removed (it looks
+  like one Komikku couldn't keep). It stays here, and can come back in a later issue.
 - **A merged manga's old copy uploaded again** (another phone, or an old Backup restored on the
   phone): the issue it lacks is sent again; a change made here to that merged manga meanwhile
   can be undone by the phone's copy.
