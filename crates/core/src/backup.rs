@@ -79,7 +79,53 @@ struct PrefKey {
     key: String,
 }
 
+/// A phone's Backup made after Inkreel sent it a later issue of a merged manga (see
+/// [`crate::merge::issue_of`]) holds every issue of it: only the latest counts, as the merged
+/// manga at its first address. `None`: the Backup has no later issue.
+fn latest_issues_only(backup: &Backup) -> Option<Backup> {
+    use crate::merge::issue_of;
+    let merged = |m: &tachibk::BackupManga| m.source_id() == crate::MERGED_SOURCE;
+    if !backup.manga.iter().filter(|m| merged(m)).any(|m| m.url.as_deref().is_some_and(|u| issue_of(u).1 > 0)) {
+        return None;
+    }
+    // Each merged manga's latest issue, by identity: (issue, place in the Backup).
+    let mut latest: HashMap<&str, (u32, usize)> = HashMap::new();
+    for (i, m) in backup.manga.iter().enumerate().filter(|(_, m)| merged(m)) {
+        let Some((identity, n)) = m.url.as_deref().map(issue_of) else { continue };
+        let at = latest.entry(identity).or_insert((n, i));
+        if n >= at.0 {
+            *at = (n, i);
+        }
+    }
+    let mut out = backup.clone();
+    out.manga = Vec::with_capacity(backup.manga.len());
+    for (i, m) in backup.manga.iter().enumerate() {
+        let Some(url) = m.url.as_deref().filter(|_| merged(m)) else {
+            out.manga.push(m.clone());
+            continue;
+        };
+        let identity = issue_of(url).0;
+        if latest.get(identity).map(|l| l.1) != Some(i) {
+            continue;
+        }
+        let mut m = m.clone();
+        for r in &mut m.merged_manga_references {
+            if r.merge_url == url {
+                r.merge_url = identity.to_owned();
+            }
+            if r.manga_source_id == crate::MERGED_SOURCE && r.manga_url == url {
+                r.manga_url = identity.to_owned();
+            }
+        }
+        m.url = Some(identity.to_owned());
+        out.manga.push(m);
+    }
+    Some(out)
+}
+
 pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
+    let latest = latest_issues_only(backup);
+    let backup = latest.as_ref().unwrap_or(backup);
     let tx = store.write_tx()?;
     let mut report = RestoreReport::default();
 

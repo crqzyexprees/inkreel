@@ -22,6 +22,28 @@ fn key(n: f64) -> Option<i64> {
 /// Komikku's `MERGED_SOURCE_ID`.
 pub const MERGED_SOURCE: i64 = 6969;
 
+/// A merged manga has one identity, its first address. Komikku only ever adds Sources to a
+/// merged manga it has, so a change it can't take is sent to the phone as a new issue of it at
+/// `<first address>#inkreel-<n>` (see `sync::komikku`). No Source's address ends so; one that
+/// ends in `#<digits>` is an address like any other.
+const ISSUE_MARK: &str = "#inkreel-";
+
+/// A merged manga's address on the phone: its identity, and which issue this is (0: the first).
+pub(crate) fn issue_of(url: &str) -> (&str, u32) {
+    match url.rsplit_once(ISSUE_MARK) {
+        Some((first, n)) if !first.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => match n.parse() {
+            Ok(n) => (first, n),
+            Err(_) => (url, 0),
+        },
+        _ => (url, 0),
+    }
+}
+
+/// The address of issue `n` of the merged manga `identity`.
+pub(crate) fn issue_address(identity: &str, n: u32) -> String {
+    if n == 0 { identity.to_owned() } else { format!("{identity}{ISSUE_MARK}{n}") }
+}
+
 /// What to do with a chapter that several Sources have (Komikku's `CHAPTER_SORT_*` numbers).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Duplicates {

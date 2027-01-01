@@ -244,8 +244,29 @@ Checked in the real app with a stand-in phone that follows Komikku's code (read 
 source), both ways and through a second computer (`docs/superpowers/plans/2026-12-28-komikku-phone-sync.md`);
 not yet with a real phone.
 
+**Merged manga** (Komikku's, Source 6969). Komikku's sync only ever adds Sources to a merged
+manga it has, so a change it can't take (a Source removed or moved to another Source, the order,
+the Duplicates mode, the Info Source, Check for new chapters) is sent as a new **issue**: the
+same entry at `<first address>#inkreel-<n>`, in the Library, with Inkreel's Sources, and the
+old one out of the Library (its Library state only, so the phone keeps its own copy of the rest).
+Here it stays one merged manga under its first address; the other computers never see an issue
+address. Of the phone's entries for one merged manga the highest issue is current. A Source
+added or removed on the phone is taken from the current one, and from an older one the phone
+changed before it took the newer issue. A copy from before the phone took the latest issue takes
+nothing. Komikku uploads what it merged before it restores it, so a Source it couldn't keep (its
+manga isn't on the phone) shows one sync later; that isn't read as a removal, and the issue isn't
+sent again while nothing changes on either side, or until that manga reaches the phone. Restoring
+a Backup made on the phone takes only each merged manga's latest issue, at its first address.
+
 What is not promised:
 
+- **Merged manga changed on both sides between two phone syncs.** A category change made on the
+  phone to a merged manga that is re-issued before its next sync is lost (the old issue's
+  Library state is Inkreel's), and so is taking it out of the phone's Library a moment before
+  the change here. A Source removed on the phone while Inkreel changes that merged manga's Edit
+  info comes back (Komikku takes the newer copy whole and only adds Sources).
+- **A Backup made here** has each merged manga at its first address: restored on a phone that
+  has later issues, that address joins the phone's Library next to the latest issue.
 - **One phone per Profile.** Two Komikku devices on one file can tie against each other and
   never agree; Inkreel sees only whichever uploaded last.
 - **Komikku's tie can cost a sync.** When versions tie Komikku keeps its own copy; Inkreel then

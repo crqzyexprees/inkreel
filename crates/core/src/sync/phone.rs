@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 
-use super::komikku::{BridgePreview, BridgeReport, bridge, preview};
+use super::komikku::{BridgePreview, BridgeReport, bridge, preview, serve};
 use crate::{ProfileStore, Result};
 
 /// The file to hand the phone, and its ETag.
@@ -108,7 +108,7 @@ impl ProfileStore {
                 self.phone_keep(up)?;
                 out
             }
-            None => bridge(self, base.as_deref().unwrap_or_default(), base.as_deref(), wall_ms)?,
+            None => serve(self, base.as_deref(), wall_ms)?,
         };
         Ok((report, PhoneFile { etag: phone_etag(&bytes), bytes }))
     }
