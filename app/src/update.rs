@@ -522,6 +522,22 @@ mod tests {
     }
 
     #[test]
+    fn a_merged_mangas_source_out_of_the_library_still_needs_its_extension() {
+        // As after restoring a phone Backup: the Source merged with isn't in the Library.
+        let (_dir, mut app, [_plain, _a, b, _m]) = merged_library();
+        app.test_sources();
+        let s = app.session.as_mut().unwrap();
+        s.store.set_favorite(b, false).unwrap();
+        s.reload_library();
+        assert!(!s.library_all.iter().any(|x| x.id == b));
+        assert_eq!(s.unchecked_missing_extension(), 1);
+        assert_eq!(crate::install_all::users_uninstalled(&s.extension_users, &[1].into()), 1);
+        let pkgs: crate::install_all::SourcePkgs = [(2, ("pkg.two".to_owned(), "Two".to_owned()))].into();
+        let (need, _) = crate::install_all::needed(&pkgs, &s.sources, &s.extension_users, &[]);
+        assert_eq!(need.iter().map(|n| (n.pkg.as_str(), n.manga)).collect::<Vec<_>>(), [("pkg.two", 1)]);
+    }
+
+    #[test]
     fn groups_by_source_keeping_order() {
         let groups = by_source(vec![t(1, 10), t(2, 20), t(3, 10), t(4, 30), t(5, 10), t(6, 20)]);
         let ids: Vec<Vec<i64>> = groups.iter().map(|g| g.iter().map(|x| x.manga_id).collect()).collect();

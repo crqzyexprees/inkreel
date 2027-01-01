@@ -442,6 +442,19 @@ impl ProfileStore {
         Ok(all)
     }
 
+    /// Sources of merged manga in the Library that aren't in the Library themselves (as
+    /// after restoring a phone Backup): they too are read from, so need their Extensions.
+    pub fn merged_sources_outside(&self) -> Result<Vec<LibraryEntry>> {
+        let sql = format!(
+            "{} WHERE m.favorite = 0 AND m.source != 6969 AND m.id IN
+               (SELECT r.manga_id FROM merged r JOIN manga mm ON mm.id = r.merge_id WHERE mm.favorite = 1)",
+            library_select()
+        );
+        let mut stmt = self.db.prepare(&sql)?;
+        let rows = stmt.query_map([], entry_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn manga(&self, id: i64) -> Result<Option<LibraryEntry>> {
         let sql = format!("{} WHERE m.id = ?1", library_select());
         let mut found = self.db.query_row(&sql, [id], entry_from_row).optional()?;

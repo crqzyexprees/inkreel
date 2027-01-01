@@ -1198,6 +1198,33 @@ mod tests {
     }
 
     #[test]
+    fn a_merged_manga_that_has_no_sources_is_not_written() {
+        // Left by an older restore: in the Library, nothing behind it. Komikku would call it corrupted.
+        let (_dir, store) = store();
+        let bare = store.upsert_manga(&MangaDetails { source: MERGED_SOURCE, url: "/x".into(), title: "X".into(), ..Default::default() }).unwrap();
+        store.set_favorite(bare, true).unwrap();
+        assert!(crate::backup::create(&store).unwrap().manga.is_empty());
+    }
+
+    #[test]
+    fn a_restored_source_goes_last_and_a_lost_one_is_found_again() {
+        let (_dir, first) = store();
+        let (m, _a, _b) = two(&first);
+        first.merge_manga(m, manga(&first, 3, "C", true)).unwrap();
+        let backup = crate::backup::create(&first).unwrap();
+        // Here: B before A, and B's manga has gone missing.
+        let (_dir2, here) = store();
+        let (mine, _a, b) = two(&here);
+        let b_ref = here.merge_sources(mine).unwrap()[1].ref_id;
+        here.move_merge_source(b_ref, true).unwrap();
+        here.db.execute("DELETE FROM manga WHERE id = ?1", [b]).unwrap();
+        crate::backup::restore(&here, &backup).unwrap();
+        let s = here.merge_sources(mine).unwrap();
+        assert_eq!(s.iter().map(|x| x.url.as_str()).collect::<Vec<_>>(), ["/2/B", "/1/A", "/3/C"], "C (priority 0 in the file) doesn't jump the order");
+        assert!(s[0].manga_id.is_some(), "B came back with the Backup and is B's place again");
+    }
+
+    #[test]
     fn a_source_whose_manga_is_gone_is_still_written() {
         let (_dir, store) = store();
         let (m, _a, b) = two(&store);

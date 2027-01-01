@@ -308,6 +308,13 @@ pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
         let merged: i64 =
             tx.query_row("SELECT id FROM manga WHERE source = ?1 AND url = ?2", params![crate::MERGED_SOURCE, m.url()], |r| r.get(0))?;
         let mut gained = false;
+        // A Source new to a merged manga that has some here goes after them, whatever place
+        // the file gives it (Komikku gives every Source 0).
+        let mut last: Option<i64> = tx.query_row(
+            "SELECT MAX(chapter_priority) FROM merged WHERE merge_id = ?1 AND manga_source != ?2",
+            params![merged, crate::MERGED_SOURCE],
+            |r| r.get(0),
+        )?;
         for r in m.merged_manga_references.iter().filter(|r| r.merge_url == m.url()) {
             let own = r.manga_source_id == crate::MERGED_SOURCE;
             let manga: i64 = if own {
@@ -333,7 +340,29 @@ pub fn restore(store: &ProfileStore, backup: &Backup) -> Result<RestoreReport> {
                 "INSERT OR IGNORE INTO merged (info_manga, get_chapter_updates, chapter_sort_mode, chapter_priority,
                                                download_chapters, merge_id, merge_url, manga_id, manga_url, manga_source)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![r.is_info_manga, r.get_chapter_updates, r.chapter_sort_mode, r.chapter_priority, r.download_chapters, merged, r.merge_url, manga, r.manga_url, r.manga_source_id],
+                params![
+                    r.is_info_manga,
+                    r.get_chapter_updates,
+                    r.chapter_sort_mode,
+                    match last {
+                        Some(n) if !own => n + 1,
+                        _ => r.chapter_priority as i64,
+                    },
+                    r.download_chapters,
+                    merged,
+                    r.merge_url,
+                    manga,
+                    r.manga_url,
+                    r.manga_source_id
+                ],
+            )?;
+            if added > 0 && !own && let Some(n) = last.as_mut() {
+                *n += 1;
+            }
+            // One whose manga had gone missing here has it again.
+            tx.execute(
+                "UPDATE merged SET manga_id = ?1 WHERE merge_id = ?2 AND manga_source = ?3 AND manga_url = ?4 AND manga_id IS NULL",
+                params![manga, merged, r.manga_source_id, r.manga_url],
             )?;
             gained |= added > 0 && !own;
         }
@@ -443,14 +472,17 @@ pub fn create(store: &ProfileStore) -> Result<Backup> {
                   favorite, favorite_modified_at, viewer_flags, chapter_flags, update_strategy,
                   excluded_scanlators, notes, initialized, memo, next_update
            FROM manga m
-           WHERE favorite = 1
-              OR EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id)
-              OR EXISTS (SELECT 1 FROM tracking t WHERE t.manga_id = m.id)
-              -- A merged manga always (it has no history of its own to qualify by), and each
-              -- of its Sources: Komikku drops a reference whose manga isn't in the file.
-              -- (One that was unmerged is left behind empty and out of the Library: not that.)
-              OR (source = 6969 AND EXISTS (SELECT 1 FROM merged r WHERE r.merge_id = m.id AND r.manga_source != 6969))
-              OR id IN (SELECT manga_id FROM merged)
+           WHERE CASE WHEN source = 6969
+              -- A merged manga whenever it has Sources, in the Library or not (it has no
+              -- history of its own to qualify by). One without any (unmerged, or left by a
+              -- restore from before merges were read) is not written: Komikku can't open it.
+              THEN EXISTS (SELECT 1 FROM merged r WHERE r.merge_id = m.id AND r.manga_source != 6969)
+              ELSE favorite = 1
+                OR EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id)
+                OR EXISTS (SELECT 1 FROM tracking t WHERE t.manga_id = m.id)
+                -- Each Source of a merged manga: Komikku drops a reference whose manga isn't in the file.
+                OR id IN (SELECT manga_id FROM merged)
+              END
            ORDER BY source = 6969, id"#,
     )?;
     let mut rows = stmt.query([])?;
