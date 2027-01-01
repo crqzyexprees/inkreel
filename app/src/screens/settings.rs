@@ -15,7 +15,7 @@ use crate::{
     downloads::DELETE_AFTER_READ_KEY,
     screens::{
         profiles::{PhoneSettings, restore_summary},
-        reader::{AUTO_WEBTOON_KEY, BG_MATCH_KEY, DEFAULT_MODE_KEY, SPREAD_KEY, SpreadMode},
+        reader::{AUTO_WEBTOON_KEY, BG_MATCH_KEY, DEFAULT_MODE_KEY, SHOW_SOURCE_KEY, SPREAD_KEY, SpreadMode},
     },
     ui,
     update::{INTERVAL_CHOICES, INTERVAL_KEY, UpdateState},
@@ -38,6 +38,8 @@ pub struct State {
     pub similar_auto: bool,
     /// "Show a merged manga's Sources in the Library too".
     pub merged_sources: bool,
+    /// "Show each chapter's Source in the reader" (on a merged manga).
+    pub reader_show_source: bool,
     pub similar_anilist: bool,
     pub interval: Interval,
     pub new_category: String,
@@ -128,6 +130,7 @@ impl State {
             bg_match: crate::screens::reader::bg_match_enabled(store),
             similar_auto: crate::similar::auto_load(store),
             merged_sources: store.setting(inkreel_core::library::SHOW_MERGED_SOURCES_KEY).ok().flatten().as_deref() == Some("1"),
+            reader_show_source: crate::screens::reader::show_source_enabled(store),
             similar_anilist: crate::similar::anilist_on(store),
             interval: Interval(UpdateState::interval_hours(store)),
             new_category: String::new(),
@@ -167,6 +170,7 @@ pub enum Msg {
     BgMatch(bool),
     SimilarAuto(bool),
     MergedSources(bool),
+    ReaderShowSource(bool),
     SimilarAniList(bool),
     DeleteAfterRead(bool),
     CheckUpdates(bool),
@@ -448,6 +452,10 @@ impl App {
                 state.merged_sources = on;
                 let _ = s.store.set_setting(inkreel_core::library::SHOW_MERGED_SOURCES_KEY, if on { "1" } else { "0" });
                 s.reload_library();
+            }
+            Msg::ReaderShowSource(on) => {
+                state.reader_show_source = on;
+                let _ = s.store.set_setting(SHOW_SOURCE_KEY, if on { "1" } else { "0" });
             }
             Msg::SimilarAniList(on) => {
                 state.similar_anilist = on;
@@ -868,6 +876,10 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session, app: &'a App) -> E
                 .font(ui::look().font)
                 .label("Show a merged manga's Sources in the Library too")
                 .on_toggle(|on| Message::Settings(Msg::MergedSources(on))),
+            checkbox(state.reader_show_source)
+                .font(ui::look().font)
+                .label("Show each chapter's Source in the reader")
+                .on_toggle(|on| Message::Settings(Msg::ReaderShowSource(on))),
         ]
         .spacing(10),
     );

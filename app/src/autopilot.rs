@@ -1169,7 +1169,7 @@ impl App {
                                     m.error
                                 );
                             }
-                            None => tracing::info!("merge: not a merged manga ({}, in a merged manga: {})", m.entry.title, m.in_merged),
+                            None => tracing::info!("merge: not a merged manga ({}, in a merged manga: {})", m.entry.title, m.in_merged.is_some()),
                         }
                         Task::none()
                     }

@@ -44,10 +44,16 @@ pub struct State {
     pub refreshing: Vec<i64>,
     /// Merged manga: the Sources whose refresh failed this time, "Source: why".
     pub refresh_failures: Vec<String>,
-    /// This manga is a Source of a merged manga in the Library (so it can't be merged again).
-    pub in_merged: bool,
+    /// This manga is a Source of a merged manga: `(merged_id, merged_title)` (so it can't be merged again).
+    pub in_merged: Option<(i64, String)>,
     /// Merged manga: the copies hidden behind a shown chapter (their ids).
     pub copies: std::collections::HashMap<i64, Vec<i64>>,
+}
+
+fn merged_parent(store: &ProfileStore, id: i64) -> Option<(i64, String)> {
+    let mid = store.merged_for(id).ok().flatten()?;
+    let title = store.manga(mid).ok().flatten().map(|m| m.title).unwrap_or_default();
+    Some((mid, title))
 }
 
 impl State {
@@ -62,7 +68,7 @@ impl State {
         let merge = merge::Panel::load(store, entry.id);
         let copies = if merge.is_some() { copies_of(store, entry.id) } else { Default::default() };
         Self {
-            in_merged: store.merged_for(entry.id).ok().flatten().is_some(),
+            in_merged: merged_parent(store, entry.id),
             merge,
             refreshing: Vec::new(),
             refresh_failures: Vec::new(),
@@ -95,7 +101,7 @@ impl State {
         self.downloaded = store.downloaded_chapters(self.entry.id).unwrap_or_default();
         self.page_counts = store.chapter_page_counts(self.entry.id).unwrap_or_default();
         self.bookmarks = store.manga_page_bookmarks(self.entry.id).unwrap_or_default();
-        self.in_merged = store.merged_for(self.entry.id).ok().flatten().is_some();
+        self.in_merged = merged_parent(store, self.entry.id);
         if let Some(panel) = &mut self.merge {
             panel.reload(store, self.entry.id);
             self.copies = copies_of(store, self.entry.id);
@@ -121,7 +127,7 @@ impl State {
             edit: None,
             similar: Default::default(),
             merge: None,
-            in_merged: false,
+            in_merged: None,
             refreshing: Vec::new(),
             refresh_failures: Vec::new(),
             copies: Default::default(),
@@ -196,6 +202,8 @@ pub enum Msg {
     /// Open the manga's page on the Source's website in the system browser.
     OpenWeb,
     WebOpened(Result<(), String>),
+    /// Open the merged manga this Source belongs to.
+    OpenMerged(i64),
 }
 
 /// The "Download…" menu on a manga's page.
@@ -348,6 +356,18 @@ impl App {
                 return self.open_migrate(from, Box::new(here));
             }
             Msg::EditInfo => self.open_edit_info(),
+            Msg::OpenMerged(id) => {
+                if matches!(&*state.back, Screen::Manga(m) if m.entry.id == id) {
+                    let back = std::mem::replace(&mut state.back, Box::new(Screen::Library(Default::default())));
+                    s.reload_library();
+                    self.screen = *back;
+                    if let Screen::Manga(m) = &mut self.screen {
+                        m.reload(&s.store);
+                    }
+                    return Task::none();
+                }
+                return self.open_manga_own(id, None);
+            }
             // Back out of the form first (it asks if there are changes).
             Msg::Back if state.edit.is_some() => return self.update_edit_info(edit_info::Msg::Cancel),
             Msg::Back => {
@@ -594,6 +614,28 @@ fn failure_block<'a>(f: &'a inkreel_core::UpdateFailure, loading: bool) -> Eleme
     .into()
 }
 
+/// Shown on a Source's own manga page when it belongs to a merged manga.
+fn merged_note<'a>(id: i64, title: &'a str) -> Element<'a, Message> {
+    let label = if title.is_empty() {
+        "Part of a merged manga.".to_owned()
+    } else {
+        format!("Part of merged manga \"{title}\".")
+    };
+    container(
+        row![
+            ui::muted(label).width(Length::Fill),
+            button(ui::text("Open merged manga").size(13))
+                .on_press(Message::Manga(Msg::OpenMerged(id)))
+                .style(ui::secondary),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 12])
+    .style(ui::surface)
+    .into()
+}
+
 /// Author, artist, Source and status under the title. A name searches every Source for it
 /// (as in Komikku), except on Local Library items.
 fn people_line<'a>(e: &'a LibraryEntry, merged: Option<&merge::Panel>, s: &'a crate::app::Session) -> Element<'a, Message> {
@@ -676,7 +718,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                 // One of a merged manga's Sources is merged already; more are added on that one's page.
                 .push(
                     button(ui::text("Merge"))
-                        .on_press_maybe((e.source != 0 && !state.in_merged).then_some(Message::Merge(merge::Msg::Add)))
+                        .on_press_maybe((e.source != 0 && state.in_merged.is_none()).then_some(Message::Merge(merge::Msg::Add)))
                         .style(ui::secondary),
                 )
                 .push(
@@ -706,6 +748,9 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     .spacing(12);
     if let Some(panel) = state.merge.as_ref().filter(|p| p.open) {
         meta = meta.push(merge::view(panel, &e.title, s));
+    }
+    if let Some((mid, title)) = &state.in_merged {
+        meta = meta.push(merged_note(*mid, title));
     }
     if let Some(f) = s.failure(e.id) {
         meta = meta.push(failure_block(f, state.loading));

@@ -87,7 +87,7 @@ impl App {
         }
         let (Screen::Manga(state), Some(s)) = (&mut self.screen, &mut self.session) else { return Task::none() };
         if let Msg::Add = msg {
-            if state.entry.source == 0 || state.in_merged {
+            if state.entry.source == 0 || state.in_merged.is_some() {
                 return Task::none();
             }
             let into = state.entry.id;
@@ -610,7 +610,7 @@ mod tests {
         let _ = app.update_merge(Msg::Picked(found(2, "A on two")));
         let _ = app.update_merge(Msg::MergeConfirmed);
         let _ = app.update_merge(Msg::OpenSource(a));
-        assert!(page(&app).in_merged);
+        assert!(page(&app).in_merged.is_some());
         let _ = app.update_merge(Msg::Add);
         assert!(matches!(app.screen, Screen::Manga(_)));
         // One that's part of another merged manga is refused, and the search stays.
@@ -881,5 +881,50 @@ mod tests {
         assert_eq!(sort_choices(true)[0].to_string(), "Merged order");
         assert_eq!(sort_choices(false)[0].to_string(), "Source order");
         assert_eq!(SortChoice(ChapterSort::Number, true).to_string(), "Chapter number");
+    }
+
+    #[test]
+    fn a_sources_own_page_names_its_merged_manga_and_can_open_it() {
+        let (_dir, mut app) = App::for_test();
+        let (m, a, _b) = merged(&mut app);
+        // Opened from the merged manga's panel: back is the merged manga, and OpenMerged returns there.
+        let _ = app.open_manga(m, None);
+        let _ = app.update_merge(Msg::OpenSource(a));
+        assert_eq!(page(&app).entry.id, a);
+        assert_eq!(page(&app).in_merged, Some((m, "A".to_owned())));
+        let _ = app.update_manga(manga::Msg::OpenMerged(m));
+        assert_eq!(page(&app).entry.id, m);
+        // Opened directly (e.g. from the Library when Sources are shown): OpenMerged still opens it.
+        let _ = app.open_manga_own(a, None);
+        assert_eq!(page(&app).in_merged, Some((m, "A".to_owned())));
+        let _ = app.update_manga(manga::Msg::OpenMerged(m));
+        assert_eq!(page(&app).entry.id, m);
+    }
+
+    #[test]
+    fn reader_shows_a_chapters_source_on_a_merged_manga_when_the_setting_is_on() {
+        let (_dir, mut app) = App::for_test();
+        let (m, a, _b) = merged(&mut app);
+        let ch = app.session.as_ref().unwrap().store.chapters(a).unwrap()[0].id;
+        // On by default on a merged manga.
+        let _ = app.open_manga(m, None);
+        let _ = app.open_reader_at(ch, None);
+        let Screen::Reader(r) = &app.screen else { panic!("the reader") };
+        let s = app.session.as_ref().unwrap();
+        assert_eq!(crate::screens::reader::chapter_subtitle(r, s), format!("{} · {}", r.chapter.name, s.source_name(1)));
+        // Setting off hides the Source name.
+        app.session.as_ref().unwrap().store.set_setting(crate::screens::reader::SHOW_SOURCE_KEY, "0").unwrap();
+        let _ = app.open_manga(m, None);
+        let _ = app.open_reader_at(ch, None);
+        let Screen::Reader(r) = &app.screen else { panic!("the reader") };
+        let s = app.session.as_ref().unwrap();
+        assert_eq!(crate::screens::reader::chapter_subtitle(r, s), r.chapter.name);
+        // Plain (non-merged) manga never appends the Source name even when the setting is on.
+        app.session.as_ref().unwrap().store.set_setting(crate::screens::reader::SHOW_SOURCE_KEY, "1").unwrap();
+        let _ = app.open_manga_own(a, None);
+        let _ = app.open_reader_at(ch, None);
+        let Screen::Reader(r) = &app.screen else { panic!("the reader") };
+        let s = app.session.as_ref().unwrap();
+        assert_eq!(crate::screens::reader::chapter_subtitle(r, s), r.chapter.name);
     }
 }

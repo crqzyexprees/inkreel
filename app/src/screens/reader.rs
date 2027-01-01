@@ -30,6 +30,8 @@ pub const SPREAD_KEY: &str = "reader_spread";
 pub const AUTO_WEBTOON_KEY: &str = "reader_auto_webtoon";
 /// Profile setting: match the reader background to the page's margin color ("0" = off).
 pub const BG_MATCH_KEY: &str = "reader_bg_match";
+/// Profile setting: show a chapter's Source in the reader bar on a merged manga ("0" = off).
+pub const SHOW_SOURCE_KEY: &str = "reader_show_source";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SpreadMode {
@@ -94,6 +96,10 @@ pub fn auto_webtoon_enabled(store: &ProfileStore) -> bool {
 
 pub fn bg_match_enabled(store: &ProfileStore) -> bool {
     store.setting(BG_MATCH_KEY).ok().flatten().as_deref() != Some("0")
+}
+
+pub fn show_source_enabled(store: &ProfileStore) -> bool {
+    store.setting(SHOW_SOURCE_KEY).ok().flatten().as_deref() != Some("0")
 }
 /// Pages kept decoded around the current one; others are dropped (sizes kept) to bound memory.
 const KEEP_BEHIND: usize = 3;
@@ -207,6 +213,8 @@ pub struct State {
     pub auto_webtoon: bool,
     /// Match the reader background to the current page's margin color.
     pub bg_match: bool,
+    /// Show the chapter's Source in the reader bar on a merged manga.
+    pub show_source: bool,
     /// True when the manga/series has an explicit Reading Mode override or the user picked one.
     mode_overridden: bool,
     /// True after auto-webtoon already switched this chapter.
@@ -357,6 +365,7 @@ impl State {
         let spread = spread_mode(&s.store);
         let auto_webtoon = auto_webtoon_enabled(&s.store);
         let bg_match = bg_match_enabled(&s.store);
+        let show_source = show_source_enabled(&s.store);
         let state = Self {
             width_pct,
             bookmarks: Vec::new(),
@@ -396,6 +405,7 @@ impl State {
             spread,
             auto_webtoon,
             bg_match,
+            show_source,
             mode_overridden,
             auto_switched_webtoon: false,
         };
@@ -1495,7 +1505,20 @@ pub struct Chrome {
     pub controls: bool,
 }
 
-pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome) -> Element<'a, Message> {
+/// Subtitle under the manga title in the reader bar: the chapter name, plus its Source on a
+/// merged manga when that setting is on.
+pub fn chapter_subtitle(state: &State, s: &Session) -> String {
+    if state.show_source && state.manga.merge.is_some() {
+        let (source, _, _) = origin(&state.manga, state.chapter.manga_id);
+        let name = s.source_name(source);
+        if !name.is_empty() {
+            return format!("{} · {}", state.chapter.name, name);
+        }
+    }
+    state.chapter.name.clone()
+}
+
+pub fn view<'a>(state: &'a State, s: &'a Session, window: Size, chrome: Chrome) -> Element<'a, Message> {
     let body: Element<'a, Message> = if state.loading {
         center(ui::muted("Loading chapter…"))
     } else if let Some(e) = &state.error {
@@ -1520,7 +1543,7 @@ pub fn view<'a>(state: &'a State, _s: &'a Session, window: Size, chrome: Chrome)
     let top = container(
         row![
             button(ui::text("← Back")).on_press(Message::Reader(Msg::Back)).style(ui::ghost),
-            column![ui::text(&state.manga.entry.title).size(14), ui::muted(&state.chapter.name)].spacing(0),
+            column![ui::text(&state.manga.entry.title).size(14), ui::muted(chapter_subtitle(state, s))].spacing(0),
             space().width(Length::Fill),
             ui::muted(if state.slots.is_empty() {
                 String::new()
