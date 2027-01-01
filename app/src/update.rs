@@ -267,6 +267,9 @@ impl App {
                 if s.update.progress.take().is_some() {
                     // Chapters found before the cancel are already saved.
                     s.reload_library();
+                    if let crate::app::Screen::Home(_) = self.screen {
+                        self.screen = crate::app::Screen::Home(crate::screens::home::State::load(&s.store, &s.library));
+                    }
                     self.toast("Library Update cancelled");
                 }
             }
@@ -277,6 +280,10 @@ impl App {
                 s.update.progress = None;
                 s.update.handle = None;
                 s.reload_library();
+                // Home's cards are what it found.
+                if let crate::app::Screen::Home(_) = self.screen {
+                    self.screen = crate::app::Screen::Home(crate::screens::home::State::load(&s.store, &s.library));
+                }
                 let queued = std::mem::take(&mut s.update.queued);
                 match result {
                     Ok(r) => {
@@ -576,6 +583,21 @@ mod tests {
         ch(a, &[3.0, 2.0, 1.0]);
         ch(b, &[3.0, 2.0, 1.0]);
         assert_eq!(gained(store, &before), [(m, 1)]);
+    }
+
+    #[test]
+    fn home_shows_what_a_library_update_found() {
+        let (_dir, mut app, [plain, ..]) = merged_library();
+        let _ = app.navigate(crate::app::Tab::Home);
+        let crate::app::Screen::Home(h) = &app.screen else { panic!("Home") };
+        assert!(h.fresh.is_empty());
+        let s = app.session.as_mut().unwrap();
+        let list = [inkreel_core::library::SourceChapter { url: "/p/1".into(), name: "1".into(), chapter_number: 1.0, ..Default::default() }];
+        s.store.sync_chapters(plain, &list).unwrap();
+        s.update.progress = Some((0, 1));
+        let _ = app.update_library_update(Msg::Done(Ok(Report::default())));
+        let crate::app::Screen::Home(h) = &app.screen else { panic!("Home") };
+        assert_eq!(h.fresh.iter().map(|e| e.id).collect::<Vec<_>>(), [plain]);
     }
 
     #[test]

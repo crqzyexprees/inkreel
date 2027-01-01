@@ -771,7 +771,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         button(ui::text(if filters_on { "Filter ●" } else { "Filter" }).size(14))
             .on_press(Message::Manga(Msg::ShowChapterFilters))
             .style(if state.show_chapter_filters || filters_on { ui::secondary } else { ui::ghost }),
-        pick_list(&ChapterSort::ALL[..], Some(state.view.sort()), |v| Message::Manga(Msg::SortBy(v)))
+        pick_list(sort_choices(state.merge.is_some()), Some(SortChoice(state.view.sort(), state.merge.is_some())), |v| Message::Manga(Msg::SortBy(v.0)))
             .style(ui::select).font(ui::look().font)
             .text_size(14),
         ui::link_button(order_label(state.view), Message::Manga(Msg::FlipOrder)),
@@ -1010,6 +1010,24 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// A chapter sort as the menu names it. A merged manga's "Source order" is the order the merge
+/// puts its Sources' chapters in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SortChoice(pub ChapterSort, pub bool);
+
+impl std::fmt::Display for SortChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SortChoice(ChapterSort::Source, true) => f.write_str("Merged order"),
+            SortChoice(sort, _) => sort.fmt(f),
+        }
+    }
+}
+
+pub fn sort_choices(merged: bool) -> Vec<SortChoice> {
+    ChapterSort::ALL.iter().map(|&s| SortChoice(s, merged)).collect()
 }
 
 #[cfg(test)]

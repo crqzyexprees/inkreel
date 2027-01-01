@@ -873,4 +873,13 @@ mod tests {
         s.reload_library();
         assert!(s.in_library_keys().contains(&(2, "/B")), "its page opens the merged manga in the Library");
     }
+
+    #[test]
+    fn a_merged_mangas_sort_menu_says_merged_order() {
+        use crate::screens::manga::{sort_choices, SortChoice};
+        use inkreel_core::chapter_view::ChapterSort;
+        assert_eq!(sort_choices(true)[0].to_string(), "Merged order");
+        assert_eq!(sort_choices(false)[0].to_string(), "Source order");
+        assert_eq!(SortChoice(ChapterSort::Number, true).to_string(), "Chapter number");
+    }
 }
