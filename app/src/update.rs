@@ -171,20 +171,44 @@ fn targets(store: &ProfileStore, library_all: &[inkreel_core::LibraryEntry], ins
         .filter(|(id, ..)| !library_all.iter().any(|m| m.id == *id))
         .filter_map(|(id, ..)| store.manga(*id).ok().flatten())
         .collect();
+    targets_of(library_all, &outside, &sources, &of_merged, installed, only)
+}
+
+/// `targets` once the store is read: `sources` as `merged_update_sources` gives them, and
+/// `of_merged` the manga that are Sources of any merged manga.
+fn targets_of(
+    library_all: &[inkreel_core::LibraryEntry],
+    outside: &[inkreel_core::LibraryEntry],
+    sources: &[(i64, Vec<i64>, bool)],
+    of_merged: &HashSet<i64>,
+    installed: &HashSet<i64>,
+    only: Option<&HashSet<i64>>,
+) -> Vec<Target> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for m in library_all.iter().chain(&outside).filter(|m| m.source != inkreel_core::MERGED_SOURCE) {
-        let (shown, title, merged) = match sources.iter().find(|(id, ..)| *id == m.id) {
+    for m in library_all.iter().chain(outside).filter(|m| m.source != inkreel_core::MERGED_SOURCE) {
+        let merged = match sources.iter().find(|(id, ..)| *id == m.id) {
             Some((_, _, false)) => continue,
-            Some((_, merged, true)) => (*merged, library_all.iter().find(|x| x.id == *merged).map_or(&m.title, |x| &x.title), Some(*merged)),
+            // In two merged manga (the phone allows it): under the one asked for, else the older.
+            Some((_, merged, true)) => Some(only.and_then(|ids| merged.iter().find(|x| ids.contains(x))).or(merged.first()).copied()),
             None if of_merged.contains(&m.id) => continue,
-            None => (m.id, &m.title, None),
+            None => None,
+        };
+        let (shown, title) = match merged.flatten() {
+            Some(merged) => (merged, library_all.iter().find(|x| x.id == merged).map_or(&m.title, |x| &x.title)),
+            None => (m.id, &m.title),
         };
         if only.is_none_or(|ids| ids.contains(&m.id) || ids.contains(&shown)) && checked(m) && installed.contains(&m.source) && seen.insert(m.id) {
-            out.push(Target { manga_id: m.id, source: m.source, url: m.url.clone(), title: title.clone(), source_title: m.source_title.clone(), merged });
+            out.push(Target { manga_id: m.id, source: m.source, url: m.url.clone(), title: title.clone(), source_title: m.source_title.clone(), merged: merged.flatten() });
         }
     }
     out
+}
+
+/// The Sources of merged manga in the Library with "Check for new chapters" off everywhere:
+/// Library Update leaves them out, in the Library themselves or not.
+pub fn unchecked_sources(store: &ProfileStore) -> HashSet<i64> {
+    store.merged_update_sources().unwrap_or_default().into_iter().filter(|(_, _, on)| !on).map(|(id, ..)| id).collect()
 }
 
 impl App {
@@ -495,6 +519,39 @@ mod tests {
         s.store.set_in_library(m, false).unwrap();
         s.reload_library();
         assert_eq!(ids(s), [plain]);
+    }
+
+    #[test]
+    fn a_source_with_updates_off_isnt_missing_its_extension() {
+        let (_dir, mut app, [_plain, _a, _b, m]) = merged_library();
+        let s = app.session.as_mut().unwrap();
+        s.sources_loaded = true;
+        s.sources.clear();
+        s.reload_library();
+        assert_eq!(s.unchecked_missing_extension(), 3);
+        let b_ref = s.store.merge_sources(m).unwrap()[1].ref_id;
+        s.store.set_merge_updates(b_ref, false).unwrap();
+        s.reload_library();
+        assert_eq!(s.unchecked_missing_extension(), 2);
+    }
+
+    #[test]
+    fn a_source_in_two_merged_manga_is_checked_for_either() {
+        let (_dir, app, [_plain, a, b, m]) = merged_library();
+        let s = app.session.as_ref().unwrap();
+        let installed: HashSet<i64> = [1, 2].into();
+        // As the phone can send it: B in a second merged manga (m2) too.
+        let m2 = 1000;
+        let sources = [(a, vec![m], true), (b, vec![m, m2], true)];
+        let of_merged: HashSet<i64> = [a, b].into();
+        let outside: Vec<_> = [b].iter().filter_map(|id| s.store.manga(*id).ok().flatten()).collect();
+        let of = |only: Option<i64>| -> Vec<(i64, Option<i64>)> {
+            let only: Option<HashSet<i64>> = only.map(|x| [x].into());
+            targets_of(&s.library_all, &outside, &sources, &of_merged, &installed, only.as_ref()).into_iter().map(|t| (t.manga_id, t.merged)).collect()
+        };
+        assert!(of(None).contains(&(b, Some(m))), "under the older");
+        assert!(of(Some(m)).contains(&(b, Some(m))));
+        assert_eq!(of(Some(m2)), [(b, Some(m2))], "asked for the second one, it's checked for it");
     }
 
     #[test]

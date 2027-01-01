@@ -698,7 +698,7 @@ impl ProfileStore {
                             params![fav, now_ms as i64, id],
                         )?;
                         if !fav {
-                            self.db.execute("DELETE FROM update_failure WHERE manga_id = ?1", [id])?;
+                            self.forget_failures_unchecked(Some(id))?;
                         }
                     }
                     'k' => {

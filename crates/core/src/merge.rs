@@ -329,12 +329,14 @@ impl ProfileStore {
 
     /// [`Self::set_in_library`], in the caller's transaction.
     fn put_in_library(&self, manga_id: i64, on: bool) -> Result<()> {
+        // The merged manga first: out of the Library, its Sources aren't checked any more.
+        self.set_favorite(manga_id, on)?;
         if self.is_merged(manga_id)? {
             for id in self.merge_sources(manga_id)?.into_iter().filter_map(|s| s.manga_id) {
                 self.set_favorite(id, on)?;
             }
         }
-        self.set_favorite(manga_id, on)
+        Ok(())
     }
 
     fn reference(&self, merged: i64, source: i64, url: &str) -> Result<Option<i64>> {
@@ -515,28 +517,34 @@ impl ProfileStore {
     pub fn set_merge_updates(&self, ref_id: i64, on: bool) -> Result<()> {
         self.db.execute("UPDATE merged SET get_chapter_updates = ?1 WHERE id = ?2 AND manga_source != ?3", params![on, ref_id, MERGED_SOURCE])?;
         if !on {
-            // No longer checked, so it can't be failing to update.
-            self.db.execute("DELETE FROM update_failure WHERE manga_id = (SELECT manga_id FROM merged WHERE id = ?1)", [ref_id])?;
+            // No longer checked (unless by another merged manga), so it can't be failing to update.
+            let manga: Option<i64> = self.db.query_row("SELECT manga_id FROM merged WHERE id = ?1", [ref_id], |r| r.get(0)).optional()?.flatten();
+            if let Some(id) = manga {
+                self.forget_failures_unchecked(Some(id))?;
+            }
         }
         Ok(())
     }
 
     /// The Sources of every merged manga in the Library: (the Source's manga, the merged
     /// manga, whether it's checked for new chapters). A manga in two merged manga is listed
-    /// once, under the older, and checked if either says so.
-    pub fn merged_update_sources(&self) -> Result<Vec<(i64, i64, bool)>> {
+    /// once, under the older first, and checked if either says so.
+    pub fn merged_update_sources(&self) -> Result<Vec<(i64, Vec<i64>, bool)>> {
         let mut stmt = self.db.prepare(
             "SELECT r.manga_id, r.merge_id, r.get_chapter_updates FROM merged r JOIN manga mm ON mm.id = r.merge_id
              WHERE r.manga_id IS NOT NULL AND r.manga_source != ?1 AND mm.favorite = 1
              ORDER BY mm.date_added, mm.id, r.chapter_priority, r.manga_source, r.manga_url",
         )?;
         let rows = stmt.query_map([MERGED_SOURCE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        let mut out: Vec<(i64, i64, bool)> = Vec::new();
+        let mut out: Vec<(i64, Vec<i64>, bool)> = Vec::new();
         for row in rows {
             let (manga, merged, updates): (i64, i64, bool) = row?;
             match out.iter_mut().find(|x| x.0 == manga) {
-                Some(first) => first.2 |= updates,
-                None => out.push((manga, merged, updates)),
+                Some(first) => {
+                    first.1.push(merged);
+                    first.2 |= updates;
+                }
+                None => out.push((manga, vec![merged], updates)),
             }
         }
         Ok(out)
@@ -1111,6 +1119,28 @@ mod tests {
         assert!(!store.covers_dir().join(format!("{m2}.jpg")).is_file() && !cached.is_file());
     }
 
+    #[test]
+    fn a_sources_update_failure_follows_whether_its_checked() {
+        let (_dir, store) = store();
+        let (a, b) = (manga(&store, 1, "A", true), manga(&store, 2, "B", true));
+        let m = store.merge_manga(a, b).unwrap().id();
+        let listed = || store.update_failures().unwrap().into_iter().map(|f| f.manga_id).collect::<Vec<_>>();
+        store.record_update_failure(b, "HTTP error 404").unwrap();
+        // Out of the Library itself, it's still checked for the merged manga: its failure stays.
+        store.set_favorite(b, false).unwrap();
+        assert_eq!(listed(), [b]);
+        store.forget_unchecked_update_failures().unwrap();
+        assert_eq!(listed(), [b]);
+        // With "Check for new chapters" off it isn't checked.
+        let b_ref = store.merge_sources(m).unwrap()[1].ref_id;
+        store.set_merge_updates(b_ref, false).unwrap();
+        store.record_update_failure(b, "HTTP error 404").unwrap();
+        assert!(listed().is_empty());
+        store.forget_unchecked_update_failures().unwrap();
+        store.set_merge_updates(b_ref, true).unwrap();
+        assert!(listed().is_empty());
+    }
+
     // ---- one chapter list -------------------------------------------------------------------
 
     use crate::library::SourceChapter;
@@ -1523,12 +1553,12 @@ mod tests {
         assert_eq!(store.forget_unchecked_update_failures().unwrap(), 0, "a Source out of the Library is still checked");
         let f = store.update_failures().unwrap();
         assert_eq!(f.iter().map(|f| (f.manga_id, f.title.as_str(), f.source, f.merged)).collect::<Vec<_>>(), [(b, "A", 2, Some(m))]);
-        assert_eq!(store.merged_update_sources().unwrap(), [(a, m, true), (b, m, true)]);
+        assert_eq!(store.merged_update_sources().unwrap(), [(a, vec![m], true), (b, vec![m], true)]);
         // Not checked any more: not failing any more.
         let b_ref = store.merge_sources(m).unwrap()[1].ref_id;
         store.set_merge_updates(b_ref, false).unwrap();
         assert!(store.update_failures().unwrap().is_empty());
-        assert_eq!(store.merged_update_sources().unwrap(), [(a, m, true), (b, m, false)]);
+        assert_eq!(store.merged_update_sources().unwrap(), [(a, vec![m], true), (b, vec![m], false)]);
     }
 
     // ---- found by review ----------------------------------------------------------------------

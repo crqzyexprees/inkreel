@@ -78,6 +78,8 @@ pub struct Session {
     /// Every manga whose Source is read from: `library_all`, plus the Sources of merged
     /// manga that aren't in the Library themselves. What needs an Extension.
     pub extension_users: Vec<LibraryEntry>,
+    /// Sources of merged manga in the Library with "Check for new chapters" off.
+    pub unchecked_sources: std::collections::HashSet<i64>,
     /// Manga that a merged manga stands for (its Sources; it may be out of the Library).
     pub merged_sources: std::collections::HashSet<i64>,
     /// What the Library search looks at, for each of `library`; made at the first search after a reload.
@@ -1495,6 +1497,7 @@ impl Session {
         self.library_all = self.store.library_all().unwrap_or_default();
         self.merged_sources = self.store.merged_sources().unwrap_or_default();
         self.extension_users = self.library_all.iter().cloned().chain(self.store.merged_sources_outside().unwrap_or_default()).collect();
+        self.unchecked_sources = update::unchecked_sources(&self.store);
         let show_sources = self.store.setting(inkreel_core::library::SHOW_MERGED_SOURCES_KEY).ok().flatten().as_deref() == Some("1");
         self.library = self.library_all.iter().filter(|m| show_sources || !self.merged_sources.contains(&m.id)).cloned().collect();
         self.library_text.take();
@@ -1523,10 +1526,13 @@ impl Session {
             return 0;
         }
         let installed: std::collections::HashSet<i64> = self.sources.iter().map(|x| x.id).collect();
-        // A merged manga has no Extension of its own; its Sources are counted as themselves.
+        // A merged manga has no Extension of its own; its Sources are counted as themselves,
+        // those with "Check for new chapters" off not at all.
         self.extension_users
             .iter()
-            .filter(|m| m.source != inkreel_core::MERGED_SOURCE && update::checked(m) && !installed.contains(&m.source))
+            .filter(|m| {
+                m.source != inkreel_core::MERGED_SOURCE && update::checked(m) && !installed.contains(&m.source) && !self.unchecked_sources.contains(&m.id)
+            })
             .count()
     }
 
@@ -1643,6 +1649,7 @@ fn new_session(profile: Profile, store: ProfileStore, cfg: RunnerConfig) -> Sess
         library: Vec::new(),
         library_all: Vec::new(),
         extension_users: Vec::new(),
+        unchecked_sources: Default::default(),
         merged_sources: Default::default(),
         library_text: Default::default(),
         categories: Vec::new(),

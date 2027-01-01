@@ -511,8 +511,9 @@ impl ProfileStore {
             params![favorite, now, manga_id],
         )?;
         if !favorite {
-            // Out of the Library = no longer checked by Library Update.
-            self.clear_update_failure(manga_id)?;
+            // Out of the Library = no longer checked by Library Update (unless it's a Source of
+            // a merged manga in it).
+            self.forget_failures_unchecked(Some(manga_id))?;
         }
         Ok(())
     }

@@ -25,12 +25,13 @@ pub struct UpdateFailure {
 }
 
 /// Whether Library Update checks manga `m`: in the Library and no merged manga's Source (a
-/// merged manga out of the Library still stands for it), or a Source of one in the Library.
+/// merged manga out of the Library still stands for it), or a Source of one in the Library
+/// with "Check for new chapters" on.
 fn checked_sql() -> String {
     format!(
-        "((m.favorite = 1 AND {any} IS NULL) OR {in_library} IS NOT NULL)",
+        "((m.favorite = 1 AND {any} IS NULL) OR EXISTS (SELECT 1 FROM merged r JOIN manga mm ON mm.id = r.merge_id
+           WHERE r.manga_id = m.id AND r.manga_source != 6969 AND mm.favorite = 1 AND r.get_chapter_updates = 1))",
         any = crate::library::MERGED_OF.replace('X', "m.id"),
-        in_library = crate::library::MERGED_IN_LIBRARY_OF.replace('X', "m.id")
     )
 }
 
@@ -55,15 +56,20 @@ impl ProfileStore {
     /// Forget failures of manga Library Update no longer checks: out of the Library, or
     /// finished (Completed / Cancelled). Returns how many were forgotten.
     pub fn forget_unchecked_update_failures(&self) -> Result<usize> {
+        self.forget_failures_unchecked(None)
+    }
+
+    /// `forget_unchecked_update_failures` for one manga (it just left the Library, say).
+    pub(crate) fn forget_failures_unchecked(&self, of: Option<i64>) -> Result<usize> {
         Ok(self.db.execute(
             // A merged manga's Sources are checked whether or not they're in the Library, while
             // it's in it.
             &format!(
-                "DELETE FROM update_failure WHERE manga_id NOT IN
+                "DELETE FROM update_failure WHERE (?3 IS NULL OR manga_id = ?3) AND manga_id NOT IN
                    (SELECT m.id FROM manga m WHERE {checked} AND m.status NOT IN (?1, ?2))",
                 checked = checked_sql()
             ),
-            params![FINISHED_STATUSES[0], FINISHED_STATUSES[1]],
+            params![FINISHED_STATUSES[0], FINISHED_STATUSES[1], of],
         )?)
     }
 
