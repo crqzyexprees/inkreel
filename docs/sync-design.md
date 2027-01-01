@@ -242,7 +242,7 @@ merge takes it; every other byte, including fields Inkreel doesn't know, stays a
 wrote it. What the phone took reaches the other computers through the folder at the next sync.
 Checked in the real app with a stand-in phone that follows Komikku's code (read from its
 source), both ways and through a second computer (`docs/superpowers/plans/2026-12-28-komikku-phone-sync.md`);
-not yet with a real phone.
+merged manga also with a real phone (Komikku 1.14.3, through a WebDAV server, 2027-01-01).
 
 **Merged manga** (Komikku's, Source 6969). Komikku's sync only ever adds Sources to a merged
 manga it has, so a change it can't take (a Source removed or moved to another Source, the order,
@@ -263,8 +263,16 @@ Komikku only uploads and restores at the next, so a file still holding a Source 
 kept waits for one more. An Info Source the phone couldn't keep stays as it is here when the
 mode is changed there. A Source it couldn't keep isn't read as a removal, and the
 issue isn't sent again while nothing changes on either side, or until that manga reaches the
-phone. The phone's order is its own: a Source it adds goes where it put it. Restoring a Backup
-made on the phone takes only each merged manga's latest issue, at its first address.
+phone. The phone's order is its own: a Source it adds goes where it put it, and a Source it
+moves only because it added or removed one before it doesn't bring back one removed here. A new
+issue carries this Profile's categories and Edit info (none: none), the rest of the phone's
+copy as it was. A merged manga made again on the phone after it was unmerged here (out of the
+Library, no Sources) arrives whole. With **My own server** the file kept is Inkreel's own
+upload, so a download is taken as the phone's only when the server says it changed since (it
+answers a download asked with its tag) or it differs from the file kept: read as the phone's,
+Inkreel's own file would be taken for what the phone kept of an issue it hasn't had yet. Another
+server, folder or mode forgets the issues sent. Restoring a Backup made on the phone takes only
+each merged manga's latest issue, at its first address.
 
 What is not promised:
 

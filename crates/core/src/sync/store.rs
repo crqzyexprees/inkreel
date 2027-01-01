@@ -169,7 +169,8 @@ fn merged_of_key(key: &str) -> Option<&str> {
 fn merged_waits_for_its_sources(key: &str, state: &State) -> bool {
     let Some(url) = key.strip_prefix(&format!("x{SEP}")) else { return false };
     let prefix = format!("r{SEP}{url}{SEP}");
-    !state.regs.range(prefix.clone()..).next().is_some_and(|(k, _)| k.starts_with(&prefix))
+    // Removal records of an earlier merge at that address don't count.
+    !state.regs.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)).any(|(_, r)| r.value.is_some())
 }
 
 /// Whether `key` is a Feed of a saved search this device has no register for at all (a saved
@@ -901,6 +902,18 @@ impl ProfileStore {
     /// One transaction: a crash leaves either all of it or none. `boot` is which start of the
     /// computer this is and the time since (see [`SharedClock::now_since_boot`]).
     pub fn sync_merge(&self, remote: &[State], wall_ms: u64, boot: Option<(u64, u64)>) -> Result<(usize, usize, State)> {
+        self.sync_merge_with(wall_ms, boot, |_, _, _| remote)
+    }
+
+    /// [`Self::sync_merge`], the states to merge made by `remote` from this Profile's state once
+    /// its local changes are noted, with the clock's offset and the shared time now (in the same
+    /// transaction, so a change made meanwhile can't be missed).
+    pub(crate) fn sync_merge_with<R: AsRef<[State]>>(
+        &self,
+        wall_ms: u64,
+        boot: Option<(u64, u64)>,
+        remote: impl FnOnce(&State, i64, u64) -> R,
+    ) -> Result<(usize, usize, State)> {
         let tx = self.write_tx()?;
         let mut clock = self.sync_clock()?;
         let now = match boot {
@@ -908,8 +921,9 @@ impl ProfileStore {
             None => clock.now(wall_ms),
         };
         let (local_changes, mut state) = self.capture_in(now, clock.offset)?;
+        let remote = remote(&state, clock.offset, now);
         let mut changed = BTreeSet::new();
-        for r in remote {
+        for r in remote.as_ref() {
             clock.observe(wall_ms, r.newest());
             changed.extend(state.merge(r));
         }
@@ -1175,6 +1189,15 @@ mod tests {
     use super::*;
     use crate::library::{MangaDetails, SourceChapter};
     use crate::{DataDir, Profiles};
+
+    #[test]
+    fn settings_wait_for_their_sources_after_an_old_unmerge_too() {
+        let mut st = State::default();
+        st.merge_reg(&merge_source_key("/m", 42, "/a"), &Reg { stamp: Stamp { time: 5, dev: 1 }, value: None });
+        assert!(merged_waits_for_its_sources(&merged_key("/m"), &st));
+        st.merge_reg(&merge_source_key("/m", 42, "/b"), &Reg { stamp: Stamp { time: 6, dev: 1 }, value: Some(merge_source_value(true, 0, false, None, None)) });
+        assert!(!merged_waits_for_its_sources(&merged_key("/m"), &st));
+    }
 
     struct Device {
         _dir: tempfile::TempDir,

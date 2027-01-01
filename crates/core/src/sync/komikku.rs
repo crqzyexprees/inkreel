@@ -78,17 +78,31 @@ fn manga_custom_patch(m: &tachibk::BackupManga) -> Option<tachibk::raw::CustomEd
 
 use crate::merge::{issue_address, issue_of};
 
-/// Where each merged manga's current entry is in the file, by identity.
+/// Where each merged manga's current entry is in the file, by identity: its highest issue in the
+/// Library, else its highest (a merged manga made again on the phone, after it was out of its
+/// Library here and there, is at its first address and in the Library).
 fn current_merged(file: &tachibk::Backup) -> HashMap<&str, usize> {
-    let mut current: HashMap<&str, (u32, usize)> = HashMap::new();
+    let mut current: HashMap<&str, ((bool, u32), usize)> = HashMap::new();
     for (i, m) in file.manga.iter().enumerate().filter(|(_, m)| m.source_id() == crate::MERGED_SOURCE) {
         let Some((identity, n)) = m.url.as_deref().map(issue_of) else { continue };
-        let at = current.entry(identity).or_insert((n, i));
-        if n >= at.0 {
-            *at = (n, i);
+        let rank = (m.is_favorite(), n);
+        let at = current.entry(identity).or_insert((rank, i));
+        if rank >= at.0 {
+            *at = (rank, i);
         }
     }
     current.into_iter().map(|(k, v)| (k, v.1)).collect()
+}
+
+/// The highest issue of the merged manga `identity` a file has, in the Library or not.
+fn highest_issue(file: &tachibk::Backup, identity: &str) -> Option<u32> {
+    file.manga
+        .iter()
+        .filter(|m| m.source_id() == crate::MERGED_SOURCE)
+        .filter_map(|m| m.url.as_deref().map(issue_of))
+        .filter(|(id, _)| *id == identity)
+        .map(|(_, n)| n)
+        .max()
 }
 
 /// What the `i`-th manga of a file is to this Profile: its Source and address, a merged
@@ -220,6 +234,13 @@ impl MergedNews {
     fn unchanged(&self) -> bool {
         self.seen.as_deref().and_then(cmp_of).is_some_and(|s| self.value.as_deref().and_then(cmp_of) == Some(s))
     }
+
+    /// A Source the phone had and has, changed in its place only: its places count from the
+    /// first, so one added or removed before it moves it.
+    fn moved_only(&self) -> bool {
+        let (Some(s), Some(v)) = (self.seen.as_deref().and_then(cmp_of), self.value.as_deref().and_then(cmp_of)) else { return false };
+        self.key.starts_with('r') && s != v && (0..3).filter(|&i| i != 1).all(|i| s.get(i) == v.get(i))
+    }
 }
 
 /// What a phone's picture `now` of the merged manga `identity` says against `then`, what it
@@ -255,6 +276,13 @@ fn merged_news(
 /// restore drops a reference whose manga the phone hasn't got. `file` is the phone's first with
 /// that issue (what it restored); a manga it has is in it, or a Source of another of its merged
 /// manga entries there. One that reached it since came too late.
+/// [`keepable`] for an issue the phone holds as `now`: a Source it still has is none it dropped.
+fn kept_of(pic: MergePic, file: &tachibk::Backup, address: &str, now: &MergePic) -> MergePic {
+    let can = keepable(pic.clone(), file, address);
+    let still = |s: &(i64, String, bool, bool)| now.sources.iter().any(|n| n.0 == s.0 && n.1 == s.1);
+    MergePic { sources: pic.sources.into_iter().filter(|s| can.sources.contains(s) || still(s)).collect(), ..pic }.settled()
+}
+
 fn keepable(pic: MergePic, file: &tachibk::Backup, address: &str) -> MergePic {
     let has = |source: i64, url: &str| {
         file.manga.iter().any(|m| {
@@ -421,8 +449,6 @@ pub(crate) fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>
     let base_merged: HashMap<&str, &tachibk::BackupManga> =
         base.iter().flat_map(|b| &b.manga).filter(|m| m.source_id() == crate::MERGED_SOURCE).filter_map(|m| Some((m.url.as_deref()?, m))).collect();
     let settling = settling(issued, file, base);
-    // The issue of a merged manga a file has as current.
-    let issue_in = |b: &tachibk::Backup, cur: &HashMap<&str, usize>, identity: &str| cur.get(identity).and_then(|&j| b.manga[j].url.as_deref()).map(|u| issue_of(u).1);
     let same_here = |key: &str, v: &[u8]| held.regs.get(key).and_then(|h| h.value.as_deref()).and_then(cmp_of) == cmp_of(v);
     // A merged manga's register changed on the phone: it has no time of its own, so the entry's
     // is used (`at`), and when this Profile's value is what the phone had seen, it's later.
@@ -453,20 +479,30 @@ pub(crate) fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>
                 continue;
             }
             let address = m.url.as_deref().unwrap_or_default();
-            let (n, then) = (issue_of(address).1, base.and_then(|b| issue_in(b, &base_current, url)));
-            if then.is_some_and(|then| n < then) {
+            let n = issue_of(address).1;
+            let then = base.and_then(|b| highest_issue(b, url));
+            // A copy from before it took the latest issue: it hasn't that issue at all.
+            if then.is_some_and(|then| highest_issue(file, url).unwrap_or(0) < then) {
                 stale.insert(url);
                 continue;
             }
             let sent = issued.get(url).filter(|i| i.address == address);
+            // Made again on the phone, out of the Library here with no Sources (unmerged): all of
+            // it is news.
+            let was = base_manga.get(&(source, url));
+            let made_again = m.is_favorite() && was.is_none_or(|w| !w.is_favorite()) && our_pic(held, url).is_none();
             match (base_merged.get(address), sent) {
-                (Some(w), _) if settling.contains(url) => seen = base.map(|b| keepable(phone_pic(w), b, address)),
+                _ if made_again => {}
+                (Some(w), _) if settling.contains(url) => seen = base.map(|b| kept_of(phone_pic(w), b, address, &phone_pic(m))),
                 (Some(w), _) => seen = Some(phone_pic(w)),
                 (None, Some(i)) => {
                     own = i.kept.is_some();
                     seen = Some(i.kept.clone().unwrap_or_else(|| keepable(i.sent.clone(), file, address)));
                 }
                 (None, None) => unknown_issue = then.is_some_and(|then| n > then),
+            }
+            if made_again {
+                unknown_issue = false;
             }
         }
         let was = base_manga.get(&(source, url)).copied();
@@ -565,6 +601,10 @@ pub(crate) fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>
         // entry's is used, and a change is told from its last file.
         if source == crate::MERGED_SOURCE && !unknown_issue {
             for n in merged_news(url, &phone_pic(m), seen.as_ref(), behind || !own, held, ride_of(&by_address, m)) {
+                // Moved only by a Source added or removed before it, one removed here stays so.
+                if n.moved_only() && held.regs.get(&n.key).is_some_and(|h| h.value.is_none()) {
+                    continue;
+                }
                 if n.value.as_deref().is_none_or(|v| !same_here(&n.key, v)) {
                     let (stamp, unchanged) = (if own { merged_at(&n, edit_at) } else { edit_at }, n.unchanged());
                     put(n.key, stamp, n.value, unchanged);
@@ -587,6 +627,9 @@ pub(crate) fn phone_state(file: &tachibk::Backup, base: Option<&tachibk::Backup>
         let behind = fav_s < w.favorite_modified_at.unwrap_or(0) || m.version < w.version;
         let edit_at = at(m.last_modified_at.saturating_mul(1000).max(fav_s.saturating_mul(1000)));
         for n in merged_news(identity, &phone_pic(m), Some(&phone_pic(w)), behind, held, ride_of(&by_address, m)) {
+            if n.moved_only() && held.regs.get(&n.key).is_some_and(|h| h.value.is_none()) {
+                continue;
+            }
             if !n.unchanged() && n.value.as_deref().is_none_or(|v| !same_here(&n.key, v)) {
                 put(n.key.clone(), merged_at(&n, edit_at), n.value, false);
             }
@@ -772,7 +815,8 @@ pub(crate) fn file_edits_with(file: &tachibk::Backup, merged: &State, offset: i6
             if kept_as_sent || last.is_some_and(|i| i.kept.is_none()) {
                 // (Falls through: its Library state and categories are still kept in step.)
             } else {
-                let next = issue_address(url, issue_of(&address).1 + 1);
+                // Above every issue the phone has, in its Library or not.
+                let next = issue_address(url, highest_issue(file, url).unwrap_or(0) + 1);
                 let mreg_at = merged.regs.get(&manga_key(source, url)).map_or(0, |r| r.stamp.time);
                 let (names, member_at) = members(source, url);
                 let at = phone_ms(changed_at.max(mreg_at).max(member_at));
@@ -791,18 +835,18 @@ pub(crate) fn file_edits_with(file: &tachibk::Backup, merged: &State, offset: i6
                     history: vec![],
                     ..m.clone()
                 };
-                if !names.is_empty() {
-                    new.categories = order_of(&names);
-                }
-                if let Some(custom) = custom_of(source, url) {
-                    new.custom_title = custom.title;
-                    new.custom_author = custom.author;
-                    new.custom_artist = custom.artist;
-                    new.custom_description = custom.description;
-                    new.custom_genre = custom.genre;
-                    new.custom_status = custom.status;
-                    new.custom_thumbnail_url = custom.thumbnail_url;
-                }
+                // This Profile's categories and Edit info (none: none), not the old entry's: a new
+                // entry on the phone takes them all. Its details are the phone's (Komikku brings
+                // them up to date from its Info Source).
+                new.categories = order_of(&names);
+                let custom = custom_of(source, url).unwrap_or_default();
+                new.custom_title = custom.title;
+                new.custom_author = custom.author;
+                new.custom_artist = custom.artist;
+                new.custom_description = custom.description;
+                new.custom_genre = custom.genre;
+                new.custom_status = custom.status;
+                new.custom_thumbnail_url = custom.thumbnail_url;
                 e.add_manga.push(new);
                 // The same issue again (the phone's file is from before it took it): what it kept
                 // of it still stands.
@@ -1174,12 +1218,13 @@ pub fn serve(store: &crate::ProfileStore, base: Option<&[u8]>, wall_ms: u64) -> 
 fn exchange(store: &crate::ProfileStore, file: &[u8], base: Option<&[u8]>, wall_ms: u64, uploaded: bool) -> crate::Result<(BridgeReport, Vec<u8>)> {
     let phone = decode(file)?;
     let base = base.map(decode).transpose()?;
-    let held = store.sync_state()?;
-    let mut clock = store.sync_clock()?;
-    let (offset, now) = (clock.offset, clock.now(wall_ms));
     let was_issued = store.phone_issued()?;
-    let news = phone_state(&phone, base.as_ref(), &held, offset, now, &was_issued);
-    let (_, taken, merged) = store.sync_merge(&[news], wall_ms, None)?;
+    // Read against this Profile's state with its latest changes noted, in the same transaction.
+    let mut offset = 0;
+    let (_, taken, merged) = store.sync_merge_with(wall_ms, None, |held, at, now| {
+        offset = at;
+        [phone_state(&phone, base.as_ref(), held, at, now, &was_issued)]
+    })?;
     let kept = if uploaded { with_kept(&was_issued, &phone, base.as_ref()) } else { was_issued.clone() };
     let (edits, issued) = file_edits_with(&phone, &merged, offset, &kept);
     if issued != was_issued {
@@ -1656,11 +1701,18 @@ mod bridge_tests {
         base: Option<Vec<u8>>,
         /// How far the phone's clock is from this computer's (ms).
         skew: i64,
+        /// "My own server": the file on the WebDAV server, which the phone and Inkreel each
+        /// download, change and upload; how many uploads it has had (its tag); whether it
+        /// gives tags; the tag Inkreel holds.
+        server: Option<Vec<u8>>,
+        uploads: u64,
+        tags: bool,
+        inkreel_tag: Option<u64>,
     }
 
     fn bench() -> Bench {
         let (dir, store) = profile();
-        let mut b = Bench { _dir: dir, store, phone: StandInPhone::default(), base: None, skew: 0 };
+        let mut b = Bench { _dir: dir, store, phone: StandInPhone::default(), base: None, skew: 0, server: None, uploads: 0, tags: true, inkreel_tag: None };
         b.tick();
         b
     }
@@ -1670,6 +1722,62 @@ mod bridge_tests {
         fn tick(&mut self) {
             std::thread::sleep(std::time::Duration::from_millis(3));
             self.phone.now_ms = wall() as i64 + self.skew;
+        }
+
+        /// One Komikku sync with "My own server".
+        fn phone_round(&mut self) {
+            self.tick();
+            let served = self.server.as_deref().map(|s| Backup::decode_bytes(s).unwrap());
+            self.server = Some(self.phone.sync(served.as_ref()).encode_to_vec());
+            self.uploads += 1;
+            self.tick();
+        }
+
+        /// One sync of Inkreel's with "My own server", as `phone_client` does it: the server's
+        /// file is downloaded (asked with the tag held, when there's a file kept), taken, and
+        /// what changed is uploaded.
+        fn inkreel_round(&mut self) -> BridgeReport {
+            let kept = self.store.phone_kept().unwrap();
+            let asked = self.inkreel_tag.filter(|_| kept.is_some());
+            let (report, out, held) = match self.server.clone() {
+                None => {
+                    let (r, out) = self.store.phone_take(None, wall()).unwrap();
+                    (r, out, None)
+                }
+                Some(_) if self.tags && asked == Some(self.uploads) => {
+                    let (r, out) = self.store.phone_take(None, wall()).unwrap();
+                    (r, out, kept)
+                }
+                Some(bytes) => {
+                    self.inkreel_tag = self.tags.then_some(self.uploads);
+                    let (r, out) = self.store.phone_take_download(&bytes, asked.is_some(), wall()).unwrap();
+                    (r, out, Some(bytes))
+                }
+            };
+            let same = match &held {
+                Some(h) => *h == out.bytes,
+                None => out.bytes.is_empty(),
+            };
+            if !same {
+                self.server = Some(out.bytes.clone());
+                self.uploads += 1;
+                self.store.phone_keep(&out.bytes).unwrap();
+                self.inkreel_tag = self.tags.then_some(self.uploads);
+            }
+            BridgeReport { taken: report.taken, told: if same { 0 } else { report.told.max(1) } }
+        }
+
+        /// A sync of each, the phone's first, until two in a row change nothing.
+        fn client_settle(&mut self, n: usize) {
+            let mut quiet = 0;
+            for _ in 0..n {
+                self.phone_round();
+                quiet = if self.inkreel_round() == BridgeReport::default() { quiet + 1 } else { 0 };
+                if quiet == 2 {
+                    return;
+                }
+            }
+            panic!("still syncing after {n} rounds");
         }
 
         /// One Komikku sync: it downloads what the server serves now, merges, uploads. What
@@ -2357,6 +2465,218 @@ mod bridge_tests {
         b.settle(8);
         assert_eq!(merged_here(&b.store).2, crate::Duplicates::All);
         assert_eq!(sources_here(&b.store).into_iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(), [("/manga/1".to_owned(), false), ("/manga/2".to_owned(), true)]);
+    }
+
+    // ---- Found by the deep scan ----
+
+    #[test]
+    fn a_merged_manga_made_again_on_the_phone_after_unmerge_here_arrives() {
+        let (mut b, m) = merged_and_synced();
+        remove_here(&b, m, 2);
+        rounds(&mut b, 3);
+        b.settle(8);
+        b.store.unmerge(m).unwrap();
+        rounds(&mut b, 3);
+        b.settle(8);
+        assert!(current_on_phone(&b).is_empty(), "out of the phone's Library");
+        // Later, manga 1 merged with manga 3 on the phone: Komikku drops the one at that address
+        // (out of its Library) and makes it afresh.
+        b.skew += 60_000;
+        b.tick();
+        b.phone.db.manga.retain(|x| !(x.source_id() == 6969 && x.url.as_deref() == Some("/manga/1")));
+        b.phone.add(phone_merged("/manga/1", &[1, 3], 0));
+        rounds(&mut b, 4);
+        b.settle(8);
+        let here = merged_here(&b.store);
+        assert_eq!((here.0, here.1), (true, urls(&[1, 3])));
+        assert_eq!(current_on_phone(&b).into_iter().map(|e| e.2).collect::<Vec<_>>(), [urls(&[1, 3])]);
+    }
+
+    #[test]
+    fn a_source_added_here_the_phone_hasnt_stays() {
+        // Found on the real phone: Komikku's first upload after it takes the issue still has the
+        // reference (it uploads before it restores), the next has dropped it.
+        let (mut b, m) = merged_and_synced();
+        let extra = add_here(&b.store, 4, 2);
+        b.store.merge_manga(m, extra).unwrap();
+        b.store.set_favorite(extra, false).unwrap();
+        rounds(&mut b, 4);
+        b.settle(8);
+        assert_eq!(merged_here(&b.store).1, urls(&[1, 2, 3, 4]), "it stays a Source here");
+        assert_eq!(current_on_phone(&b).into_iter().map(|e| e.2).collect::<Vec<_>>(), [urls(&[1, 2, 3])]);
+    }
+
+    /// [`merged_and_synced`] through "My own server".
+    fn merged_and_synced_by_server() -> (Bench, i64) {
+        let mut b = bench();
+        let ids = [add_here(&b.store, 1, 2), add_here(&b.store, 2, 2), add_here(&b.store, 3, 2)];
+        let m = b.store.merge_manga(ids[0], ids[1]).unwrap().id();
+        b.store.merge_manga(m, ids[2]).unwrap();
+        b.client_settle(8);
+        assert_eq!(current_on_phone(&b), [("/manga/1".to_owned(), true, urls(&[1, 2, 3]))]);
+        (b, m)
+    }
+
+    #[test]
+    fn by_server_a_source_added_here_the_phone_hasnt_stays() {
+        // Found on the real phone, with "My own server": the file kept here is Inkreel's own
+        // upload, the issue in it.
+        let (mut b, m) = merged_and_synced_by_server();
+        let extra = add_here(&b.store, 4, 2);
+        b.store.merge_manga(m, extra).unwrap();
+        b.store.set_favorite(extra, false).unwrap();
+        b.client_settle(10);
+        assert_eq!(merged_here(&b.store).1, urls(&[1, 2, 3, 4]), "it stays a Source here");
+        assert_eq!(current_on_phone(&b).into_iter().map(|e| e.2).collect::<Vec<_>>(), [urls(&[1, 2, 3])]);
+    }
+
+    #[test]
+    fn by_a_server_without_tags_a_source_added_here_the_phone_hasnt_stays() {
+        // Inkreel downloads its own upload whole before the phone has synced: it isn't what the
+        // phone kept of the issue.
+        let (mut b, m) = merged_and_synced_by_server();
+        b.tags = false;
+        let extra = add_here(&b.store, 4, 2);
+        b.store.merge_manga(m, extra).unwrap();
+        b.store.set_favorite(extra, false).unwrap();
+        for _ in 0..3 {
+            b.inkreel_round();
+        }
+        b.client_settle(10);
+        assert_eq!(merged_here(&b.store).1, urls(&[1, 2, 3, 4]), "it stays a Source here");
+        assert_eq!(current_on_phone(&b).into_iter().map(|e| e.2).collect::<Vec<_>>(), [urls(&[1, 2, 3])]);
+        // And a change here still goes out.
+        remove_here(&b, m, 1);
+        b.client_settle(10);
+        assert_eq!(current_on_phone(&b).into_iter().map(|e| e.2).collect::<Vec<_>>(), [urls(&[1, 3])]);
+    }
+
+    #[test]
+    fn by_server_a_source_removed_here_is_removed_on_the_phone() {
+        let (mut b, m) = merged_and_synced_by_server();
+        remove_here(&b, m, 1);
+        b.client_settle(10);
+        assert_eq!(merged_here(&b.store).1, urls(&[1, 3]));
+        assert_eq!(current_on_phone(&b).into_iter().map(|e| e.2).collect::<Vec<_>>(), [urls(&[1, 3])]);
+    }
+
+    #[test]
+    fn by_server_changes_on_the_phone_arrive() {
+        let (mut b, _) = merged_and_synced_by_server();
+        b.phone.add(phone_manga(4, 1));
+        let e = phone_entry(&mut b, "/manga/1");
+        e.merged_manga_references.retain(|r| r.manga_url != "/manga/2");
+        e.merged_manga_references.push(phone_ref("/manga/1", 4, 0));
+        b.client_settle(10);
+        assert_eq!(merged_here(&b.store).1, urls(&[1, 4, 3]));
+        set_mode_on_phone(&mut b, "/manga/1", 2);
+        b.client_settle(10);
+        assert_eq!(merged_here(&b.store).2, crate::Duplicates::MostChapters);
+    }
+
+    #[test]
+    fn by_server_a_change_on_the_phone_right_after_an_issue_arrives() {
+        let (mut b, m) = merged_and_synced_by_server();
+        remove_here(&b, m, 2);
+        // Inkreel uploads the issue; the phone takes it and its mode is changed there before
+        // Inkreel's next sync.
+        b.inkreel_round();
+        b.phone_round();
+        let current = current_on_phone(&b)[0].0.clone();
+        set_mode_on_phone(&mut b, &current, 2);
+        b.client_settle(10);
+        assert_eq!((merged_here(&b.store).1, merged_here(&b.store).2), (urls(&[1, 2]), crate::Duplicates::MostChapters));
+    }
+
+    #[test]
+    fn a_source_removed_here_stays_removed_when_the_phone_removes_another_meanwhile() {
+        let (mut b, m) = merged_and_synced();
+        remove_here(&b, m, 1);
+        b.tick();
+        let now_s = b.phone.now_ms / 1000;
+        let e = phone_entry(&mut b, "/manga/1");
+        e.merged_manga_references.retain(|r| r.manga_url != "/manga/1");
+        e.last_modified_at = now_s;
+        rounds(&mut b, 4);
+        b.settle(8);
+        assert_eq!(merged_here(&b.store).1, urls(&[3]));
+    }
+
+    #[test]
+    fn a_source_removed_here_stays_removed_when_the_phone_adds_one_meanwhile() {
+        let (mut b, m) = merged_and_synced();
+        remove_here(&b, m, 2);
+        b.tick();
+        let now_s = b.phone.now_ms / 1000;
+        b.phone.add(phone_manga(4, 1));
+        let e = phone_entry(&mut b, "/manga/1");
+        e.merged_manga_references.push(phone_ref("/manga/1", 4, 0));
+        e.last_modified_at = now_s;
+        rounds(&mut b, 4);
+        b.settle(8);
+        assert_eq!(merged_here(&b.store).1, urls(&[1, 4, 2]));
+    }
+
+    #[test]
+    fn edit_info_cleared_here_stays_cleared_through_a_new_issue() {
+        let (mut b, m) = merged_and_synced();
+        b.store.set_manga_edit(m, &crate::MangaEdit { title: Some("Foo".into()), ..Default::default() }).unwrap();
+        rounds(&mut b, 3);
+        b.settle(8);
+        assert_eq!(phone_entry(&mut b, "/manga/1").custom_title.as_deref(), Some("Foo"));
+        b.store.set_manga_edit(m, &crate::MangaEdit::default()).unwrap();
+        remove_here(&b, m, 2);
+        rounds(&mut b, 4);
+        b.settle(8);
+        assert_eq!(b.store.manga_edit(m).unwrap().title, None);
+        let current = current_on_phone(&b)[0].0.clone();
+        assert_eq!(phone_entry(&mut b, &current).custom_title, None);
+    }
+
+    #[test]
+    fn a_source_removed_here_during_the_phones_first_sync_stays_removed() {
+        let mut b = bench();
+        b.phone.add(phone_manga(9, 1));
+        let (m, _) = merged_with_one_the_phone_hasnt(&b);
+        b.round();
+        remove_here(&b, m, 1);
+        rounds(&mut b, 4);
+        b.settle(8);
+        assert_eq!(merged_here(&b.store).1, urls(&[1]));
+    }
+
+    #[test]
+    fn a_change_here_not_noted_yet_and_one_on_the_phone_both_stay() {
+        let mut b = paired();
+        // Read here, not yet noted for sync; a bookmark on the phone. The phone's upload reaches
+        // Inkreel straight away ("My own server" downloads and bridges it).
+        let ch = chapter_here(&b.store, 1, 0);
+        b.store.record_progress(ch.id, 20, false, 0).unwrap();
+        b.tick();
+        b.phone.bookmark(42, "/manga/1", "/manga/1/ch/0", true);
+        let base = b.base.clone().unwrap();
+        let up = b.phone.sync(Some(&Backup::decode_bytes(&base).unwrap())).encode_to_vec();
+        bridge(&b.store, &up, Some(&base), wall()).unwrap();
+        b.base = Some(up);
+        let ch = chapter_here(&b.store, 1, 0);
+        assert_eq!((ch.last_page_read, ch.bookmark), (20, true));
+    }
+
+    #[test]
+    fn edit_info_cleared_here_stays_cleared_when_reading_raises_the_phones_version() {
+        let mut b = paired();
+        let id = b.store.find_manga(42, "/manga/1").unwrap().unwrap();
+        b.store.set_manga_edit(id, &crate::MangaEdit { title: Some("Foo".into()), ..Default::default() }).unwrap();
+        rounds(&mut b, 3);
+        b.settle(8);
+        b.store.set_manga_edit(id, &crate::MangaEdit::default()).unwrap();
+        rounds(&mut b, 3);
+        b.settle(8);
+        let ch = chapter_here(&b.store, 1, 1);
+        b.store.record_progress(ch.id, 3, true, 60_000).unwrap();
+        rounds(&mut b, 4);
+        b.settle(8);
+        assert_eq!(b.store.manga_edit(id).unwrap().title, None);
     }
 
     #[test]
