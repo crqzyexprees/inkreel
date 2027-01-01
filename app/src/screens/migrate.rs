@@ -136,9 +136,13 @@ impl App {
                 state.busy = false;
                 match result {
                     Ok((to, report)) => {
-                        // Both may look different now: picked covers move along (Edit info).
+                        // Both may look different now: picked covers move along (Edit info). So
+                        // may the merged manga it's a Source of (its Info Source's picture).
                         s.covers.remove(&CoverKey::Manga(to));
                         s.covers.remove(&CoverKey::Manga(state.from.id));
+                        if let Ok(Some(merged)) = s.store.merged_for(to) {
+                            s.covers.remove(&CoverKey::Manga(merged));
+                        }
                         if let Some(p) = &state.picked {
                             s.reuse_cover(p.id, to);
                         }
@@ -200,7 +204,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     } else {
         "Pick the match to move to. Not here? Try a shorter or different title.".to_owned()
     };
-    let results = search::view(&state.search, s, |id| Message::Migrate(Msg::Pick(id)), state.picked.as_ref().map(|p| p.id));
+    let results = search::view(&state.search, s, |id| Message::Migrate(Msg::Pick(id)), state.picked.as_ref().map(|p| p.id), None);
 
     let mut body = column![container(header).padding([12, 20])];
     if let Some(p) = &state.picked {

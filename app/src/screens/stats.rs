@@ -30,7 +30,10 @@ pub struct State {
 
 impl State {
     pub fn load(store: &ProfileStore) -> Self {
-        let lib = store.library().unwrap_or_default();
+        // A merged manga counts once: its Sources are left out even when the Library shows them.
+        let hidden = store.merged_sources().unwrap_or_default();
+        let mut lib = store.library().unwrap_or_default();
+        lib.retain(|m| !hidden.contains(&m.id));
         let per: Vec<(String, i64)> =
             store.reading_time_by_manga().unwrap_or_default().into_iter().map(|(_, t, ms)| (t, ms)).collect();
         let (tracked, mean_score, trackers) = store.tracking_summary().unwrap_or_default();

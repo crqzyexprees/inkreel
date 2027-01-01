@@ -378,8 +378,7 @@ pub fn view<'a>(s: &'a Session) -> Element<'a, Message> {
     if seen.is_empty() {
         return ui::empty_state("No Feeds to show", "Your Feeds are of 18+ Sources, which are hidden.");
     }
-    let in_library: std::collections::HashSet<(i64, &str)> =
-        s.library.iter().filter(|m| m.favorite).map(|m| (m.source, m.url.as_str())).collect();
+    let in_library = s.in_library_keys();
     let last = seen.len() - 1;
     let rows = s.feed.rows.iter().filter(|r| seen.contains(&r.feed.id)).enumerate().map(|(i, r)| -> Element<'a, Message> {
         let id = r.feed.id;

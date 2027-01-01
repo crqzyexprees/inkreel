@@ -61,6 +61,22 @@ pub struct GlobalBack {
     /// Browse as the person left it in its tab, put back when the search is closed. `None`:
     /// it wasn't set aside (it's under the page, or was never opened).
     pub browse: Option<Box<State>>,
+    /// The search is for picking a manga to merge with this one (a plain or a merged manga).
+    pub merging: Option<Merging>,
+}
+
+/// Picking the same manga on another Source, from a manga's Merge button.
+pub struct Merging {
+    pub into: i64,
+    /// The manga itself and the Sources it already has: (Source, address).
+    pub taken: std::collections::HashSet<(i64, String)>,
+    /// The result clicked, while "Merge … into …?" is asked.
+    pub pick: Option<RunnerManga>,
+    /// What else the question has to say: an earlier merged manga is reused, or replaced, or
+    /// the one merged into comes back to the Library; or why it can't be merged.
+    pub note: Option<String>,
+    /// The result picked is a Source of another merged manga: no Merge to press.
+    pub refused: bool,
 }
 
 /// A question shown under the saved searches.
@@ -380,6 +396,11 @@ impl App {
     /// Search every Source for `query` from a manga's page, with a way back to it. Browse as
     /// the person left it is kept aside and put back when the search is closed.
     pub fn search_all_from(&mut self, query: String) -> Task<Message> {
+        self.search_all_for(query, None)
+    }
+
+    /// The same, to pick a manga to merge with the page's.
+    pub fn search_all_for(&mut self, query: String, merging: Option<Merging>) -> Task<Message> {
         let query = query.trim().to_owned();
         let (Screen::Manga(m), Some(s)) = (&self.screen, &mut self.session) else { return Task::none() };
         if query.is_empty() {
@@ -399,7 +420,7 @@ impl App {
         let title = m.entry.title.clone();
         let kept = s.browse_view.take().map(Box::new);
         let page = Box::new(std::mem::replace(&mut self.screen, Screen::Library(Default::default())));
-        let mut state = State { global_query: query.clone(), global_back: Some(GlobalBack { title, page, browse: kept }), ..State::default() };
+        let mut state = State { global_query: query.clone(), global_back: Some(GlobalBack { title, page, browse: kept, merging }), ..State::default() };
         let task = state.global.get_or_insert_with(Default::default).start(s, &query, None);
         self.screen = Screen::Browse(state);
         task
@@ -537,6 +558,10 @@ impl App {
             }
             Msg::OpenFound(runner_id) => {
                 let Some(m) = state.global.as_ref().and_then(|g| g.manga(runner_id)).cloned() else { return Task::none() };
+                // Picking a manga to merge: ask, don't open it.
+                if state.global_back.as_ref().is_some_and(|b| b.merging.is_some()) {
+                    return self.update_merge(crate::screens::merge::Msg::Picked(m));
+                }
                 return self.open_found(m);
             }
             Msg::Filter(f) => state.filter = f,
@@ -877,6 +902,7 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+    let merging = state.global_back.as_ref().and_then(|b| b.merging.as_ref());
     let below: Element<'a, Message> = match &state.global {
         Some(g) => {
             let waiting = g.waiting();
@@ -895,7 +921,14 @@ fn sources<'a>(state: &'a State, s: &'a Session) -> Element<'a, Message> {
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
-                crate::screens::search::view(g, s, |id| Message::Browse(Msg::OpenFound(id)), None),
+                crate::screens::merge::picking(state.global_back.as_ref(), s),
+                crate::screens::search::view(
+                    g,
+                    s,
+                    |id| Message::Browse(Msg::OpenFound(id)),
+                    merging.and_then(|m| m.pick.as_ref()).map(|p| p.id),
+                    merging.map(|m| (&m.taken, "Already merged")),
+                ),
             ]
             .spacing(10)
             .into()
@@ -1000,8 +1033,7 @@ fn listing<'a>(state: &'a State, s: &'a Session, source: i64) -> Element<'a, Mes
     } else if state.results.is_empty() {
         ui::empty_state("Nothing found", if state.listing == Listing::Search { "Try another search, or change the filters." } else { "" })
     } else {
-        let in_library: std::collections::HashSet<(i64, &str)> =
-            s.library.iter().map(|m| (m.source, m.url.as_str())).collect();
+        let in_library = s.in_library_keys();
         let cards = state.results.iter().map(|m| {
             let key = CoverKey::Runner(m.id);
             let owned = in_library.contains(&(m.source_id, m.url.as_str()));

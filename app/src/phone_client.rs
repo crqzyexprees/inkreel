@@ -155,7 +155,9 @@ impl Server {
                             return Ok(PhoneSyncOutcome::NeedsGo(preview));
                         }
                     }
-                    let (report, out) = store.phone_take(Some(&bytes), wall_ms).map_err(|e| e.to_string())?;
+                    // Asked with a tag, a whole file is one written since: the phone's, even when
+                    // it's the same as the one kept.
+                    let (report, out) = store.phone_take_download(&bytes, !etag.is_empty(), wall_ms).map_err(|e| e.to_string())?;
                     store.set_setting("phone_dav_etag", &tag).map_err(|e| e.to_string())?;
                     (report, out, Some(bytes), tag)
                 }

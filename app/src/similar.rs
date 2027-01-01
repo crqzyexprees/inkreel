@@ -317,11 +317,13 @@ pub struct Section {
     pub source: Row<Vec<RunnerManga>>,
     /// `None`: AniList is switched off.
     pub anilist: Option<Row<AniList>>,
+    /// The Source the row asks (a merged manga's Info Source's); `None`: not asked yet.
+    pub asked_on: Option<i64>,
 }
 
 impl Default for Section {
     fn default() -> Self {
-        Self { open: false, ticket: 0, source: Row::Idle, anilist: None }
+        Self { open: false, ticket: 0, source: Row::Idle, anilist: None, asked_on: None }
     }
 }
 
@@ -392,8 +394,9 @@ impl Section {
 }
 
 /// Search the manga's own Source for its title and keywords, a few at a time.
-fn ask_source(s: &Session, entry: &LibraryEntry, ticket: u64) -> Task<Message> {
-    let (runner, source, id, own_url) = (s.runner.clone(), entry.source, entry.id, entry.url.clone());
+/// `entry` is the manga whose Source is asked; `id` the page's manga, which the answer is for.
+fn ask_source(s: &Session, entry: &LibraryEntry, id: i64, ticket: u64) -> Task<Message> {
+    let (runner, source, own_url) = (s.runner.clone(), entry.source, entry.url.clone());
     let queries = queries(&entry.source_title);
     Task::perform(
         async move {
@@ -453,10 +456,22 @@ fn ask(section: &mut Section, s: &Session, entry: &LibraryEntry, source: bool, a
     if source {
         if !s.sources_loaded {
             section.source = Row::Failed("Sources are still starting.".to_owned(), true);
-        } else if !s.sources.iter().any(|x| x.id == entry.source) {
-            section.source = Row::Failed("Its Extension isn't installed.".to_owned(), false);
         } else {
-            tasks.push(ask_source(s, entry, ticket));
+            // A merged manga's own Source is its Info Source.
+            let info = (entry.source == inkreel_core::MERGED_SOURCE)
+                .then(|| {
+                    let sources = s.store.merge_sources(entry.id).unwrap_or_default();
+                    let of = sources.iter().find(|x| x.info && x.manga_id.is_some()).or(sources.iter().find(|x| x.manga_id.is_some()))?;
+                    s.store.manga(of.manga_id?).ok().flatten()
+                })
+                .flatten();
+            let from = info.as_ref().unwrap_or(entry);
+            section.asked_on = Some(from.source);
+            if s.sources.iter().any(|x| x.id == from.source) {
+                tasks.push(ask_source(s, from, entry.id, ticket));
+            } else {
+                section.source = Row::Failed("Its Extension isn't installed.".to_owned(), false);
+            }
         }
     }
     if anilist && anilist_wanted {
@@ -571,7 +586,7 @@ pub fn view<'a>(section: &'a Section, entry: &'a LibraryEntry, s: &'a Session) -
     );
     let mut col = column![head].spacing(10);
 
-    let source_name = s.source_name(entry.source);
+    let source_name = s.source_name(section.asked_on.unwrap_or(entry.source));
     let on_source = "On this Source".to_owned();
     match &section.source {
         Row::Idle | Row::Loading => col = col.push(row_head(on_source, Some("Searching…".to_owned()), None)),
@@ -583,8 +598,7 @@ pub fn view<'a>(section: &'a Section, entry: &'a LibraryEntry, s: &'a Session) -
             col = col.push(row_head(on_source, Some(format!("Nothing similar on {source_name}")), None));
         }
         Row::Done(list) => {
-            let in_library: std::collections::HashSet<(i64, &str)> =
-                s.library.iter().filter(|m| m.favorite).map(|m| (m.source, m.url.as_str())).collect();
+            let in_library = s.in_library_keys();
             let cards = list
                 .iter()
                 .map(|m| {

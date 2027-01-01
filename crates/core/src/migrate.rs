@@ -35,7 +35,7 @@ pub struct MigrateReport {
 }
 
 /// Same chapter number (ignores float noise). Number ≤ 0 means "unknown" and never matches.
-fn key(n: f64) -> Option<i64> {
+pub(crate) fn key(n: f64) -> Option<i64> {
     (n > 0.0).then(|| (n * 1000.0).round() as i64)
 }
 
@@ -44,6 +44,15 @@ impl ProfileStore {
     /// put `to` in the Library.
     pub fn migrate_manga(&self, from: i64, to: i64, opts: MigrateOptions) -> Result<MigrateReport> {
         let tx = self.write_tx()?;
+        // One of a merged manga's Sources: the new manga takes its place there, and is only
+        // put in the Library if the old one was in it. Not for a Copy, which keeps the old one.
+        let merged_in: Vec<i64> = if !opts.remove_old {
+            Vec::new()
+        } else {
+            let mut stmt = tx.prepare("SELECT DISTINCT merge_id FROM merged WHERE manga_id = ?1 AND manga_source != 6969")?;
+            stmt.query_map([from], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        let stays_out = !merged_in.is_empty() && !tx.query_row("SELECT favorite FROM manga WHERE id = ?1", [from], |r| r.get::<_, bool>(0))?;
         let old = self.chapters(from)?;
         let new = self.chapters(to)?;
         let mut report = MigrateReport::default();
@@ -107,11 +116,24 @@ impl ProfileStore {
         // The reading mode, and keep the old "date added" so Library sorting doesn't jump.
         tx.execute(
             "UPDATE manga SET viewer_flags = COALESCE(viewer_flags, (SELECT viewer_flags FROM manga WHERE id = ?2)),
-               favorite = 1, favorite_modified_at = ?3,
+               favorite = CASE WHEN ?4 THEN favorite ELSE 1 END, favorite_modified_at = ?3,
                date_added = CASE WHEN date_added = 0 THEN COALESCE(NULLIF((SELECT date_added FROM manga WHERE id = ?2), 0), ?3) ELSE date_added END
              WHERE id = ?1",
-            params![to, from, crate::now_millis()],
+            params![to, from, crate::now_millis(), stays_out],
         )?;
+        if !merged_in.is_empty() {
+            tx.execute(
+                "UPDATE OR IGNORE merged SET manga_id = ?1, manga_url = (SELECT url FROM manga WHERE id = ?1),
+                   manga_source = (SELECT source FROM manga WHERE id = ?1)
+                 WHERE manga_id = ?2 AND manga_source != 6969",
+                params![to, from],
+            )?;
+            // Where the new manga was a Source already, the old one just leaves.
+            tx.execute("DELETE FROM merged WHERE manga_id = ?1 AND manga_source != 6969", [from])?;
+            for merged in &merged_in {
+                self.copy_merge_info(*merged)?;
+            }
+        }
         // The person's edits; ones the new manga already has win.
         let (old_edit, new_edit) = (self.manga_edit(from)?, self.manga_edit(to)?);
         let had_cover = new_edit.cover.is_some();

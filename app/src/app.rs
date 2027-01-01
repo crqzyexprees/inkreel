@@ -73,6 +73,15 @@ pub struct Session {
     pub runner_state: RunnerState,
     pub covers: HashMap<CoverKey, CoverState>,
     pub library: Vec<LibraryEntry>,
+    /// Every manga in the Library: `library`, and the Sources of merged manga it leaves out.
+    pub library_all: Vec<LibraryEntry>,
+    /// Every manga whose Source is read from: `library_all`, plus the Sources of merged
+    /// manga that aren't in the Library themselves. What needs an Extension.
+    pub extension_users: Vec<LibraryEntry>,
+    /// Sources of merged manga in the Library with "Check for new chapters" off.
+    pub unchecked_sources: std::collections::HashSet<i64>,
+    /// Manga that a merged manga stands for (its Sources; it may be out of the Library).
+    pub merged_sources: std::collections::HashSet<i64>,
     /// What the Library search looks at, for each of `library`; made at the first search after a reload.
     pub library_text: std::cell::OnceCell<Vec<crate::library_search::SearchText>>,
     pub categories: Vec<Category>,
@@ -130,6 +139,13 @@ pub enum CoverKey {
 }
 
 /// Key for an icon URL (the URL itself is kept in [`Session::icon_urls`]).
+/// Where a Browse or search result's cover is kept: by the manga's Source and address. Not by
+/// the id the runner gave it, which the small engine hands out afresh each session (the cover
+/// kept under it would show for whatever manga gets that id next).
+pub fn browse_cover_file(covers_dir: &std::path::Path, source: i64, url: &str) -> std::path::PathBuf {
+    crate::pages::cache_file(&covers_dir.join("browse"), &format!("cover|{source}|{url}"))
+}
+
 pub fn icon_key(url: &str) -> CoverKey {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -247,6 +263,7 @@ pub enum Message {
     Profiles(profiles::Msg),
     Library(library::Msg),
     Manga(manga::Msg),
+    Merge(crate::screens::merge::Msg),
     EditInfo(crate::screens::edit_info::Msg),
     Reader(reader::Msg),
     Browse(browse::Msg),
@@ -300,6 +317,7 @@ impl Message {
             Message::Profiles(_) => "Profiles",
             Message::Library(_) => "Library",
             Message::Manga(_) => "Manga",
+            Message::Merge(_) => "Merge",
             Message::EditInfo(_) => "EditInfo",
             Message::Reader(_) => "Reader",
             Message::Browse(_) => "Browse",
@@ -851,6 +869,7 @@ impl App {
             Message::Profiles(msg) => self.update_profiles(msg),
             Message::Library(msg) => self.update_library(msg),
             Message::Manga(msg) => self.update_manga(msg),
+            Message::Merge(msg) => self.update_merge(msg),
             Message::EditInfo(msg) => self.update_edit_info(msg),
             Message::Reader(msg) => self.update_reader(msg),
             Message::Browse(msg) => self.update_browse(msg),
@@ -1129,12 +1148,24 @@ impl App {
             CoverKey::Local(_) | CoverKey::Icon(_) => unreachable!(),
             CoverKey::Manga(id) => {
                 let Ok(Some(m)) = s.store.manga(id) else { return Task::none() };
+                // A merged manga's cover is its Info Source's, fetched from that Source.
+                let from = (m.source == inkreel_core::MERGED_SOURCE)
+                    .then(|| {
+                        let sources = s.store.merge_sources(id).unwrap_or_default();
+                        let info = sources.iter().find(|x| x.info && x.manga_id.is_some()).or(sources.iter().find(|x| x.manga_id.is_some()))?;
+                        s.store.manga(info.manga_id?).ok().flatten()
+                    })
+                    .flatten();
+                let (source, url, source_title) = match from {
+                    Some(f) => (f.source, f.url, f.source_title),
+                    None => (m.source, m.url, m.source_title),
+                };
                 CoverRequest {
                     cache_file: s.store.covers_dir().join(format!("{id}.jpg")),
                     thumbnail_url: m.thumbnail_url,
-                    source: m.source,
-                    url: m.url,
-                    title: m.source_title,
+                    source,
+                    url,
+                    title: source_title,
                     runner_id: None,
                     custom: m.custom_cover.map(|c| {
                         let kept = s.store.custom_cover_path(id, &c);
@@ -1158,7 +1189,7 @@ impl App {
                 };
                 let Some(m) = found else { return Task::none() };
                 CoverRequest {
-                    cache_file: s.store.covers_dir().join("browse").join(format!("{}-{rid}.jpg", m.source_id)),
+                    cache_file: browse_cover_file(&s.store.covers_dir(), m.source_id, &m.url),
                     thumbnail_url: m.thumbnail_url.clone(),
                     source: m.source_id,
                     url: m.url.clone(),
@@ -1463,7 +1494,12 @@ fn repo_prompt(s: &Session) -> Element<'_, Message> {
 
 impl Session {
     pub fn reload_library(&mut self) {
-        self.library = self.store.library().unwrap_or_default();
+        self.library_all = self.store.library_all().unwrap_or_default();
+        self.merged_sources = self.store.merged_sources().unwrap_or_default();
+        self.extension_users = self.library_all.iter().cloned().chain(self.store.merged_sources_outside().unwrap_or_default()).collect();
+        self.unchecked_sources = update::unchecked_sources(&self.store);
+        let show_sources = self.store.setting(inkreel_core::library::SHOW_MERGED_SOURCES_KEY).ok().flatten().as_deref() == Some("1");
+        self.library = self.library_all.iter().filter(|m| show_sources || !self.merged_sources.contains(&m.id)).cloned().collect();
         self.library_text.take();
         self.categories = self.store.categories().unwrap_or_default();
         self.update_failures = self.store.update_failures().unwrap_or_default();
@@ -1479,7 +1515,8 @@ impl Session {
     }
 
     pub fn failure(&self, manga_id: i64) -> Option<&inkreel_core::UpdateFailure> {
-        self.failing().into_iter().find(|f| f.manga_id == manga_id)
+        // A merged manga fails where one of its Sources does.
+        self.failing().into_iter().find(|f| f.manga_id == manga_id || f.merged == Some(manga_id))
     }
 
     /// Library manga that Library Update would check but can't, because their Extension isn't
@@ -1489,7 +1526,14 @@ impl Session {
             return 0;
         }
         let installed: std::collections::HashSet<i64> = self.sources.iter().map(|x| x.id).collect();
-        self.library.iter().filter(|m| update::checked(m) && !installed.contains(&m.source)).count()
+        // A merged manga has no Extension of its own; its Sources are counted as themselves,
+        // those with "Check for new chapters" off not at all.
+        self.extension_users
+            .iter()
+            .filter(|m| {
+                m.source != inkreel_core::MERGED_SOURCE && update::checked(m) && !installed.contains(&m.source) && !self.unchecked_sources.contains(&m.id)
+            })
+            .count()
     }
 
     pub fn set_sources(&mut self, sources: Vec<SourceInfo>) {
@@ -1562,12 +1606,26 @@ impl Session {
     pub fn library_text(&self) -> &[crate::library_search::SearchText] {
         self.library_text.get_or_init(|| {
             let mut names: HashMap<i64, String> = HashMap::new();
-            let text = |m: &LibraryEntry| {
-                let name = names.entry(m.source).or_insert_with(|| self.source_name(m.source));
-                crate::library_search::SearchText::new(m, name)
-            };
-            self.library.iter().map(text).collect()
+            let mut name = |source: i64| names.entry(source).or_insert_with(|| self.source_name(source)).clone();
+            let mut out = Vec::with_capacity(self.library.len());
+            for m in &self.library {
+                // A merged manga is on each of its Sources.
+                let on = if m.source == inkreel_core::MERGED_SOURCE {
+                    let sources = self.store.merge_sources(m.id).unwrap_or_default();
+                    sources.iter().map(|x| name(x.source)).collect::<Vec<_>>().join(" · ")
+                } else {
+                    name(m.source)
+                };
+                out.push(crate::library_search::SearchText::new(m, &on));
+            }
+            out
         })
+    }
+
+    /// (Source, address) of every manga whose page is in the Library: Library manga, and the
+    /// Sources of merged manga in it that aren't in it themselves (they open the merged manga).
+    pub fn in_library_keys(&self) -> std::collections::HashSet<(i64, &str)> {
+        self.extension_users.iter().map(|m| (m.source, m.url.as_str())).collect()
     }
 
     pub fn source_name(&self, id: i64) -> String {
@@ -1589,6 +1647,10 @@ fn new_session(profile: Profile, store: ProfileStore, cfg: RunnerConfig) -> Sess
         runner_state: RunnerState::Starting,
         covers: HashMap::new(),
         library: Vec::new(),
+        library_all: Vec::new(),
+        extension_users: Vec::new(),
+        unchecked_sources: Default::default(),
+        merged_sources: Default::default(),
         library_text: Default::default(),
         categories: Vec::new(),
         sources: Vec::new(),
@@ -1662,11 +1724,16 @@ impl App {
 
     /// Put a manga in the open Profile and return its id.
     pub fn test_manga(&mut self, title: &str) -> i64 {
+        self.test_manga_on(1, title)
+    }
+
+    /// A manga on a Source of your choosing (only Source 1 has a name, see `test_sources`).
+    pub fn test_manga_on(&mut self, source: i64, title: &str) -> i64 {
         let s = self.session.as_mut().unwrap();
         let id = s
             .store
             .upsert_manga(&inkreel_core::library::MangaDetails {
-                source: 1,
+                source,
                 url: format!("/{title}"),
                 title: title.to_owned(),
                 author: Some("An Author".to_owned()),
@@ -1880,6 +1947,16 @@ mod tests {
         let Some(Screen::Library(st)) = tab_under(covered) else { panic!("no Library") };
         assert_eq!((st.category, st.show_hidden, st.search.as_str()), (Some(3), true, "x"));
         assert!(tab_under(Screen::Downloads(Default::default())).is_none());
+    }
+
+    #[test]
+    fn a_browse_cover_is_kept_by_the_mangas_address() {
+        let dir = std::path::Path::new("/covers");
+        let a = browse_cover_file(dir, 7, "/manga/a");
+        assert_eq!(a, browse_cover_file(dir, 7, "/manga/a"));
+        assert!(a.starts_with("/covers/browse"));
+        assert_ne!(a, browse_cover_file(dir, 7, "/manga/b"));
+        assert_ne!(a, browse_cover_file(dir, 8, "/manga/a"));
     }
 
     #[test]

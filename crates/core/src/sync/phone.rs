@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 
-use super::komikku::{BridgePreview, BridgeReport, bridge, preview};
+use super::komikku::{BridgePreview, BridgeReport, bridge, preview, serve};
 use crate::{ProfileStore, Result};
 
 /// The file to hand the phone, and its ETag.
@@ -55,14 +55,16 @@ impl ProfileStore {
         }
     }
 
-    /// Starts afresh with the phone: its last file and the server's tag for it are dropped, so
-    /// the next exchange is a first one (another server or folder holds another file).
+    /// Starts afresh with the phone: its last file, the server's tag for it and the merged manga
+    /// issues sent into it are dropped, so the next exchange is a first one (another server or
+    /// folder holds another file).
     pub fn phone_forget(&self) -> Result<()> {
         match std::fs::remove_file(self.phone_path()) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        self.set_setting("phone_merge_issued", "")?;
         self.set_setting("phone_dav_etag", "")
     }
 
@@ -108,9 +110,21 @@ impl ProfileStore {
                 self.phone_keep(up)?;
                 out
             }
-            None => bridge(self, base.as_deref().unwrap_or_default(), base.as_deref(), wall_ms)?,
+            None => serve(self, base.as_deref(), wall_ms)?,
         };
         Ok((report, PhoneFile { etag: phone_etag(&bytes), bytes }))
+    }
+
+    /// The server's file, downloaded by "My own server" ([`Self::phone_take`]). Taken as the
+    /// phone's upload unless it may be this Profile's own last one: the file kept here, and
+    /// the server couldn't say it changed since (`changed`: it answered a download asked with
+    /// its tag). Read as the phone's, this Profile's own file would be taken for what the
+    /// phone kept of a merged manga issued in it, before the phone has had it.
+    pub fn phone_take_download(&self, bytes: &[u8], changed: bool, wall_ms: u64) -> Result<(BridgeReport, PhoneFile)> {
+        if !changed && self.phone_kept()?.as_deref() == Some(bytes) {
+            return self.phone_take(None, wall_ms);
+        }
+        self.phone_take(Some(bytes), wall_ms)
     }
 
     /// The phone's user name and password for this Profile, made on first use.
@@ -272,8 +286,10 @@ mod tests {
         let store = profiles.open_store(id).unwrap();
         store.phone_take(Some(&upload(3, 1)), wall()).unwrap();
         store.set_setting("phone_dav_etag", "\"v1\"").unwrap();
+        store.set_setting("phone_merge_issued", "{}").unwrap();
         store.phone_forget().unwrap();
         assert_eq!(store.phone_kept().unwrap(), None);
+        assert_eq!(store.setting("phone_merge_issued").unwrap().unwrap_or_default(), "", "another file knows nothing of what was sent");
         assert_eq!(store.setting("phone_dav_etag").unwrap().unwrap_or_default(), "");
         store.phone_forget().unwrap();
     }

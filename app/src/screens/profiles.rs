@@ -447,6 +447,9 @@ pub fn restore_summary(r: &RestoreReport) -> String {
     if r.feeds_added > 0 {
         parts.push(format!("{} Feeds", r.feeds_added));
     }
+    if r.merged_added > 0 {
+        parts.push(format!("{} merged manga set up", r.merged_added));
+    }
     format!("Backup restored: {}", parts.join(", "))
 }
 
@@ -681,6 +684,9 @@ mod tests {
         assert!(restore_summary(&r).contains("3 Feeds"), "{}", restore_summary(&r));
         let none = RestoreReport { manga_added: 1, ..Default::default() };
         assert!(!restore_summary(&none).contains("saved search"));
+        assert!(!restore_summary(&none).contains("set up"));
+        let merged = RestoreReport { manga_added: 3, merged_added: 1, ..Default::default() };
+        assert!(restore_summary(&merged).contains("1 merged manga set up"), "{}", restore_summary(&merged));
     }
 
     fn backup(ids: &[i64], named: &[(i64, &str)]) -> Backup {

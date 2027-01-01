@@ -34,7 +34,14 @@ pub fn source_pkgs(list: Vec<RepoExtension>) -> SourcePkgs {
 
 /// Library manga whose Source isn't installed here.
 pub fn uninstalled(library: &[LibraryEntry], installed: &HashSet<i64>) -> usize {
-    library.iter().filter(|m| m.favorite && !installed.contains(&m.source)).count()
+    // A merged manga (Source 6969) has no Extension: its Sources are counted as themselves.
+    library.iter().filter(|m| m.favorite && m.source != inkreel_core::MERGED_SOURCE && !installed.contains(&m.source)).count()
+}
+
+/// The same over `Session::extension_users`: every one of those is read from, in the Library
+/// or not (a merged manga's Source may not be).
+pub fn users_uninstalled(users: &[LibraryEntry], installed: &HashSet<i64>) -> usize {
+    users.iter().filter(|m| m.source != inkreel_core::MERGED_SOURCE && !installed.contains(&m.source)).count()
 }
 
 /// Extensions not installed yet that the Library's manga need, most manga first, then those of
@@ -43,7 +50,7 @@ pub fn needed(pkgs: &SourcePkgs, sources: &[SourceInfo], library: &[LibraryEntry
     let installed: HashSet<i64> = sources.iter().map(|x| x.id).collect();
     let mut by_pkg: HashMap<&str, Need> = HashMap::new();
     let mut unknown = 0;
-    let wanted = library.iter().map(|m| (m.source, 1)).chain(phone.iter().map(|id| (*id, 0)));
+    let wanted = library.iter().map(|m| (m.source, 1)).chain(phone.iter().map(|id| (*id, 0))).filter(|(id, _)| *id != inkreel_core::MERGED_SOURCE);
     for (source, manga) in wanted.filter(|(id, _)| !installed.contains(id)) {
         match pkgs.get(&source) {
             Some((pkg, name)) => {
@@ -158,9 +165,15 @@ impl App {
     pub fn sync_took_changes(&mut self) -> Task<Message> {
         let Some(s) = &mut self.session else { return Task::none() };
         let installed: HashSet<i64> = s.sources.iter().map(|x| x.id).collect();
-        let before = uninstalled(&s.library, &installed);
+        let before = users_uninstalled(&s.extension_users, &installed);
         s.reload_library();
-        if uninstalled(&s.library, &installed) > before && s.install_offer.is_none() {
+        // A merged manga whose Info Source changed elsewhere has its cover fetched again.
+        for m in s.library_all.iter().filter(|m| m.source == inkreel_core::MERGED_SOURCE) {
+            if !s.store.covers_dir().join(format!("{}.jpg", m.id)).is_file() {
+                s.covers.remove(&crate::app::CoverKey::Manga(m.id));
+            }
+        }
+        if users_uninstalled(&s.extension_users, &installed) > before && s.install_offer.is_none() {
             s.install_offer = Some(Offer::new(vec![]));
         }
         if let crate::app::Screen::Home(_) = self.screen {
@@ -215,7 +228,7 @@ impl App {
                 offer.checking = false;
                 match result {
                     Ok((listed, index)) => {
-                        let (mut need, unknown) = needed(&source_pkgs(index), &s.sources, &s.library, &offer.phone);
+                        let (mut need, unknown) = needed(&source_pkgs(index), &s.sources, &s.extension_users, &offer.phone);
                         need.retain(|n| listed.iter().any(|e| e.pkg_name == n.pkg && !e.is_installed));
                         if need.is_empty() {
                             s.install_offer = None;

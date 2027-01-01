@@ -12,7 +12,7 @@ use inkreel_core::{
 use crate::{
     app::{App, CoverKey, Message, Screen},
     mode::ReadingMode,
-    screens::{edit_info, home, library::cover_view, reader},
+    screens::{edit_info, home, library::cover_view, merge, reader},
     ui,
 };
 
@@ -38,6 +38,22 @@ pub struct State {
     pub edit: Option<edit_info::State>,
     /// The "Similar titles" section.
     pub similar: crate::similar::Section,
+    /// A merged manga's Sources (`None`: a plain manga).
+    pub merge: Option<merge::Panel>,
+    /// Merged manga: its Sources (their manga ids) whose refresh hasn't answered yet.
+    pub refreshing: Vec<i64>,
+    /// Merged manga: the Sources whose refresh failed this time, "Source: why".
+    pub refresh_failures: Vec<String>,
+    /// This manga is a Source of a merged manga: `(merged_id, merged_title)` (so it can't be merged again).
+    pub in_merged: Option<(i64, String)>,
+    /// Merged manga: the copies hidden behind a shown chapter (their ids).
+    pub copies: std::collections::HashMap<i64, Vec<i64>>,
+}
+
+fn merged_parent(store: &ProfileStore, id: i64) -> Option<(i64, String)> {
+    let mid = store.merged_for(id).ok().flatten()?;
+    let title = store.manga(mid).ok().flatten().map(|m| m.title).unwrap_or_default();
+    Some((mid, title))
 }
 
 impl State {
@@ -49,7 +65,14 @@ impl State {
         let downloaded = store.downloaded_chapters(entry.id).unwrap_or_default();
         let page_counts = store.chapter_page_counts(entry.id).unwrap_or_default();
         let bookmarks = store.manga_page_bookmarks(entry.id).unwrap_or_default();
+        let merge = merge::Panel::load(store, entry.id);
+        let copies = if merge.is_some() { copies_of(store, entry.id) } else { Default::default() };
         Self {
+            in_merged: merged_parent(store, entry.id),
+            merge,
+            refreshing: Vec::new(),
+            refresh_failures: Vec::new(),
+            copies,
             entry,
             chapters,
             back,
@@ -78,6 +101,11 @@ impl State {
         self.downloaded = store.downloaded_chapters(self.entry.id).unwrap_or_default();
         self.page_counts = store.chapter_page_counts(self.entry.id).unwrap_or_default();
         self.bookmarks = store.manga_page_bookmarks(self.entry.id).unwrap_or_default();
+        self.in_merged = merged_parent(store, self.entry.id);
+        if let Some(panel) = &mut self.merge {
+            panel.reload(store, self.entry.id);
+            self.copies = copies_of(store, self.entry.id);
+        }
     }
 
     /// For an empty page (a local series in the reader).
@@ -98,7 +126,36 @@ impl State {
             bookmarks: Vec::new(),
             edit: None,
             similar: Default::default(),
+            merge: None,
+            in_merged: None,
+            refreshing: Vec::new(),
+            refresh_failures: Vec::new(),
+            copies: Default::default(),
         }
+    }
+
+    /// Mark chapters of this page's list read or unread (on a merged manga, their hidden
+    /// copies with them).
+    fn set_read(&self, store: &ProfileStore, ids: &[i64], read: bool) -> inkreel_core::Result<()> {
+        if self.merge.is_some() { store.set_chapters_read_with_copies(self.entry.id, ids, read) } else { store.set_chapters_read(ids, read) }
+    }
+
+    /// Whether this chapter, or on a merged manga a copy behind it, is downloaded.
+    fn is_downloaded(&self, chapter: i64) -> bool {
+        self.downloaded.contains(&chapter) || self.copies.get(&chapter).is_some_and(|l| l.iter().any(|c| self.downloaded.contains(c)))
+    }
+
+    /// The chapters the list shows with its filters and sort. On a merged manga a chapter is
+    /// downloaded when a hidden copy of it is.
+    pub fn shown_chapters(&self) -> Vec<&ChapterInfo> {
+        let downloaded: std::collections::HashSet<i64> = self.chapters.iter().filter(|c| self.is_downloaded(c.id)).map(|c| c.id).collect();
+        self.view.apply(&self.chapters, &downloaded)
+    }
+
+    /// Page bookmarks on a chapter, its hidden copies' included.
+    pub fn bookmarks_on(&self, chapter: i64) -> usize {
+        let copies = self.copies.get(&chapter);
+        self.bookmarks.iter().filter(|b| b.0 == chapter || copies.is_some_and(|l| l.contains(&b.0))).count()
     }
 
     /// The chapter "Continue" / "Start" should open: the oldest unread one.
@@ -145,6 +202,8 @@ pub enum Msg {
     /// Open the manga's page on the Source's website in the system browser.
     OpenWeb,
     WebOpened(Result<(), String>),
+    /// Open the merged manga this Source belongs to.
+    OpenMerged(i64),
 }
 
 /// The "Download…" menu on a manga's page.
@@ -193,7 +252,31 @@ impl App {
         // A refresh's answer is for the page that asked, which may be under another by now.
         if let Msg::Refreshed(id, result) = msg {
             let Some(s) = &mut self.session else { return Task::none() };
-            let Some(state) = self.screen.find_manga_mut(&|m| m.entry.id == id && m.loading) else { return Task::none() };
+            // A merged manga's page waits for each of its Sources.
+            let wanted = |m: &State| m.loading && if m.merge.is_some() { m.refreshing.contains(&id) } else { m.entry.id == id };
+            let Some(state) = self.screen.find_manga_mut(&wanted) else { return Task::none() };
+            if state.merge.is_some() {
+                state.refreshing.retain(|x| *x != id);
+                match result {
+                    Ok(_) => {
+                        let _ = s.store.clear_update_failure(id);
+                    }
+                    Err(e) => {
+                        let source = s.store.manga(id).ok().flatten().map_or(0, |m| m.source);
+                        state.refresh_failures.push(format!("{}: {e}", s.source_name(source)));
+                    }
+                }
+                if state.refreshing.is_empty() {
+                    state.loading = false;
+                    // The Info Source's title and details may have changed.
+                    let _ = s.store.copy_merge_info(state.entry.id);
+                    state.error = (!state.refresh_failures.is_empty()).then(|| state.refresh_failures.join("; "));
+                    s.reload_library();
+                }
+                // What came is shown at once, without waiting for the slowest Source.
+                state.reload(&s.store);
+                return Task::none();
+            }
             state.loading = false;
             match result {
                 Ok(_) => {
@@ -214,53 +297,36 @@ impl App {
                 if state.loading {
                     return Task::none();
                 }
-                state.loading = true;
                 state.error = None;
-                let runner = s.runner.clone();
-                let data = self.data.clone();
-                let profile = s.profile.id;
+                if let Some(panel) = &state.merge {
+                    // Every Source that's checked for new chapters, each as its own manga.
+                    // (Only those still here: one that isn't would never answer.)
+                    let sources: Vec<_> =
+                        panel.sources.iter().filter(|x| x.updates).filter_map(|x| x.manga_id).filter_map(|id| s.store.manga(id).ok().flatten()).collect();
+                    state.refresh_failures.clear();
+                    state.refreshing = sources.iter().map(|m| m.id).collect();
+                    state.loading = !sources.is_empty();
+                    let tasks: Vec<_> = sources
+                        .into_iter()
+                        .map(|m| {
+                            let details = force || s.store.source_details(m.id).ok().flatten().is_none_or(|d| d.description.is_none());
+                            let id = m.id;
+                            Task::perform(
+                                refresh(s.runner.clone(), self.data.clone(), s.profile.id, m.id, m.source, m.url, m.source_title, details),
+                                move |r| Message::Manga(Msg::Refreshed(id, r)),
+                            )
+                        })
+                        .collect();
+                    return Task::batch(tasks);
+                }
+                state.loading = true;
                 let (id, source, url, title) =
                     (state.entry.id, state.entry.source, state.entry.url.clone(), state.entry.source_title.clone());
                 // The Source's own description, not an edited one: without it, its details were never fetched.
                 let details = force
                     || s.store.source_details(id).ok().flatten().is_none_or(|d| d.description.is_none());
                 return Task::perform(
-                    async move {
-                        let c = runner.client().await?;
-                        let m = c.resolve_manga(source, &url, &title).await.map_err(|e| e.to_string())?;
-                        let (m, chapters) = c.fetch_manga(m.id, details, true).await.map_err(|e| e.to_string())?;
-                        tokio::task::spawn_blocking(move || {
-                            let store = ProfileStore::open(&data, profile)?;
-                            if details {
-                                store.upsert_manga(&MangaDetails {
-                                    source: m.source_id,
-                                    url: m.url,
-                                    title: m.title,
-                                    artist: m.artist,
-                                    author: m.author,
-                                    description: m.description,
-                                    genre: m.genre,
-                                    status: m.status,
-                                    thumbnail_url: m.thumbnail_url,
-                                })?;
-                            }
-                            let chapters: Vec<SourceChapter> = chapters
-                                .into_iter()
-                                .map(|c| SourceChapter {
-                                    url: c.url,
-                                    name: c.name,
-                                    scanlator: c.scanlator,
-                                    date_upload: c.upload_date,
-                                    chapter_number: c.chapter_number,
-                                    source_order: c.source_order,
-                                })
-                                .collect();
-                            store.sync_chapters(id, &chapters)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())
-                    },
+                    refresh(s.runner.clone(), self.data.clone(), s.profile.id, id, source, url, title, details),
                     move |r| Message::Manga(Msg::Refreshed(id, r)),
                 );
             }
@@ -290,6 +356,18 @@ impl App {
                 return self.open_migrate(from, Box::new(here));
             }
             Msg::EditInfo => self.open_edit_info(),
+            Msg::OpenMerged(id) => {
+                if matches!(&*state.back, Screen::Manga(m) if m.entry.id == id) {
+                    let back = std::mem::replace(&mut state.back, Box::new(Screen::Library(Default::default())));
+                    s.reload_library();
+                    self.screen = *back;
+                    if let Screen::Manga(m) = &mut self.screen {
+                        m.reload(&s.store);
+                    }
+                    return Task::none();
+                }
+                return self.open_manga_own(id, None);
+            }
             // Back out of the form first (it asks if there are changes).
             Msg::Back if state.edit.is_some() => return self.update_edit_info(edit_info::Msg::Cancel),
             Msg::Back => {
@@ -307,7 +385,8 @@ impl App {
             }
             Msg::ToggleLibrary => {
                 let fav = !state.entry.favorite;
-                if let Err(e) = s.store.set_favorite(state.entry.id, fav) {
+                // A merged manga goes and comes back with its Sources.
+                if let Err(e) = s.store.set_in_library(state.entry.id, fav) {
                     self.error(e.to_string());
                     return Task::none();
                 }
@@ -347,22 +426,26 @@ impl App {
                 }
             }
             Msg::MarkRead(id, read) => {
-                let _ = s.store.set_chapters_read(&[id], read);
+                let _ = state.set_read(&s.store, &[id], read);
                 state.reload(&s.store);
             }
             Msg::MarkPreviousRead(id) => {
                 // Chapters are newest first, so the ones before this are the ones after it.
                 let ids: Vec<i64> = state.chapters.iter().skip_while(|c| c.id != id).skip(1).map(|c| c.id).collect();
-                let _ = s.store.set_chapters_read(&ids, true);
+                let _ = state.set_read(&s.store, &ids, true);
                 state.reload(&s.store);
             }
             Msg::Bookmark(id, on) => {
-                let _ = s.store.set_bookmark(id, on);
+                let _ = if on || state.merge.is_none() {
+                    s.store.set_bookmark(id, on)
+                } else {
+                    s.store.clear_bookmark_with_copies(state.entry.id, id)
+                };
                 state.reload(&s.store);
             }
             Msg::MarkAllRead => {
                 let ids: Vec<i64> = state.chapters.iter().map(|c| c.id).collect();
-                let _ = s.store.set_chapters_read(&ids, true);
+                let _ = state.set_read(&s.store, &ids, true);
                 state.reload(&s.store);
             }
             Msg::FlipOrder | Msg::SortBy(_) | Msg::ChapterFilter(_) | Msg::ClearChapterFilters => {
@@ -391,6 +474,10 @@ impl App {
             Msg::Download(id) => return self.enqueue_downloads(&[id]),
             Msg::CancelDownload(id) => return self.cancel_download(id),
             Msg::DeleteDownload(id) => {
+                // On a merged manga the Download may be of a copy behind this chapter.
+                for copy in state.copies.get(&id).into_iter().flatten() {
+                    let _ = s.store.delete_download(*copy);
+                }
                 let _ = s.store.delete_download(id);
                 state.reload(&s.store);
             }
@@ -429,12 +516,74 @@ impl App {
         let Screen::Manga(_) = &self.screen else { return Task::none() };
         let manga_screen = std::mem::replace(&mut self.screen, Screen::Library(Default::default()));
         let Screen::Manga(m) = manga_screen else { unreachable!() };
+        // On a merged manga, a chapter hidden behind another's copy (History has it, say)
+        // opens as the one in front of it, so next and previous follow the list. Not a page
+        // bookmark on it: that page is of that copy.
+        let chapter_id = match m.copies.iter().find(|(_, hidden)| hidden.contains(&chapter_id)) {
+            Some((shown, _)) if page.is_none() && !m.chapters.iter().any(|c| c.id == chapter_id) => *shown,
+            _ => chapter_id,
+        };
         let mode = reader::effective_mode(&s.store, m.entry.viewer_flags);
         let (mut state, task) = reader::State::open(m, chapter_id, mode, s, self.window);
         state.start_page = page;
         self.screen = Screen::Reader(state);
         task
     }
+}
+
+/// Fetch a manga's chapters (and its details, when asked) from its Source and save them.
+/// Answers how many chapters are new.
+#[allow(clippy::too_many_arguments)]
+async fn refresh(
+    runner: crate::runner_handle::RunnerHandle,
+    data: inkreel_core::DataDir,
+    profile: i64,
+    id: i64,
+    source: i64,
+    url: String,
+    title: String,
+    details: bool,
+) -> Result<usize, String> {
+                        let c = runner.client().await?;
+                        let m = c.resolve_manga(source, &url, &title).await.map_err(|e| e.to_string())?;
+                        let (m, chapters) = c.fetch_manga(m.id, details, true).await.map_err(|e| e.to_string())?;
+                        tokio::task::spawn_blocking(move || {
+                            let store = ProfileStore::open(&data, profile)?;
+                            if details {
+                                store.upsert_manga(&MangaDetails {
+                                    source: m.source_id,
+                                    url: m.url,
+                                    title: m.title,
+                                    artist: m.artist,
+                                    author: m.author,
+                                    description: m.description,
+                                    genre: m.genre,
+                                    status: m.status,
+                                    thumbnail_url: m.thumbnail_url,
+                                })?;
+                            }
+                            let chapters: Vec<SourceChapter> = chapters
+                                .into_iter()
+                                .map(|c| SourceChapter {
+                                    url: c.url,
+                                    name: c.name,
+                                    scanlator: c.scanlator,
+                                    date_upload: c.upload_date,
+                                    chapter_number: c.chapter_number,
+                                    source_order: c.source_order,
+                                })
+                                .collect();
+                            store.sync_chapters(id, &chapters)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())
+}
+
+/// A merged manga's hidden copies, by the chapter shown in front of them.
+fn copies_of(store: &ProfileStore, merged: i64) -> std::collections::HashMap<i64, Vec<i64>> {
+    let copies = store.gathered(merged).map(|g| g.copies).unwrap_or_default();
+    copies.into_iter().map(|(shown, hidden)| (shown, hidden.into_iter().map(|c| c.id).collect())).collect()
 }
 
 /// Why Library Update keeps failing for this manga, with Retry (a refresh from the Source,
@@ -465,15 +614,38 @@ fn failure_block<'a>(f: &'a inkreel_core::UpdateFailure, loading: bool) -> Eleme
     .into()
 }
 
+/// Shown on a Source's own manga page when it belongs to a merged manga.
+fn merged_note<'a>(id: i64, title: &'a str) -> Element<'a, Message> {
+    let label = if title.is_empty() {
+        "Part of a merged manga.".to_owned()
+    } else {
+        format!("Part of merged manga \"{title}\".")
+    };
+    container(
+        row![
+            ui::muted(label).width(Length::Fill),
+            button(ui::text("Open merged manga").size(13))
+                .on_press(Message::Manga(Msg::OpenMerged(id)))
+                .style(ui::secondary),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 12])
+    .style(ui::surface)
+    .into()
+}
+
 /// Author, artist, Source and status under the title. A name searches every Source for it
 /// (as in Komikku), except on Local Library items.
-fn people_line<'a>(e: &'a LibraryEntry, s: &'a crate::app::Session) -> Element<'a, Message> {
+fn people_line<'a>(e: &'a LibraryEntry, merged: Option<&merge::Panel>, s: &'a crate::app::Session) -> Element<'a, Message> {
     let names: Vec<&String> = [e.author.as_ref(), e.artist.as_ref().filter(|a| e.author.as_ref() != Some(*a))]
         .into_iter()
         .flatten()
         .filter(|x| !x.trim().is_empty())
         .collect();
-    let rest = [s.source_name(e.source), ui::status_label(e.status).to_owned()]
+    let from = merged.map_or_else(|| s.source_name(e.source), |panel| merge::line(panel, s));
+    let rest = [from, ui::status_label(e.status).to_owned()]
         .into_iter()
         .filter(|x| !x.is_empty())
         .collect::<Vec<_>>()
@@ -522,24 +694,50 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         .map(ModeChoice::Mode)
         .unwrap_or(ModeChoice::Default);
 
-    let mut meta = column![
-        ui::text(&e.title).size(26),
-        people_line(e, s),
-        row![
-            button(ui::text(continue_label).size(15))
-                .on_press_maybe(state.next_to_read().map(|_| Message::Manga(Msg::Continue)))
-                .style(ui::primary),
-            lib_btn,
-            button(ui::text("Categories")).on_press(Message::Manga(Msg::ShowCategories)).style(ui::secondary),
-            button(ui::text("Edit info")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::EditInfo))).style(ui::secondary),
-            button(ui::text("Migrate")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::Migrate))).style(ui::secondary),
-            button(ui::text("Open in browser")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::OpenWeb))).style(ui::secondary),
+    let mut actions = row![
+        button(ui::text(continue_label).size(15))
+            .on_press_maybe(state.next_to_read().map(|_| Message::Manga(Msg::Continue)))
+            .style(ui::primary),
+        lib_btn,
+        button(ui::text("Categories")).on_press(Message::Manga(Msg::ShowCategories)).style(ui::secondary),
+        button(ui::text("Edit info")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::EditInfo))).style(ui::secondary),
+    ]
+    .spacing(8);
+    match &state.merge {
+        // Migrate and the web page belong to one Source: they're on each Source's own page.
+        Some(panel) => {
+            actions = actions.push(
+                button(ui::text(if panel.open { "Sources ▴" } else { "Sources ▾" }))
+                    .on_press(Message::Merge(merge::Msg::Toggle))
+                    .style(ui::secondary),
+            );
+        }
+        None => {
+            actions = actions
+                .push(button(ui::text("Migrate")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::Migrate))).style(ui::secondary))
+                // One of a merged manga's Sources is merged already; more are added on that one's page.
+                .push(
+                    button(ui::text("Merge"))
+                        .on_press_maybe((e.source != 0 && state.in_merged.is_none()).then_some(Message::Merge(merge::Msg::Add)))
+                        .style(ui::secondary),
+                )
+                .push(
+                    button(ui::text("Open in browser")).on_press_maybe((e.source != 0).then_some(Message::Manga(Msg::OpenWeb))).style(ui::secondary),
+                );
+        }
+    }
+    let actions = actions
+        .push(
             button(ui::text(if state.loading { "Refreshing…" } else { "Refresh" }))
                 .on_press_maybe((!state.loading).then_some(Message::Manga(Msg::Refresh(true))))
                 .style(ui::secondary),
-        ]
-        .spacing(8)
-        .wrap(),
+        )
+        .wrap();
+
+    let mut meta = column![
+        ui::text(&e.title).size(26),
+        people_line(e, state.merge.as_ref(), s),
+        actions,
         row![
             ui::muted("Reading Mode"),
             pick_list(mode_choices, Some(current_mode), |m| Message::Manga(Msg::Mode(m))).style(ui::select).font(ui::look().font).text_size(14),
@@ -548,6 +746,12 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         .align_y(Alignment::Center),
     ]
     .spacing(12);
+    if let Some(panel) = state.merge.as_ref().filter(|p| p.open) {
+        meta = meta.push(merge::view(panel, &e.title, s));
+    }
+    if let Some((mid, title)) = &state.in_merged {
+        meta = meta.push(merged_note(*mid, title));
+    }
     if let Some(f) = s.failure(e.id) {
         meta = meta.push(failure_block(f, state.loading));
     }
@@ -585,7 +789,8 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     }
     // The failure card above already says it when a refresh fails the same way.
     if let Some(err) = state.error.as_ref().filter(|err| s.failure(e.id).is_none_or(|f| &f.reason != *err)) {
-        meta = meta.push(ui::text(format!("Couldn't refresh from the Source: {err}")).size(14).style(|t: &Theme| text::Style {
+        let what = if state.merge.is_some() { format!("Couldn't refresh from {err}") } else { format!("Couldn't refresh from the Source: {err}") };
+        meta = meta.push(ui::text(what).size(14).style(|t: &Theme| text::Style {
             color: Some(t.extended_palette().danger.base.color),
         }));
     }
@@ -593,7 +798,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
     let header = row![cover, meta.width(Length::Fill)].spacing(24);
 
     let unread = state.chapters.iter().filter(|c| !c.read).count();
-    let shown = state.view.apply(&state.chapters, &state.downloaded);
+    let shown = state.shown_chapters();
     let mut counts = row![ui::text(format!("{} chapters", state.chapters.len())).size(18), ui::muted(format!("{unread} unread"))]
         .spacing(12)
         .align_y(Alignment::Center);
@@ -611,7 +816,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
         button(ui::text(if filters_on { "Filter ●" } else { "Filter" }).size(14))
             .on_press(Message::Manga(Msg::ShowChapterFilters))
             .style(if state.show_chapter_filters || filters_on { ui::secondary } else { ui::ghost }),
-        pick_list(&ChapterSort::ALL[..], Some(state.view.sort()), |v| Message::Manga(Msg::SortBy(v)))
+        pick_list(sort_choices(state.merge.is_some()), Some(SortChoice(state.view.sort(), state.merge.is_some())), |v| Message::Manga(Msg::SortBy(v.0)))
             .style(ui::select).font(ui::look().font)
             .text_size(14),
         ui::link_button(order_label(state.view), Message::Manga(Msg::FlipOrder)),
@@ -620,7 +825,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
             .placeholder(if state.downloaded.is_empty() {
                 "Download…".to_owned()
             } else {
-                format!("Downloaded {}", state.downloaded.len())
+                format!("Downloaded {}", state.chapters.iter().filter(|c| state.is_downloaded(c.id)).count())
             })
             .text_size(14),
     ]
@@ -629,7 +834,7 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
 
     let mut list = column![].spacing(2);
     for c in shown.iter().copied() {
-        let dl = if state.downloaded.contains(&c.id) {
+        let dl = if state.is_downloaded(c.id) {
             Dl::Done
         } else {
             match s.downloads.status(c.id) {
@@ -639,10 +844,18 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
                 None => Dl::None,
             }
         };
-        list = list.push(chapter_row(c, dl, state.page_counts.get(&c.id).copied(), state.bookmarks.iter().filter(|b| b.0 == c.id).count()));
+        // On a merged manga, which Source the chapter is from.
+        let from = state.merge.as_ref().and_then(|p| p.source_of(c.manga_id)).map(|source| s.source_name(source));
+        list = list.push(chapter_row(c, dl, state.page_counts.get(&c.id).copied(), state.bookmarks_on(c.id), from));
     }
     if state.chapters.is_empty() {
-        list = list.push(ui::muted(if state.loading { "Loading chapters…" } else { "No chapters found on this Source." }));
+        list = list.push(ui::muted(if state.loading {
+            "Loading chapters…"
+        } else if state.merge.is_some() {
+            "No chapters found on its Sources."
+        } else {
+            "No chapters found on this Source."
+        }));
     } else if shown.is_empty() {
         list = list.push(ui::muted("No chapters match these filters."));
     }
@@ -659,10 +872,12 @@ pub fn view<'a>(state: &'a State, s: &'a crate::app::Session) -> Element<'a, Mes
 }
 
 fn all_scanlators(store: &ProfileStore, manga_id: i64) -> Vec<String> {
+    // A merged manga's chapters are its Sources'.
     let mut names: Vec<String> = store
-        .chapters(manga_id)
+        .chapter_owners(manga_id)
         .unwrap_or_default()
         .into_iter()
+        .flat_map(|id| store.chapters(id).unwrap_or_default())
         .filter_map(|c| c.scanlator.filter(|s| !s.trim().is_empty()))
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
@@ -758,7 +973,7 @@ fn bookmarks_block<'a>(state: &'a State) -> Element<'a, Message> {
     .into()
 }
 
-fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl, pages: Option<i64>, bookmarks: usize) -> Element<'a, Message> {
+fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl, pages: Option<i64>, bookmarks: usize, from: Option<String>) -> Element<'a, Message> {
     let read = c.read;
     let dim = move |t: &Theme| text::Style {
         color: Some(t.extended_palette().background.base.text.scale_alpha(if read { 0.45 } else { 1.0 })),
@@ -776,6 +991,7 @@ fn chapter_row<'a>(c: &'a ChapterInfo, dl: Dl, pages: Option<i64>, bookmarks: us
     if let Some(s) = c.scanlator.as_ref().filter(|s| !s.is_empty()) {
         sub.push(s.clone());
     }
+    sub.extend(from);
     if bookmarks > 0 {
         sub.push(if bookmarks == 1 { "1 bookmark".to_owned() } else { format!("{bookmarks} bookmarks") });
     }
@@ -839,6 +1055,24 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// A chapter sort as the menu names it. A merged manga's "Source order" is the order the merge
+/// puts its Sources' chapters in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SortChoice(pub ChapterSort, pub bool);
+
+impl std::fmt::Display for SortChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SortChoice(ChapterSort::Source, true) => f.write_str("Merged order"),
+            SortChoice(sort, _) => sort.fmt(f),
+        }
+    }
+}
+
+pub fn sort_choices(merged: bool) -> Vec<SortChoice> {
+    ChapterSort::ALL.iter().map(|&s| SortChoice(s, merged)).collect()
 }
 
 #[cfg(test)]

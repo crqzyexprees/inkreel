@@ -132,13 +132,20 @@ impl App {
 }
 
 /// The results, one row per Source: Sources with matches first, then the rest as they finish.
-pub fn view<'a>(g: &'a Global, s: &'a Session, pick: impl Fn(i64) -> Message + Copy + 'a, highlight: Option<i64>) -> Element<'a, Message> {
+///
+/// `taken`: results (Source, address) that can't be picked, with the words to say why.
+pub fn view<'a>(
+    g: &'a Global,
+    s: &'a Session,
+    pick: impl Fn(i64) -> Message + Copy + 'a,
+    highlight: Option<i64>,
+    taken: Option<(&'a std::collections::HashSet<(i64, String)>, &'a str)>,
+) -> Element<'a, Message> {
     if g.rows.is_empty() {
         let msg = if g.query.is_empty() { "Type a title and press Enter." } else { "No installed Sources in this language." };
         return ui::empty_state("Search all sources", msg);
     }
-    let in_library: std::collections::HashSet<(i64, &str)> =
-        s.library.iter().filter(|m| m.favorite).map(|m| (m.source, m.url.as_str())).collect();
+    let in_library = s.in_library_keys();
     let mut order: Vec<&Row> = g.rows.iter().collect();
     order.sort_by_key(|r| match &r.status {
         Status::Done(m) if !m.is_empty() => 0,
@@ -174,13 +181,16 @@ pub fn view<'a>(g: &'a Global, s: &'a Session, pick: impl Fn(i64) -> Message + C
                 container(ui::card_title(&m.title)).width(130),
             ]
             .spacing(6);
-            if in_library.contains(&(m.source_id, m.url.as_str())) {
+            let why_not = taken.filter(|(set, _)| set.contains(&(m.source_id, m.url.clone()))).map(|(_, why)| why);
+            if let Some(why) = why_not {
+                c = c.push(ui::muted(why).size(12));
+            } else if in_library.contains(&(m.source_id, m.url.as_str())) {
                 c = c.push(ui::muted("In Library").size(12));
             }
             let selected = highlight == Some(m.id);
             sensor(
                 button(c)
-                    .on_press(pick(m.id))
+                    .on_press_maybe(why_not.is_none().then(|| pick(m.id)))
                     .padding(6)
                     .style(move |t, st| if selected { ui::chip(true)(t, st) } else { ui::ghost(t, st) }),
             )

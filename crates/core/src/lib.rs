@@ -16,6 +16,7 @@ pub mod edit;
 pub mod feed;
 pub mod library;
 pub mod local;
+pub mod merge;
 pub mod migrate;
 pub mod novel;
 pub mod profiles;
@@ -28,6 +29,7 @@ use std::path::{Path, PathBuf};
 pub use chapter_view::{ChapterFilter, ChapterSort, ChapterView};
 pub use edit::{CustomCover, MangaEdit};
 pub use library::{Category, ChapterInfo, LibraryEntry, ProfileStore};
+pub use merge::{Duplicates, Earlier, MERGED_SOURCE, MergeSource, Merged};
 pub use profiles::{Profile, Profiles};
 pub use watch::UpdateFailure;
 
@@ -49,6 +51,9 @@ pub enum Error {
     WrongPin,
     #[error("{0}")]
     Sync(String),
+    /// Why two manga couldn't be merged, in words for the person.
+    #[error("{0}")]
+    Merge(String),
     #[error("no such Profile")]
     NoSuchProfile,
     #[error("a hidden Profile needs a PIN")]

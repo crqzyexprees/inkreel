@@ -145,6 +145,9 @@ pub struct BackupManga {
     pub memo: Option<Vec<u8>>,
     #[prost(int64, tag = "113")]
     pub next_update: i64,
+    /// Komikku / TachiyomiSY: on a merged manga (Source 6969), its Sources and itself.
+    #[prost(message, repeated, tag = "600")]
+    pub merged_manga_references: Vec<BackupMergedMangaReference>,
     // Komikku / TachiyomiSY: the person's own edits. Fields 1–9 keep the Source's values.
     /// 0 = not edited.
     #[prost(int32, tag = "602")]
@@ -162,6 +165,31 @@ pub struct BackupManga {
     /// Empty = not edited.
     #[prost(string, repeated, tag = "805")]
     pub custom_genre: Vec<String>,
+}
+
+/// One Source of a merged manga, or the merged manga's reference to itself (Source 6969,
+/// priority −1, where the duplicates mode lives). Komikku requires every field, so each is
+/// written even when false, 0 or empty.
+#[derive(Clone, PartialEq, Message)]
+pub struct BackupMergedMangaReference {
+    #[prost(bool, required, tag = "1")]
+    pub is_info_manga: bool,
+    #[prost(bool, required, tag = "2")]
+    pub get_chapter_updates: bool,
+    #[prost(int32, required, tag = "3")]
+    pub chapter_sort_mode: i32,
+    #[prost(int32, required, tag = "4")]
+    pub chapter_priority: i32,
+    #[prost(bool, required, tag = "5")]
+    pub download_chapters: bool,
+    /// The merged manga's address.
+    #[prost(string, required, tag = "6")]
+    pub merge_url: String,
+    /// The Source's manga: its address and Source id.
+    #[prost(string, required, tag = "7")]
+    pub manga_url: String,
+    #[prost(int64, required, tag = "8")]
+    pub manga_source_id: i64,
 }
 
 impl BackupManga {
@@ -1080,6 +1108,29 @@ mod tests {
         // Field 600, length-delimited: (600 << 3) | 2 = 4802, as a varint.
         assert!(bytes.starts_with(&[0xC2, 0x25]), "{bytes:02x?}");
         assert_eq!(Backup::decode(bytes.as_slice()).unwrap(), backup);
+    }
+
+    #[test]
+    fn merged_references_are_field_600_with_every_field_written() {
+        let manga = BackupManga { merged_manga_references: vec![BackupMergedMangaReference::default()], ..Default::default() };
+        let bytes = manga.encode_to_vec();
+        // Field 600, length-delimited: (600 << 3) | 2 = 4802 as a varint.
+        let at = bytes.windows(2).position(|w| w == [0xc2, 0x25]).expect("field 600");
+        let reference = &bytes[at + 3..at + 3 + bytes[at + 2] as usize];
+        // Komikku requires all eight: each is written though false, 0 or empty.
+        assert_eq!(reference, [0x08, 0, 0x10, 0, 0x18, 0, 0x20, 0, 0x28, 0, 0x32, 0, 0x3a, 0, 0x40, 0]);
+        let own = BackupMergedMangaReference {
+            is_info_manga: false,
+            get_chapter_updates: false,
+            chapter_sort_mode: 1,
+            chapter_priority: -1,
+            download_chapters: false,
+            merge_url: "/a".into(),
+            manga_url: "/a".into(),
+            manga_source_id: 6969,
+        };
+        let manga = BackupManga { merged_manga_references: vec![own.clone()], ..Default::default() };
+        assert_eq!(BackupManga::decode(manga.encode_to_vec().as_slice()).unwrap().merged_manga_references, [own]);
     }
 
     #[test]

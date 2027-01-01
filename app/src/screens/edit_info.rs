@@ -372,6 +372,10 @@ impl App {
                 m.reload(&s.store);
                 s.reload_library();
                 s.downloads.retitle(m.entry.source, &m.entry.url, &m.entry.title);
+                // A merged manga's downloads are its Sources' chapters.
+                for x in m.merge.iter().flat_map(|p| &p.sources) {
+                    s.downloads.retitle(x.source, &x.url, &m.entry.title);
+                }
                 if cover_changed {
                     let key = CoverKey::Manga(id);
                     s.covers.remove(&key);
