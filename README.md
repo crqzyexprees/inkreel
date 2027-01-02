@@ -30,7 +30,7 @@ It runs on x86_64 distributions with glibc 2.35 or newer (Ubuntu 22.04+, Debian 
 - **Edit info**: give a manga your own title, author, artist, status, tags, description or cover; Refresh never overwrites it, one click brings the Source's back, and Backups carry it to and from Komikku.
 - **Feed**: in Browse, a row of covers for each Source's Latest list or saved search you add, so you see what's new without opening each Source. Feeds travel in Backups (Komikku's format).
 - **Similar titles**: on a manga's page, what else its Source has under the same words, and what AniList's readers also liked (this sends the manga's title to AniList; one switch in Settings turns it off). Click an author's name to search every Source for it.
-- **Merged manga**: merge the same manga from several Sources into one Library entry with one chapter list. You choose which Source wins a chapter they both have, which one gives the title and cover, and which are checked for new chapters; Unmerge puts everything back. For now a merged manga stays on this computer: Backups and Sync still carry its Sources as the separate manga they are (carrying the merge itself, also to Komikku, comes next).
+- **Merged manga**: merge the same manga from several Sources into one Library entry with one chapter list. You choose which Source wins a chapter they both have, which one gives the title and cover, and which are checked for new chapters; Unmerge puts everything back. Backups, Sync between computers and phone sync carry the merge itself, in Komikku's format, so Komikku shows it as one merged entry too. Every computer in a Sync folder needs a version with merged manga (an older one shows the merged entry with no chapters). Komikku can only add Sources to a merged entry, so a change it can't make there (such as a Source removed or the order changed) reaches the phone as a new copy of the entry, and the old copy leaves the phone's Library.
 - **Downloads**: chapters saved as CBZ with `ComicInfo.xml`.
 - **Local Library**: read your own CBZ/ZIP, CBR, CB7, CBT, image folders, PDF and EPUB comics where they are. Inkreel never moves or edits them.
 - **EPUB novels**: shown as published (vertical Japanese text and ruby included) with [foliate-js](https://github.com/johnfactotum/foliate-js) in the system's web engine (WebKitGTK 4.1), in their own window; text size, theme, margins, font, pages or scrolling, table of contents, and your place is remembered. Without WebKitGTK everything else still works.
@@ -40,7 +40,7 @@ It runs on x86_64 distributions with glibc 2.35 or newer (Ubuntu 22.04+, Debian 
 
 ## Sync with your phone (Komikku)
 
-Inkreel syncs your Library, reading progress, bookmarks, history, categories, Edit info, and saved searches both ways with Komikku's built-in WebDAV sync (**Settings → Sync → Phone (Komikku)**). Feeds are the exception: Komikku's sync doesn't pass them on, so to put Inkreel's Feeds on the phone, make a Backup here and restore it there.
+Inkreel syncs your Library, reading progress, bookmarks, history, categories, Edit info, merged manga, and saved searches both ways with Komikku's built-in WebDAV sync (**Settings → Sync → Phone (Komikku)**). Feeds are the exception: Komikku's sync doesn't pass them on, so to put Inkreel's Feeds on the phone, make a Backup here and restore it there.
 
 Two ways to connect:
 

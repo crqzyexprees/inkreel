@@ -1,6 +1,6 @@
 # Inkreel — build progress
 
-Last updated: 2026-12-22 (v1.3.0 released; 1.4 in progress, scope and order under "Next step"). Goal: v1 shipped; next: gaps, Windows (see `GLOSSARY.md` and `docs/adr/` for the design).
+Last updated: 2027-01-01 (v1.3.0 released; 1.4 items 1–8 done and on `main`, item 9 left; scope and order under "Next step"). Everything still to fix or build, from the 2027-01-01 audit: `docs/IMPROVEMENTS.md`. Design: `GLOSSARY.md` and `docs/adr/`.
 
 ## Done ✅
 
@@ -214,10 +214,11 @@ New autopilot commands (2026-12-01): `search-all`, `source-settings`, `pref`, `b
 
 ## Next step (resume here) ▶️
 
-**Start here (2027-01-01, ready to merge): merged manga (item 8) on branch `merge-manga`, not merged, not pushed.** All four parts are built, reviewed, and verified. Workspace tests are green: 166 app and 243 core.
+**Start here (2027-01-01, end of day): merged manga (item 8) is merged into `main` (`f3a9ab3`) and pushed.** All four parts are built, reviewed, and verified. Workspace tests are green: 166 app and 243 core.
+- **What to do next:** 1.4 item 9 (Cloudflare without FlareSolverr), then the 1.4 release (see "At release" below). The audit of remaining work is `docs/IMPROVEMENTS.md`: start with its "Do first" list. Its fourth audit (runner, slim engine, novel reader, packaging, CI) never finished, so those areas are still unreviewed.
+- **Translator usage note:** the note the user asked for wherever translation is offered was added to the top `README.md` here, but `main` has no translator. It was taken back out on 2027-01-01. `big-bets/job-01` already shows it in its reader and helper and in both translator READMEs. When job 1 merges, add it to the top `README.md` as well.
 - **Phone restored & final real-phone cases passed:** Komikku's sync settings are restored (Service Off, original URL/username/folder, password untouched) and the `Uzaki-chan` test entries are removed from its Library. Both remaining real-phone cases passed against Komikku 1.14.3 on the Pixel 10 Pro: (1) removing a keepable Source (MangaDex) on the phone beside an unkeepable Source (`taken=1, told=0, put=false`, Inkreel dropped MangaDex and kept the unkeepable Source, no new `#inkreel-N` issue); (2) changing Duplicates mode in Inkreel to `MostChapters` beside that unkeepable Source (sent exactly one new issue `#inkreel-3`, Komikku kept its Source with the new mode, and Inkreel settled at `taken=0, told=0, put=false`).
 - **Layout choices done:** (1) a Source's own manga page now shows a note naming its merged manga with an "Open merged manga" button; (2) Settings → Merged manga has "Show each chapter's Source in the reader" (`reader_show_source`, default on) to show the chapter's Source in the reader bar on merged manga.
-- **Left:** wait for the user to say "merge and push" (and decide whether to include or leave the uncommitted `README.md` edit).
 
 Repo: **https://github.com/crqzyexprees/inkreel** (public, created 2026-12-01; CI builds + tests on Ubuntu 24.04, ~2 min since apt skips recommends and caches the .debs).
 
@@ -253,7 +254,7 @@ Order (one design each, approved before code):
 5. ~~Reader: automatic webtoon detection, page-matched background, manga two-page spreads~~ **done 2026-12-30** on branch `reader-1.4`: automatic Webtoon switching on tall strips (`h/w >= 3.0` or 3+ pages median `>= 2.2`, skipped when a manga/series has an explicit mode override; setting `reader_auto_webtoon`), page-matched canvas background via worker-thread margin-color sampling (`sample_border_color`; setting `reader_bg_match`), and manga two-page spreads in horizontal paged modes (`SpreadMode`: Auto / 1 page / 2 pages, top-bar chip + Settings, single cover page, automatic wide-page solo handling, RTL/LTR spine-hugging layout; setting `reader_spread`). Verified with 100 app unit tests + virtual-display screenshots (`r0-settings`, `r1-cover`, `r2-spread`, `r3-wide`, `r4-webtoon`).
 6. ~~Feed tab~~ **done 2026-12-31** on branch `feed` (on top of `reader-1.4`), inside Browse: see "Feed in Browse" above
 7. ~~Suggestions~~ **done 2026-12-31** on branch `suggestions`: see "Similar titles" above
-8. Merge one manga from several Sources: **all 4 parts built 2026-12-31 on branch `merge-manga` (not merged, not pushed); not finished.** Design: `docs/superpowers/specs/2026-12-31-merge-manga-design.md`. Plans: `docs/superpowers/plans/2026-12-31-merge-manga-{1-local,2-backups,3-sync-computers,4-sync-phone}.md`.
+8. ~~Merge one manga from several Sources~~ **done 2027-01-01**, all 4 parts, merged into `main` (`f3a9ab3`). Design: `docs/superpowers/specs/2026-12-31-merge-manga-design.md`. Plans: `docs/superpowers/plans/2026-12-31-merge-manga-{1-local,2-backups,3-sync-computers,4-sync-phone}.md`.
    - Part 1, on this computer: done, reviewed, fixed (see "Merged manga" above).
    - Part 2, Backups: done, reviewed, fixed. Field 600 written and restored as Komikku does; every Source of a merged manga is written; a Source missing from the file is restored as a bare manga; a merged manga without Sources isn't written.
    - Part 3, Sync between computers: built (`x` register per merged manga: Info Source + Duplicates mode; `r` per Source: updates, priority, downloads; Unmerge keeps the emptied row out of the Library so it travels). **Reviewed and all four findings fixed 2027-01-01, test-first (the five "found by review" tests in `crates/core/src/sync/store.rs`):** a computer updated from a build without merges makes the merged manga it kept registers for, once (setting `sync_merges`), instead of sending removals; the order is the stored priorities, never renumbered (ties by Source id then address, everywhere: `merge_sources`, the gathered list, Sync), a Source added gets the highest + 1, and a restored Komikku file (every Source 0) is numbered in the file's order; settings (`x`) that arrive before any of their Sources wait for them; a merged manga whose last Sources were removed on two computers is taken apart as Unmerge does (`take_apart`). `docs/sync-design.md` now covers `r`/`x`. 197 core tests + workspace green.
@@ -268,7 +269,7 @@ Komikku's Backup fields for these (read from its master 2026-12-22): BackupManga
 
 Screenshot runs from a shell without `XDG_RUNTIME_DIR` (kwin then can't make its socket): give each run its own `mkdir -m 700` folder as `XDG_RUNTIME_DIR`; several can then run at once. The demo Backup has Source settings, so follow `create` with `waitfor question` + `phone-settings no`. `INKREEL_JAVA=/bin/false` + `INKREEL_SUWAYOMI_JAR=<jar>` skips the runner and its downloads.
 
-Dev note: Fedora's system OpenJDK 25 occasionally SIGSEGVs in `LambdaProxyClassDictionary` while the runner shuts down in debug runs (writes `hs_err_pid*.log` in the run's working folder). The AppImage's bundled Temurin hasn't shown it.
+Dev note: Fedora's system OpenJDK 25 occasionally SIGSEGVs in `LambdaProxyClassDictionary` while the runner shuts down in debug runs (writes `hs_err_pid*.log` in the run's working folder; `.gitignore` skips them). The AppImage's bundled Temurin hasn't shown it.
 
 Known quirks seen in e2e:
 - Autopilot: `create <name>` fails if that Profile already exists, so later steps go nowhere — use a fresh `INKREEL_DATA_DIR` per run. Long waits now log what they're waiting on every 5 s.
@@ -317,12 +318,12 @@ Found 2026-12-20:
 **2. Komikku features** (user asked 2026-12-20; one design each; not waiting on Sync)
 - ~~Saved searches in Browse~~ **done 2026-12-21** (branch `saved-searches`): Filters panel → Save / a chip per saved search (click runs it, right-click Rename/Delete); per Profile and Source; Komikku's filter JSON, checked by kind + name per position (changed filters are skipped and counted); Backup field 600 both ways (restore only adds; same Source+name skipped). Design: `docs/superpowers/specs/2026-12-20-saved-searches-design.md`
 - ~~Feed: latest from several Sources or saved searches~~ **done 2026-12-31** (in Browse)
-- Merge one manga from several Sources into one entry
+- ~~Merge one manga from several Sources into one entry~~ **done 2027-01-01**
 - ~~Suggestions (similar titles) on a manga's page~~ **done 2026-12-31**
 - ~~Edit manga info locally (title, description, cover)~~ **done 2026-12-22**
 - ~~Library search with exclude and exact-phrase operators; hidden categories~~ **done 2026-12-22**
-- Reader: automatic webtoon detection; background colour matched to the page
-- Book look for manga: two-page spreads (paper behind the pages came with the app's Book theme)
+- ~~Reader: automatic webtoon detection; background colour matched to the page~~ **done 2026-12-30** (1.4 item 5)
+- ~~Book look for manga: two-page spreads (paper behind the pages came with the app's Book theme)~~ **done 2026-12-30** (1.4 item 5)
 
 ## Parked (the user's "put a pin in it")
 

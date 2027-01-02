@@ -2,3 +2,5 @@ target/
 *.tachibk
 dist/
 __pycache__/
+venv/
+hs_err_pid*.log
